@@ -161,7 +161,19 @@ def _evidence_bound(model, operation, parameters, allow_effects, n):
     return outer + 2048 + n * per_sample
 
 
-def run_samples(model, operation, parameters=None, *, n=1, binding=None, allow_effects=(), replay=None):
+def live_session(model, binding=None, allow_effects=()):
+    """One recorded device connection for several executions of `model`: `session.execute` for a caller's own reads
+    and `run_samples(session=...)` for the samples it keeps as evidence. A caller that reads the device before and
+    after a request keeps all three on one connection, so a channel that resets the device when opened does not
+    restart it between them. The caller closes the session."""
+    from .engine import Session
+    return Session(model, binding=binding, allow_effects=allow_effects,
+                   transport_factory=RecordingFactory(open_transport))
+
+
+def run_samples(model, operation, parameters=None, *, n=1, binding=None, allow_effects=(), replay=None, session=None):
+    """`session`, from `live_session`, runs the samples on its open connection and leaves it open; the result holds
+    the transactions of these samples alone. `binding`, `allow_effects` and `replay` are then the session's."""
     if type(n) is not int or not 1 <= n <= 100:
         raise ValueError('sample count must be integer 1..100')
     validation = validate_model(model)
@@ -169,6 +181,15 @@ def run_samples(model, operation, parameters=None, *, n=1, binding=None, allow_e
         raise ValueError('invalid model: ' + str(validation['defects']))
     if _evidence_bound(model,operation,parameters,allow_effects,n) > MAX_EVIDENCE_BYTES:
         raise ValueError('requested probe exceeds evidence bound; reduce samples, steps or output expansion')
+    if session is not None:
+        recorder, results = session.transport_factory, []
+        start = len(recorder.transactions)
+        for _ in range(n):
+            results.append(session.execute(operation, parameters))
+            if not results[-1]['ok']:
+                break
+        return {'ok':all(r['ok'] for r in results), 'evidence_kind':'live', 'timing_policy':'real', 'session':'single',
+                'results':results, 'transactions':recorder.transactions[start:]}
     player = ReplayFactory(replay) if replay is not None else None
     recorder = RecordingFactory(player if player is not None else open_transport)
     # A device that resets on open would be restarted by every sample; one connection keeps them comparable.

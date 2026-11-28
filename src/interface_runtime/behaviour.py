@@ -11,6 +11,7 @@ whether an operation sends another task's command. `answer_of` reads the answer 
 way wherever a row is checked. `row_call` is one device call that names a row: it reads the row's condition on the
 device, sends the request only when the row applies, and says whether the device answered as the row predicts.
 `predicted_answer` reads a call that named no row: which rows give the answer the device gave."""
+import json
 import struct
 
 from . import checks, meanings
@@ -65,10 +66,13 @@ def answer_of(result):
 
 
 def input_holds(row, parameters):
-    """Whether the call's `parameters` meet every `input` test of a listed row."""
-    return all(test['parameter'] in parameters
-               and _INPUT_OPERATORS[test['operator']](parameters[test['parameter']], test['value'])
-               for test in row['when'].get('input', ()))
+    """Whether the call's `parameters` meet every `input` test of a listed row. A value that is no number meets no
+    test against a number."""
+    def meets(test):
+        value = parameters.get(test['parameter'])
+        return (test['parameter'] in parameters and (_number(value) or not _number(test['value']))
+                and _INPUT_OPERATORS[test['operator']](value, test['value']))
+    return all(meets(test) for test in row['when'].get('input', ()))
 
 
 UNCERTAIN_WRITE = 'would leave a write uncertain'
@@ -106,9 +110,10 @@ def row_call(model, table, operation, parameters, identifier, read, send):
       when the row or one before it has a condition the device cannot show. `answer` is what `answer_of` reads from
       the result. `mark` is `agreed` when the device gave the row's answer and every effect of an `accepts` row read
       back as listed, `differed` when it gave another answer or an effect read back otherwise, and None when the
-      result shows no answer, or when the answer is that of a row passed over as not observed, whose ids are then
-      `predicted_by`. Each reading is `{observation, value}` or `{observation, error}`; each effect is
-      `{observation, expected, observed, agreed}` or `{observation, expected, error}`."""
+      result shows no answer, when an effect could not be read back, or when the answer is that of a row passed over
+      as not observed, whose ids are then `predicted_by`. Each reading is `{observation, value}` or
+      `{observation, error}`; each effect is `{observation, expected, observed, agreed}` or
+      `{observation, expected, error}`."""
     listed, defects = listed_rows(model, table)
     refused = lambda reason: (None, {'id': identifier, 'refused': reason})
     owner = next((name for name, rows in listed.items() if any(row['id'] == identifier for row in rows)), None)
@@ -172,7 +177,10 @@ def row_call(model, table, operation, parameters, identifier, read, send):
     report = {'id': identifier, 'condition': condition, 'answer': given, 'mark': None, 'readings': readings,
               'effects': effects}
     if given == row['answer']:
-        report['mark'] = 'differed' if any(effect.get('agreed') is False for effect in effects) else 'agreed'
+        if any(effect.get('agreed') is False for effect in effects):
+            report['mark'] = 'differed'
+        elif all(effect.get('agreed') is True for effect in effects):
+            report['mark'] = 'agreed'
     elif given is not None:
         predicted = [other['id'] for other in rows if other['id'] in passed and other['answer'] == given]
         if predicted:
@@ -232,13 +240,14 @@ def _when(model, operation, when, where):
     for index, test in enumerate(when.get('state', ())):
         loc = where + '.state.' + str(index)
         _need(type(test) is dict and set(test) == {'observation', 'operator', 'expected'}
-              and test['operator'] in _STATE_OPERATORS, loc,
+              and type(test['operator']) is str and test['operator'] in _STATE_OPERATORS, loc,
               'a state test is exactly observation, operator (eq or ne) and expected')
         _value(test['expected'], _observation(model, test['observation'], loc + '.observation'), loc + '.expected')
     for index, test in enumerate(when.get('input', ())):
         loc = where + '.input.' + str(index)
         _need(type(test) is dict and set(test) == {'parameter', 'operator', 'value'}
-              and test['operator'] in _INPUT_OPERATORS and type(test['parameter']) is str
+              and type(test['operator']) is str and test['operator'] in _INPUT_OPERATORS
+              and type(test['parameter']) is str
               and test['parameter'] in operation['parameters'], loc,
               'an input test is exactly parameter (one the operation declares), operator (lt, le, gt, ge, eq or ne) '
               'and value')
@@ -274,7 +283,7 @@ def _replies(model, operation, row, where, tested):
     exchanges = _exchange_steps(operation)
     count, answer = len(replies['steps']), row.get('answer')
     wanted = {'accepts': count == len(exchanges), 'rejects': 1 <= count <= len(exchanges),
-              'silent': count < len(exchanges)}.get(answer, True)
+              'silent': count < len(exchanges)}.get(answer if type(answer) is str else None, True)
     _need(wanted, where + '.steps',
           f'this operation has {len(exchanges)} exchange steps: an accepts row replies to each, a rejects row to '
           'those up to the one rejected, and a silent row to those before the one left unanswered')
@@ -335,9 +344,15 @@ def _listed(model, name, index, row, seen):
     return defects, None if defects else {**row, 'effect': row.get('effect', []), 'replies': replies}
 
 
+def _tests(row):
+    """The state and input tests of a listed row, each as one comparable text."""
+    return {key + json.dumps(test, sort_keys=True) for key in ('state', 'input') for test in row['when'].get(key, ())}
+
+
 def listed_rows(model, table):
     """`(rows, defects)`: the valid rows of `table` for each operation of the valid `model`, in the table's order,
-    and what is wrong with the rest. A table that is not the schema lists nothing."""
+    and what is wrong with the rest. A table that is not the schema lists nothing. A row never applies, and is not
+    listed, when a row before it has no test it lacks and no `unobservable` condition: the firmware stops there."""
     if not (type(table) is dict and set(table) == {'schema', 'operations'} and table['schema'] == SCHEMA
             and type(table['operations']) is dict):
         return {}, [{'where': 'behaviour', 'what': 'expected {"schema": "' + SCHEMA + '", "operations": {...}}'}]
@@ -358,7 +373,14 @@ def listed_rows(model, table):
             identifier = row.get('id') if type(row) is dict and type(row.get('id')) is str else None
             defects.extend({'where': where, 'what': what, **({} if identifier is None else {'row': identifier})}
                            for where, what in found)
-            if listed is not None:
+            first = None if listed is None else next(
+                (earlier['id'] for earlier in rows[name]
+                 if 'unobservable' not in earlier['when'] and _tests(earlier) <= _tests(listed)), None)
+            if first is not None:
+                defects.append({'where': f'operations.{name}.rows.{index}.when', 'row': identifier,
+                                'what': f"the row never applies: row '{first}' before it holds whenever this one "
+                                        'would, and the firmware stops at the first row whose condition holds'})
+            elif listed is not None:
                 rows[name].append({**listed, '_where': f'operations.{name}.rows.{index}'})
     return rows, defects
 
@@ -366,10 +388,12 @@ def listed_rows(model, table):
 def _replay(model, name, row, identity):
     """The driver's answer when the scripted device replies as `row` predicts: `(answer, result, unread)`. The
     identity operation's replies come first, as in every execution; a silent row's unanswered exchange times out.
-    `unread` says the device sent bytes the driver did not read: the next request would take them for its reply."""
+    `unread` says the driver did not read everything the row replies with: bytes the device sent, which the next
+    request would take for its reply, or a reply to an exchange the driver never reached."""
     first = model['identity']['operation']
     replies = {'operations': {first: identity, name: row['replies']}}
     script, _ = _script(model, replies, name, row['replies']['parameters'], b'\n')
+    declared = len(script)
     if row['answer'] == 'silent' or len(row['replies']['steps']) < len(_exchange_steps(model['operations'][name])):
         step = _exchange_steps(model['operations'][name])[len(row['replies']['steps'])]
         script.append((b'', 'timeout', _receive_bound(step['rx']) > 0, step['rx']['mode'] == 'frame')
@@ -377,19 +401,22 @@ def _replay(model, name, row, identity):
     device = ScriptedStream(script, 0)
     result = _execute(model, name, row['replies']['parameters'], device)
     state = device.state()
-    return answer_of(result), result, not (state['serial_exhausted'] and state['stream_buffer_empty'])
+    unread = device.cursor < declared or not (state['serial_exhausted'] and state['stream_buffer_empty'])
+    return answer_of(result), result, unread
 
 
 def _candidates(text, spec):
+    """The values of a parameter that its text field `text` can stand for: only values the parameter allows, so a
+    search over adjacent fields follows no cut that a bound already rules out."""
     if spec['type'] == 'string':
-        return [text]
+        return [text] if text in spec['enum'] else []
     values = []
     for convert in ((int,) if spec['type'] == 'integer' else (int, float)):
         try:
             value = convert(text)
         except ValueError:
             continue
-        if str(value) == text:
+        if str(value) == text and spec['minimum'] <= value <= spec['maximum']:
             values.append(value)
     return values
 
@@ -435,13 +462,29 @@ def _sends(parts, specs, data, start=0, index=0, found=None):
     return False
 
 
-def _extremes(specs):
-    """The least and the greatest arguments an operation takes, to try a request template with."""
-    greatest = {}
+_SAMPLES = 256
+
+
+def _samples(specs, bounds):
+    """Arguments to try a request template with: the least and the greatest an operation takes and, one parameter at
+    a time, each text it may choose and each of `bounds`, the least and greatest numbers the model's operations take,
+    that lies in its range. Two ranges that meet share an end of one of them, so a request two operations can both
+    send through one number field is found. It is a sample: fields that must meet together are tried at their ends."""
+    least, greatest = default_parameters(specs), {}
     for name, spec in specs.items():
         greatest[name] = ('00' * spec['max_length'] if spec['type'] == 'bytes' else
                           spec['enum'][-1] if spec['type'] == 'string' else spec['maximum'])
-    return [default_parameters(specs), greatest]
+    samples = [least, greatest]
+    for name, spec in specs.items():
+        if spec['type'] == 'string':
+            values = spec['enum']
+        elif spec['type'] in ('integer', 'number'):
+            values = [bound for bound in bounds if spec['minimum'] <= bound <= spec['maximum']
+                      and (spec['type'] == 'number' or type(bound) is int)]
+        else:
+            values = []
+        samples.extend({**least, name: value} for value in values)
+    return samples[:_SAMPLES]
 
 
 def _other_tasks(model):
@@ -449,12 +492,15 @@ def _other_tasks(model):
     last = {name: steps[-1] for name, operation in model['operations'].items()
             for steps in [[step for step in operation['steps'] if step['op'] == 'exchange']] if steps}
     defects = []
+    bounds = sorted({spec[end] for operation in model['operations'].values()
+                     for spec in operation['parameters'].values() if spec['type'] in ('integer', 'number')
+                     for end in ('minimum', 'maximum')})
     for name, operation in model['operations'].items():
         for index, step in enumerate(operation['steps']):
             if step['op'] != 'exchange' or step is last.get(name):
                 continue
             sent = set()
-            for arguments in _extremes(operation['parameters']):
+            for arguments in _samples(operation['parameters'], bounds):
                 try:
                     sent.add(_encode(step['tx'], arguments))
                 except (struct.error, ValueError, TypeError, KeyError):
@@ -476,8 +522,9 @@ def behaviour_check(model, table):
     - Listed: the table is valid and every operation of the model has a row. Each defect is `{where, what}`, with
       the `row` id when it has one.
     - Implemented: each listed row's `replies`, run through the model's own engine over the scripted device that
-      qualification uses, give the row's answer and are read whole. `rows` holds `{id, operation, answer, implemented}` for each listed
-      row, in order, with a `reason` when it is not implemented. A row that is not implemented is a defect, except a
+      qualification uses, give the row's answer and are read whole. `rows` holds
+      `{id, operation, answer, implemented}` for each listed row, in order, with a `reason` when it is not
+      implemented. A row that is not implemented is a defect, except a
       `rejects` or `silent` row whose parameters the model refuses before the device is contacted: which values an
       operation sends is the model's declaration, so that row is reported and nothing more.
     - No other task's command: an exchange before an operation's last must not send a request that another

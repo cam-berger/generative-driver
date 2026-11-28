@@ -227,6 +227,8 @@ class _Stream(_Handle):
             offset += count
         _remaining(deadline)
     def _read(self, size, deadline):
+        """Up to `size` bytes, read before `deadline`. The caller buffers them and then checks the deadline, so bytes
+        that arrive as it passes are kept as evidence of what the device sent."""
         remaining = _remaining(deadline)
         if self.kind == 'tcp':
             self.handle.settimeout(remaining)
@@ -244,7 +246,6 @@ class _Stream(_Handle):
                     data += self.handle.read(waiting)
             if not data:
                 _fail('serial response deadline expired', 'timeout')
-        _remaining(deadline)
         if len(data) > size:
             _fail('oversized stream read', 'io')
         return data
@@ -263,6 +264,7 @@ class _Stream(_Handle):
                     return discarded
             try:
                 self.buffer += self._read(4096, deadline)
+                _remaining(deadline)
             except TransportError as exc:
                 if exc.code != 'timeout':
                     raise
@@ -335,6 +337,7 @@ class _Stream(_Handle):
                     if total is not None:
                         size = min(4096, total - len(self.buffer))
                         self.buffer.extend(self._read(size, deadline))
+                        _remaining(deadline)
                         continue
                 elif mode == 'until':
                     end = self.buffer.find(delimiter)
@@ -353,6 +356,7 @@ class _Stream(_Handle):
                 size = min(4096, bound - len(self.buffer)) if mode != 'up_to' else bound
                 try:
                     self.buffer.extend(self._read(size, deadline))
+                    _remaining(deadline)
                 except Exception as exc:
                     # The deadline passed. A rejection line that arrived is the device's reply.
                     late = isinstance(exc, TransportError) and exc.code == 'timeout' or _timed_out(exc)

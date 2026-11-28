@@ -104,8 +104,9 @@ class CompleteRejectionTests(unittest.TestCase):
     def test_pilot01_B7_a_rejection_ends_the_reply_at_the_line_bound_and_other_lines_beyond_it_are_a_limit(self):
         from interface_runtime.engine import execute
         from line_device import line_device
-        for reply, read, code in ((b"ERR:denied\nDETAIL:extra\nEND\n", b"ERR:denied\nDETAIL:extra\n", "execution_error"),
-                                  (b"NOTE:first\nERR:denied\n", b"NOTE:first\nERR:denied\n", "execution_error"),
+        rejected = "execution_error"
+        for reply, read, code in ((b"ERR:denied\nDETAIL:extra\nEND\n", b"ERR:denied\nDETAIL:extra\n", rejected),
+                                  (b"NOTE:first\nERR:denied\n", b"NOTE:first\nERR:denied\n", rejected),
                                   (b"NOTE:first\nNOTE:second\nEND\n", None, "limit")):
             with self.subTest(reply=reply):
                 candidate = line_model(max_lines=2)
@@ -249,6 +250,36 @@ class ReceivedBytesTests(unittest.TestCase):
             entry = result["transcript"][-1]
             self.assertEqual((result["error"]["code"], entry["status"], entry.get("device_rejected"), entry["rx_hex"]),
                              ("execution_error", "completed", True, b"ERR:denied\n".hex()))
+
+    def test_pilot01_B12_bytes_that_arrive_as_the_deadline_passes_are_kept(self):
+        # The read returns its bytes and the clock is then past the deadline: the bytes still count.
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from interface_runtime import transports
+        clock = [0.0]
+
+        class Port:
+            def __init__(self, reply):
+                self.reply = reply
+            in_waiting = property(lambda self: len(self.reply))
+            def write(self, data):
+                return len(data)
+            def read(self, size):
+                clock[0] = 10.0
+                data, self.reply = self.reply[:size], self.reply[size:]
+                return data
+            def close(self):
+                pass
+
+        rx = line_model(max_lines=1)["operations"]["apply"]["steps"][0]["rx"]
+        with patch.object(transports, "time", SimpleNamespace(monotonic=lambda: clock[0])):
+            stream = transports._Stream(Port(b"ERR:denied\n"), "uart")
+            self.assertEqual(stream.exchange(b"APPLY\n", rx, 1000, rejects=("ERR:",)), b"ERR:denied\n")
+            clock[0] = 0.0
+            stream = transports._Stream(Port(b"EN"), "uart")
+            with self.assertRaises(transports.TransportError) as failed:
+                stream.exchange(b"APPLY\n", rx, 1000, rejects=("ERR:",))
+        self.assertEqual((failed.exception.code, failed.exception.received), ("timeout", b"EN"))
 
     def test_pilot01_B4_a_one_line_rejection_completes_on_the_token_it_shares_with_success(self):
         import time

@@ -101,3 +101,7 @@ declare a rejection.
   - Chosen: after a rejection line the deadline ends the read with the lines received, so a model that allows more
     lines than the firmware sends waits out `timeout_ms` once per rejection, and then reports the rejection.
   - Not changed: a connection the device closes after its rejection line still fails `disconnect`.
+- 2026-11-28, implementing agent: review of PR 50. Bytes that arrive as the deadline passes are kept: the reader
+  buffers them before it checks the deadline, so a rejection among them counts and a timeout records them
+  (`test_pilot01_B12`). The interpret skill now says a rejection line is the answer and where the read ends.
+

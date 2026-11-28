@@ -623,7 +623,10 @@ class DeviceRepairTests(unittest.TestCase):
                 return {'ok': True, 'artifacts': [str(workspace / 'out.json')], 'checks': []}
             return {'ok': True, 'artifacts': [], 'checks': []}
         def prepare(original, spec, name, run_dir, workspace, accepted):
-            return original(spec, name, run_dir, workspace, accepted) if name in (*stages, 'reuse') else {'inputs': [], 'allowed_tools': []}
+            if name in (*stages, 'reuse'):
+                return original(spec, name, run_dir, workspace, accepted)
+            # Emit is given the model the configurator selects for it, as in a real run.
+            return {'inputs': Controller._emit_inputs(accepted)[0] if name == 'emit' else [], 'allowed_tools': []}
         def worker(request):
             act = (work.get(request.stage) if isinstance(work, dict) else work) if request.stage in stages else None
             if act is not None:
@@ -721,6 +724,34 @@ class DeviceRepairTests(unittest.TestCase):
         self.assertEqual({note['stage']: note.get('behaviour') for note in status['stage_notes']
                           if note['stage'] in ('probe', 'ground', 'emit')},
                          {'probe': counts, 'ground': counts, 'emit': counts})
+
+    def test_pilot02_E12_the_emit_ledger_is_the_one_of_the_model_and_table_emit_was_given(self):
+        # Emit may be given an earlier model, when the latest wrote no successful record. Its ledger is the latest
+        # one that names that model and that table; a model no ledger names has none.
+        import hashlib
+        from generative_driver.configurator import _emitted_ledger
+        sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
+        def handoff(model, table, agreed):
+            ledger = {'table': {'name': 'behaviour.json', 'sha256': sha(table)}, 'model_sha256': sha(model),
+                      'rows': [], 'counts': {'agreed': agreed}}
+            return {'stage': 'probe', 'notes': {'inline': {'configurator': {'behaviour': ledger}}}}
+        accepted = [handoff('{"a": 1}', '{"t": 1}', 1), handoff('{"a": 1}', '{"t": 1}', 2),
+                    handoff('{"b": 1}', '{"t": 1}', 3)]
+        with tempfile.TemporaryDirectory() as directory:
+            folders = {}
+            for name, model, table in (('first', '{"a": 1}', '{"t": 1}'), ('other-table', '{"a": 1}', '{"t": 2}'),
+                                       ('unknown', '{"c": 1}', '{"t": 1}'), ('no-table', '{"a": 1}', None)):
+                folders[name] = Path(directory) / name
+                folders[name].mkdir()
+                (folders[name] / 'model.json').write_text(model, encoding='utf-8')
+                if table is not None:
+                    (folders[name] / 'behaviour.json').write_text(table, encoding='utf-8')
+            record = Path(directory) / 'interface-1.json'
+            record.write_text('{}', encoding='utf-8')
+            given = lambda name: _emitted_ledger(accepted, [str(folders[name]), str(record)])
+            self.assertEqual(given('first')['counts'], {'agreed': 2})
+            self.assertEqual([given(name) for name in ('other-table', 'unknown', 'no-table')], [None, None, None])
+            self.assertIsNone(_emitted_ledger(accepted, [str(record)]))
 
     def test_pilot02_F12_a_probe_that_meets_a_rejection_the_table_predicts_advances_without_a_repair(self):
         # The real tools run the model's read on a scripted line device that answers it once, then gives the line

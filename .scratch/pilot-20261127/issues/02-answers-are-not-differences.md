@@ -285,3 +285,15 @@ interpret once.
   - Not verified: whether a model writes a correct table from firmware (no model run); task mode with real workers;
     a row call on a binary or USB device (the offline check has a binary case, the live calls are line devices);
     the pilot rerun, which is the user's to start.
+- 2026-11-28, implementing agent: review of PR 50 (CodeRabbit), 14 findings; 13 fixed, each with a test.
+  - A row is tested on one connection where the channel resets the device when opened (`D17`): the condition
+    reads, the request and the effect reads no longer restart the device between them.
+  - An effect that could not be read back leaves the row unmarked (`D16`).
+  - The check reports, and no longer stops on, a test operator, an answer or a reply value of the wrong type
+    (`C21`); a row that an earlier row always takes first (`C22`); a reply the driver never asks for (`C23`); a
+    request two operations can both send inside their ranges, by sampling the ends of every range (`C24`). Matching
+    adjacent number fields stays within their ranges (`C25`).
+  - The emit handoff carries the ledger of the model and table emit was given (`E12`).
+  - Not changed: a repair that hands back the same model and table bytes keeps its marks. Marks belong to the two
+    digests, and the same bytes are the same model; a model with other bytes starts `not_tested` (`E11`).
+

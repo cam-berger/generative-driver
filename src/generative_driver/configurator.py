@@ -524,6 +524,25 @@ def _latest_ledger(accepted):
                  if isinstance(ledger, dict)), None)
 
 
+def _emitted_ledger(accepted, inputs):
+    """The ledger an emit handoff carries: the latest accepted one that names the model and the behaviour table
+    among emit's `inputs`, by the digests of their bytes, or None. Emit may be given an earlier model than the
+    latest (`_emit_inputs`), and a ledger describes one model and one table."""
+    def sha(path):
+        try:
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            return None
+    given = {(sha(Path(raw) / 'model.json'), sha(Path(raw) / 'behaviour.json')) for raw in inputs}
+    given = {pair for pair in given if None not in pair}
+    for handoff in reversed(accepted):
+        ledger = _configurator_notes(handoff).get('behaviour')
+        table = ledger.get('table') if isinstance(ledger, dict) else None
+        if isinstance(table, dict) and (ledger.get('model_sha256'), table.get('sha256')) in given:
+            return ledger
+    return None
+
+
 def _marked(ledger, events, assignment, accepted):
     """`ledger`, started from its model's offline check, with the configurator's marks: those of the latest accepted
     handoff's ledger when it names the same model and table, then those of these `events`' live calls of the assigned
@@ -695,7 +714,7 @@ def _notes(result, checked, outcome, *, refusals=(), missing=(), undocumented=()
     the records they kept. A probe or ground stage's `behaviour` is the ledger of the assigned model's behaviour table
     (`behaviour_ledger`), `behaviour_changes` the rows a repaired table added, removed and changed, and `device_answers`
     the rejections and silences the table predicts (`_behaviour`); each is left out when there is none, and the emit
-    handoff carries the run's final ledger.
+    handoff carries the run's final ledger (`_emitted_ledger`).
     """
     report = result.get('report') if isinstance(result.get('report'), dict) else {}
     listed = lambda key: report[key] if isinstance(report.get(key), list) else []
@@ -1982,11 +2001,9 @@ class Controller:
                         from . import device_first
                         prepared['interpretation'] = {**prepared['interpretation'], 'device_calls': device_first.calls(
                             self._started(run_id, assignment), self._finished(run_id, assignment))}
-                    final = None
-                    if stage == 'emit':
-                        final = _latest_ledger([h for h in accepted if h.get('revision', 0) == revision])
+                    final = _emitted_ledger(accepted, input_hashes) if stage == 'emit' else None
                     if final:
-                        # The emit handoff holds the run's final behaviour ledger: the last one of this revision.
+                        # The emit handoff holds the run's final behaviour ledger: the one of the model it was given.
                         checked = {**checked, 'notes': {**(checked.get('notes') or {}), 'behaviour': final}}
                     notes = _notes(result, checked, outcome, refusals=refusals, missing=prepared.get('input_notes', ()),
                                    undocumented=prepared.get('undocumented', ()),

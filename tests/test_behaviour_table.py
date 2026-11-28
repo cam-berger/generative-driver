@@ -115,11 +115,14 @@ class ListedTests(unittest.TestCase):
         guarded = {**query('SPEED?', 'SPEED='),
                    'preconditions': [{'id': 'idle', 'description': 'Only when idle.', 'operator': 'eq',
                                       'observation': observe('read_mode', 'mode'), 'expected': 0}]}
-        for name, observation in (('a write', observe('sleep', 'level')),
+        # `bump` writes and reports the level it set, so only its effect keeps it from being an observation.
+        bump = {**query('BUMP', 'LEVEL='), 'effect': 'write'}
+        for name, observation in (('a write', observe('bump', 'level')),
                                   ('a guarded read', observe('read_speed', 'speed'))):
             with self.subTest(observation=name):
-                model = dimmer(read_speed=guarded)
-                table = behaviour(read_speed={'rows': [row('read_speed.ok', 'accepts', [['SPEED=2', 'OK']])]})
+                model = dimmer(read_speed=guarded, bump=bump)
+                table = behaviour(read_speed={'rows': [row('read_speed.ok', 'accepts', [['SPEED=2', 'OK']])]},
+                                  bump={'rows': [row('bump.ok', 'accepts', [['LEVEL=41', 'OK']])]})
                 table['operations']['set_level']['rows'][0]['when']['state'][0]['observation'] = observation
                 result = check(model, table)
                 self.assertEqual([defect['where'] for defect in result['defects']],
@@ -147,6 +150,41 @@ class ListedTests(unittest.TestCase):
         result = check(dimmer(), table)
         self.assertEqual([(defect['row'], defect['where']) for defect in result['defects']],
                          [('set_level.low', 'operations.set_level.rows.1.replies.parameters')], result)
+
+    def test_pilot02_C21_a_field_of_the_wrong_type_is_a_defect_of_its_row_and_the_check_goes_on(self):
+        def operator(key):
+            def change(rows):
+                rows[0 if key == 'state' else 1]['when'][key][0]['operator'] = []
+            return change
+        def answer(rows):
+            rows[0]['answer'] = []
+        def value(rows):
+            rows[1]['replies']['parameters'] = {'level': '9'}
+        rows = 'operations.set_level.rows.'
+        for name, change, where in (('a state operator', operator('state'), rows + '0.when.state.0'),
+                                    ('an input operator', operator('input'), rows + '1.when.input.0'),
+                                    ('an answer', answer, rows + '0.answer'),
+                                    ('a text for a number', value, rows + '1.replies.parameters')):
+            with self.subTest(field=name):
+                table = behaviour()
+                change(table['operations']['set_level']['rows'])
+                result = check(dimmer(), table)
+                self.assertIn(where, [defect['where'] for defect in result['defects']], result)
+                self.assertIn('sleep.ok', [entry['id'] for entry in result['rows']])
+
+    def test_pilot02_C22_a_row_that_an_earlier_row_always_takes_first_is_a_defect(self):
+        # The firmware stops at the first row that holds. A row whose every test an earlier row shares never applies.
+        again = row('set_level.again', 'accepts', [['SET DONE']], when=RUNNING, parameters={'level': 40})
+        for name, change, never in (
+                ('the same condition twice', lambda rows: rows.insert(1, again), ['set_level.again']),
+                ('rows after one without a condition', lambda rows: rows.insert(0, rows.pop()),
+                 ['set_level.running', 'set_level.low'])):
+            with self.subTest(table=name):
+                table = behaviour()
+                change(table['operations']['set_level']['rows'])
+                result = check(dimmer(), table)
+                self.assertEqual([defect['row'] for defect in result['defects']], never, result)
+                self.assertIn('never applies', result['defects'][0]['what'])
 
     def test_pilot02_C7_a_table_that_is_not_the_schema_is_one_defect_and_lists_no_row(self):
         for table in (None, [], {'schema': 'interface-behaviour/0', 'operations': {}},
@@ -199,6 +237,22 @@ class ImplementedTests(unittest.TestCase):
         self.assertIn('unread', result['defects'][0]['what'])
         entry = next(entry for entry in result['rows'] if entry['id'] == 'set_level.running')
         self.assertIs(entry['implemented'], False)
+
+    def test_pilot02_C23_a_row_with_a_reply_the_driver_never_asks_for_is_not_implemented(self):
+        # The row says the second command is the one refused, but the driver stops at the first: the row's second
+        # reply was never used, so the replay did not test what the row says.
+        value = {'value': {'type': 'integer', 'minimum': 0, 'maximum': 9}}
+        store = {'effect': 'write', 'parameters': value, 'outputs': {}, 'steps': [
+            {**command('ARM')['steps'][0], 'capture': 'armed'},
+            {**command('LOAD', parameters=value)['steps'][0], 'capture': 'loaded'},
+            command('COMMIT')['steps'][0]]}
+        rows = [row('store.busy', 'rejects', [['ARM FAIL'], ['LOAD DONE']], when=RUNNING, parameters={'value': 4}),
+                row('store.ok', 'accepts', [['ARM DONE'], ['LOAD DONE'], ['COMMIT DONE']], parameters={'value': 4})]
+        result = check(dimmer(store=store), behaviour(store={'rows': rows}))
+        self.assertEqual([defect['row'] for defect in result['defects']], ['store.busy'], result)
+        self.assertIn('unread', result['defects'][0]['what'])
+        self.assertEqual([entry['implemented'] for entry in result['rows'] if entry['operation'] == 'store'],
+                         [False, True])
 
     def test_pilot02_C11_a_refusal_row_for_a_value_the_model_does_not_take_is_listed_without_a_defect(self):
         # The model declares the range it sends. A value outside it is refused before contact, so no reply can be
@@ -260,6 +314,32 @@ class OtherTaskTests(unittest.TestCase):
     def test_pilot02_C16_a_literal_first_step_outside_what_the_other_parameter_allows_is_no_defect(self):
         result = check(*self.forced([{'text': 'MODE 9\n'}]))
         self.assertEqual((result['ok'], result['defects']), (True, []), result)
+
+    def test_pilot02_C24_a_first_step_whose_argument_range_meets_another_operations_is_a_defect(self):
+        # The step sends `MODE 0` to `MODE 100`; `set_mode` takes 30 to 50. Neither end of the step's range is a
+        # request of `set_mode`, but `MODE 40` is.
+        model, table = self.forced([{'text': 'MODE '}, {'arg': 'level', 'format': 'ascii'}, {'text': '\n'}])
+        model['operations']['set_mode']['parameters']['mode'].update(minimum=30, maximum=50)
+        table['operations']['set_mode']['rows'][0]['replies']['parameters'] = {'mode': 30}
+        result = check(model, table)
+        self.assertEqual([defect['where'] for defect in result['defects']], ['operations.set_level.steps.0'], result)
+        self.assertIn("'set_mode'", result['defects'][0]['what'])
+
+    def test_pilot02_C25_adjacent_number_fields_are_matched_within_their_ranges(self):
+        # Eight digits side by side, each 0 to 9, cannot send 32 digits. Trying every way to cut the digits into
+        # eight numbers of any size took minutes; a field holds only a value its parameter allows.
+        import time
+        digits = {f'd{index}': {'type': 'integer', 'minimum': 0, 'maximum': 9} for index in range(8)}
+        burst = command('X', parameters=digits)
+        burst['steps'][0]['tx'] = [*({'arg': name, 'format': 'ascii'} for name in digits), {'text': '\n'}]
+        model, table = self.forced([{'text': '1' * 32 + '\n'}])
+        model['operations']['burst'] = burst
+        model['provenance'].append({'item': 'operations.burst', 'source': 'made-up protocol fixture'})
+        table['operations']['burst'] = {'rows': [row('burst.ok', 'accepts', [['X DONE']])]}
+        started = time.monotonic()
+        result = check(model, table)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual([defect for defect in result['defects'] if 'steps' in defect['where']], [], result)
 
     def test_pilot02_C17_a_task_the_firmware_splits_into_commands_is_no_defect(self):
         value = {'value': {'type': 'integer', 'minimum': 0, 'maximum': 9}}
@@ -395,7 +475,7 @@ class Firmware:
         if text == 'MODE?':
             return f'MODE={self.mode}\nOK\n'.encode()
         if text == 'LEVEL?':
-            busy = self.mode == 3 and 'answers while running' not in self.faults
+            busy = (self.mode == 3 and 'answers while running' not in self.faults) or 'level query fails' in self.faults
             return b'ERR busy\nOK\n' if busy else f'LEVEL={self.level}\nOK\n'.encode()
         if text.startswith('SET '):
             if self.mode == 3 or int(text[4:]) < 10 or 'locked' in self.faults:
@@ -420,7 +500,8 @@ class RowCallTests(unittest.TestCase):
     """A device call that names a row: the tool reads the row's condition, sends only when the row applies, and says
     whether the device answered as the row predicts (part D)."""
 
-    def call(self, firmware, operation, name, *, tool='interface_execute', table=None, parameters=None, **more):
+    def call(self, firmware, operation, name, *, tool='interface_execute', table=None, parameters=None, model=None,
+             **more):
         from generative_driver.toolkit import call_tool
         from line_device import line_device
         self.seen = []
@@ -428,7 +509,7 @@ class RowCallTests(unittest.TestCase):
             root = Path(temporary).resolve()
             folder = root / 'model'
             folder.mkdir()
-            (folder / 'model.json').write_text(json.dumps(dimmer()), encoding='utf-8')
+            (folder / 'model.json').write_text(json.dumps(model or dimmer()), encoding='utf-8')
             if table is not False:
                 (folder / 'behaviour.json').write_text(json.dumps(table or live_behaviour()), encoding='utf-8')
             result = call_tool(tool, {'run_dir': str(root / 'run'), 'model_dir': str(folder), 'operation': operation,
@@ -451,6 +532,41 @@ class RowCallTests(unittest.TestCase):
         self.assertTrue(result['ok'], result)
         self.assertEqual((result['row']['mark'], result['row']['effects']),
                          ('differed', [{'observation': LEVEL, 'expected': 40, 'observed': 41, 'agreed': False}]))
+
+    def test_pilot02_D16_an_effect_that_could_not_be_read_back_leaves_the_row_unmarked(self):
+        firmware = Firmware(faults=('level query fails',))
+        result = self.call(firmware, 'set_level', 'set_level.ok', parameters={'level': 40})
+        self.assertTrue(result['ok'], result)
+        self.assertIsNone(result['row']['mark'])
+        self.assertEqual([sorted(effect) for effect in result['row']['effects']],
+                         [['error', 'expected', 'observation']])
+
+    def test_pilot02_D17_a_row_on_a_channel_that_resets_when_opened_is_tested_on_one_connection(self):
+        # Every open restarts such a device, and a restart forgets the level: read the condition, send the request and
+        # read the effect on one connection. The request's record still holds the request alone.
+        import socket
+        from unittest.mock import patch
+        from interface_runtime import evidence, transports
+        firmware, opened = Firmware(), []
+        def restart_and_open(channel, binding):
+            opened.append(channel['type'])
+            firmware.level = 20
+            return transports._Stream(socket.create_connection((binding['host'], binding['port']), timeout=5), 'tcp')
+        model = dimmer()
+        model['channel'] = {'type': 'uart', 'baudrate': 115200, 'resets_on_open': True}
+        for tool in ('interface_execute', 'probe_run'):
+            with self.subTest(tool=tool), patch.object(transports, 'open_transport', restart_and_open), \
+                    patch.object(evidence, 'open_transport', restart_and_open):
+                del opened[:]
+                result = self.call(firmware, 'set_level', 'set_level.ok', parameters={'level': 40}, model=model,
+                                   allow_effects=['write', 'reset'], tool=tool)
+                self.assertTrue(result['ok'], result)
+                self.assertEqual((result['row']['mark'], result['row']['effects'][0]['observed'], opened),
+                                 ('agreed', 40, ['uart']))
+                self.assertEqual(self.seen, [b'ID', b'MODE?', b'ID', b'SET 40', b'ID', b'LEVEL?'])
+                if tool == 'interface_execute':
+                    self.assertEqual([bytes.fromhex(sent['tx_hex']) for sent in result['transactions']],
+                                     [b'ID\n', b'SET 40\n'])
 
     def test_pilot02_D3_a_row_that_does_not_apply_is_not_sent_and_the_result_names_the_row_that_holds(self):
         from generative_driver import dispatch_outcome

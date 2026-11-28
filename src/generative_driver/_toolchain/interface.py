@@ -92,10 +92,13 @@ def _row_call(model, model_dir, operation, parameters, row, binding, grants, rep
     """A device call that names a row of the model folder's behaviour table: `(result, report)` as
     `interface_runtime.behaviour.row_call` gives them, `result` None when nothing was sent. The row's condition and
     effects are read with executions of their own, apart from the request's evidence, so the request's record stays
-    one execution of the requested operation. A replay, a missing or unreadable table and an id that is no text are
-    refused like any row the table does not hold."""
+    one execution of the requested operation. `send(session)` runs the request. Where the channel resets the device
+    when opened, the reads and the request share one connection (`session`), so that no restart comes between a
+    condition, the request and its effect; otherwise each has its own connection and `session` is None. A replay, a
+    missing or unreadable table and an id that is no text are refused like any row the table does not hold."""
     from interface_runtime.behaviour import row_call
     from interface_runtime.engine import execute
+    from interface_runtime.evidence import live_session
     refused = lambda reason: (None, {'id': row, 'refused': reason})
     if type(row) is not str:
         return refused('row is the id of a row, as text')
@@ -108,8 +111,18 @@ def _row_call(model, model_dir, operation, parameters, row, binding, grants, rep
     except (OSError, ValueError, TypeError, RecursionError) as exc:
         return refused(BEHAVIOUR + f' cannot be read: {type(exc).__name__}: {exc}')
     reset = [grant for grant in grants if grant == 'reset']
-    read = lambda name, arguments: execute(model, name, arguments, binding=binding, allow_effects=reset)
-    return row_call(model, table, operation, {} if parameters is None else parameters, row, read, send)
+    session = live_session(model, binding, grants) if model['channel'].get('resets_on_open') else None
+    read = (session.execute if session is not None else
+            lambda name, arguments: execute(model, name, arguments, binding=binding, allow_effects=reset))
+    try:
+        return row_call(model, table, operation, {} if parameters is None else parameters, row, read,
+                        lambda: send(session))
+    finally:
+        if session is not None:
+            try:
+                session.close()
+            except Exception:    # The row was tested and its report stands; the port is released either way.
+                pass
 
 
 def _predicted(model, model_dir, operation, parameters, replay, results):
@@ -168,8 +181,9 @@ def interface_execute(model_dir, operation, parameters=None, binding=None, allow
         report = _predicted(model, model_dir, operation, parameters, replay, execution['results'])
     else:
         held = {}
-        def send():
-            held['execution'] = run_samples(model, operation, parameters, binding=binding, allow_effects=grants)
+        def send(session):
+            held['execution'] = run_samples(model, operation, parameters, binding=binding, allow_effects=grants,
+                                            session=session)
             return held['execution']['results'][0]
         sent, report = _row_call(model, model_dir, operation, parameters, row, binding, grants, replay, send)
         if 'refused' in report:
@@ -224,8 +238,9 @@ def probe_run(run_dir, model_dir, n=1, operation=None, parameters=None, binding=
         report = _predicted(model, model_dir, operation, parameters, replay, result['results'])
     else:
         held = {}
-        def send():
-            held['result'] = run_samples(model, operation, parameters, n=1, binding=binding, allow_effects=grants)
+        def send(session):
+            held['result'] = run_samples(model, operation, parameters, n=1, binding=binding, allow_effects=grants,
+                                         session=session)
             return held['result']['results'][0]
         sent, report = _row_call(model, model_dir, operation, parameters, row, binding, grants, replay, send)
         if 'refused' in report:

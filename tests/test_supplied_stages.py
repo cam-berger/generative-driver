@@ -564,5 +564,41 @@ class OwnCopiesTests(TemporaryDirectoryCase):
         self.assertEqual(Path(rules.__file__).parent.name, 'supplied')
 
 
+class BehaviourBriefTests(StageCase):
+    """Probe and ground briefs tell workers to track behaviour rows with `behaviour_status` (Ticket 02 part G)."""
+
+    def test_02_G_probe_and_ground_briefs_name_behaviour_status_rows_and_write_safety(self):
+        from generative_driver.configurator import GROUND_OBJECTIVE, Controller
+        options = {'device': {'session_id': 'supplied', 'binding': BINDING}}
+        probe_obj = self.prepare('probe', self.interpreted(), options)['objective']
+        ground_obj = self.prepare('ground', self.probed(), options)['objective']
+        for label, text in (('supplied probe', probe_obj), ('supplied ground', ground_obj)):
+            with self.subTest(stage=label):
+                self.assertIn('behaviour_status', text)
+                self.assertIn('row', text.lower())
+                self.assertIn('accepts', text)
+                self.assertIn('unresolved', text)
+                self.assertIn('never send a write to provoke a rejection or silence', text.lower())
+                self.assertIn('condition_not_met', text)
+        # Generic probe and ground briefs also include the Part G rules.
+        cfg = Controller(self.root / 'home-generic')
+        self.addCleanup(cfg.close)
+        ws = self.root / 'generic-probe'
+        ws.mkdir()
+        model_dir = self.root / 'generic-model'
+        model_dir.mkdir()
+        (model_dir / 'model.json').write_text(json.dumps(MODEL), encoding='utf-8')
+        accepted = [{'stage': 'interpret', 'artifacts': [{'path': str(model_dir), 'sha256': digest(model_dir)}]}]
+        generic_probe = cfg._prepare({'goal': 'Probe the device', 'effects': ['read'], 'binding': BINDING},
+                                     'probe', self.root / 'run-g', ws, accepted)['objective']
+        for label, text in (('generic probe', generic_probe), ('generic ground', GROUND_OBJECTIVE)):
+            with self.subTest(stage=label):
+                self.assertIn('behaviour_status', text)
+                self.assertIn('accepts', text)
+                self.assertIn('unresolved', text)
+                self.assertIn('never send a write to provoke a rejection or silence', text.lower())
+                self.assertIn('condition is not met', text.lower())
+
+
 if __name__ == '__main__':
     unittest.main()

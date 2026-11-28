@@ -189,7 +189,12 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         from .candidate_context import task_contract
         _write(ws/'TASKS.json', task_contract(mission, options.get('configured_effects', [])))
         guidance.append(str(ws/'TASKS.json'))
-        objective = ('Test the supplied immutable model over the emulator binding. Write capabilities.json with '
+        objective = ('Test the supplied immutable model over the emulator binding. '
+            'Call behaviour_status first. Name the row on every device call. Test each row of a read operation and '
+            'each accepts row of a write once; then stop. List rows you could not reach under unresolved, with the '
+            'reason. Never send a write to provoke a rejection or silence. A condition_not_met result is information: '
+            'bring the device to the row\'s condition with the operations the model has, or test another row. '
+            'Write capabilities.json with '
             'schema capabilities/2 and tasks ' + ', '.join(_required_tasks(mission)) + '. '
             'Each task declares operation, constants, inputs and outputs. Map every requested input and output '
             'in TASKS.json, including its physical unit, to the candidate model. Report unsupported capabilities honestly.')

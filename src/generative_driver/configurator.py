@@ -53,10 +53,20 @@ USB_SELECTING = ('acquire_classify', 'acquire_selfdescription')
 # The tool that imports a document passed with the run reads only the acquire workspace's inputs folder, which the
 # configurator names: a worker names a file in it (07-B1).
 DOCUMENT_IMPORT = 'acquire_document'
+PROBE_OBJECTIVE = ('Call behaviour_status first. Name the row on every device call. Test each row of a read '
+                   'operation and each accepts row of a write once; then stop. List rows you could not reach under '
+                   'unresolved, with the reason. Never send a write to provoke a rejection or silence. When a row '
+                   'condition is not met (condition_not_met), bring the device to the row\'s condition with the '
+                   'operations the model has, or test another row. Goal: ')
 GROUND_OBJECTIVE = ('Test the meanings the interpreted model gives the device: units, scaling and the effects of its '
-                    'operations. Run the model on the device with probe_run and interface_execute through the '
-                    'configurator-owned connection, compare the outputs with the probe records and with operator '
-                    'observations where given, and report what the device did that the model did not predict. Goal: ')
+                    'operations. Call behaviour_status first. Name the row on every device call. Test each row of a '
+                    'read operation and each accepts row of a write once; then stop. List rows you could not reach '
+                    'under unresolved, with the reason. Never send a write to provoke a rejection or silence. When a '
+                    'row condition is not met, bring the device to the row\'s condition with the operations the model '
+                    'has, or test another row. Run the model on the device with probe_run and interface_execute '
+                    'through the configurator-owned connection, compare the outputs with the probe records and with '
+                    'operator observations where given, and report what the device did that the model did not '
+                    'predict. Goal: ')
 
 
 # A run on a supplied device is observed without truth: it completes awaiting its client's verdict after the run.
@@ -2346,7 +2356,9 @@ class Controller:
         prior = _prior_notes(accepted, spec.get('_revision', 0)) if stage != 'reuse' else []
         if prior:
             context['prior_notes'] = prior
-        prepared = {'objective': GROUND_OBJECTIVE + spec['goal'] if stage == 'ground' else spec['goal'], 'inputs': inputs,
+        objective = (GROUND_OBJECTIVE + spec['goal'] if stage == 'ground' else
+                     PROBE_OBJECTIVE + spec['goal'] if stage == 'probe' else spec['goal'])
+        prepared = {'objective': objective, 'inputs': inputs,
                 'allowed_tools': [*STAGE_TOOLS[stage], debug_probe.TOOL] if probe_declared else STAGE_TOOLS[stage],
                 'context': context,
                 **({'input_notes': missing} if missing else {}),

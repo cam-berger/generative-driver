@@ -21,7 +21,9 @@ def task_contract(mission, effects):
             'effect_grants': list(effects),
             'instructions': 'These are requested observable behaviors, not protocol facts or hidden test values. '
                 'Recover command bytes, operation composition, bounds and decoders from the supplied evidence. '
-                'One canonical task can require several exchange steps in a model operation. '
+                'One canonical task can require several exchange steps in a model operation only where the firmware '
+                'itself splits the task into commands, as arm, load, commit; never prepend another task\'s command so '
+                'that a request succeeds. '
                 'Effect labels describe actual behavior: acquisition and configuration changes are writes; '
                 'actuation controls a physical output. Read is implicit; other effects require the listed grants. '
                 'Do not relabel unsafe operations merely to bypass a grant. Report unsupported behavior.'}
@@ -102,7 +104,9 @@ def repair_sources(run_dir, workspace, feedback, *, readings=True):
             'previous candidates with their probe records and live journals'
             + ('; instrument readings in those journals are readings of the emulated device, device evidence like any '
                'other' if readings else '')
-            + '. Use them to correct the latest candidate. Worker reports are claims; compare them with the observed '
+            + '. Use them to correct the latest candidate. An answer the behaviour table predicts is not a defect: '
+            'keep the operation as the firmware requires it and never prepend another task\'s command so that a '
+            'request succeeds. Worker reports are claims; compare them with the observed '
             'records. Do not access other '
             'runs, evaluator passwords, plaintext oracle files or hidden final answers. Preserve sealed inputs; '
             'write corrected outputs at the workspace root and explain each correction in NOTES.md.'})

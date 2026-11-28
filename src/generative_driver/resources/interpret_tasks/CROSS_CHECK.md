@@ -29,8 +29,11 @@ unchanged. Changing one stops the run.
 
 ## Check
 
-- Behaviour that spans commands: modes the firmware must be put in first, a setting that takes effect only after a
-  commit, state one command leaves for the next, replies that differ by mode.
+- Behaviour that spans commands: a mode or state the firmware requires is a row of the behaviour table, never a command
+  to prepend (several exchanges belong in one operation only where the firmware itself splits the task into commands, as
+  arm, load, commit; never send another task's command so that a request succeeds). Also check settings that take effect
+  only after a commit, state one command leaves for the next, and replies that differ by mode; say in each operation's
+  `description` when the firmware rejects or ignores it.
 - Preconditions: no handler wrote one, because each saw one command, and the assembly left out any it found. Where the
   code or a handler's notes show that the device refuses an operation unless a read operation reports a given value,
   write the operation's `preconditions` as `INTERFACE_MODEL.md` describes them, and only there. In a repair,

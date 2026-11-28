@@ -56,9 +56,9 @@ Every file here is a sealed input: read it and leave it unchanged. Changing one 
 - `replies`: the operation's entry in `replies.json`: the reply you predict from the code for each exchange step,
   independently of the model.
 
-Write no precondition: a precondition spans operations, and you see one. The assembly takes your operation without
-`preconditions`. If the code shows that the device refuses your command unless another command reports a given value,
-name it in `NOTES.md`; the last worker, which sees the whole model, writes it.
+An operation sends the commands the firmware requires for that task and nothing else (several exchanges belong in one operation only where the firmware itself splits the task into commands, as arm, load, commit). Where the firmware rejects or ignores the request, the operation still sends it and the device's answer is the result: never send a command that belongs to another task so that a request succeeds, and say in the operation's `description` when the firmware rejects or ignores it. A mode or state the firmware requires is a row of the behaviour table, never a command to prepend.
+
+Write no precondition: a precondition spans operations, and you see one. The assembly takes your operation without `preconditions`. If the code shows that the device refuses your command unless another command reports a given value, name it in `NOTES.md`; the last worker, which sees the whole model, writes it.
 
 Check it before you finish. In a folder of your own, such as `check/`, write `model.json` with the schema, device and
 channel of `MODEL_FRAME.json`, an `identity` naming the identity operation, that operation (yours if your command

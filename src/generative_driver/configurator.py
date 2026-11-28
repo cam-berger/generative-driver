@@ -2174,6 +2174,9 @@ class Controller:
                     'sealed_inputs': sealed,
                     'instructions': ('Start from previous-model/ and change what the evidence contradicts. ' if previous else
                                      'Change what the evidence contradicts. ') +
+                                    'An answer the behaviour table predicts is not a defect: keep the operation as the '
+                                    'firmware requires it and never prepend another task\'s command so that a request '
+                                    'succeeds. ' +
                                     ', '.join(sealed[:-1]) + ' and ' + sealed[-1] + ' are sealed inputs, like every file '
                                     'supplied in this workspace: read them and leave them unchanged; changing any sealed '
                                     'input stops the run. Write the revised model.json, and replies.json when BRIEF.md '

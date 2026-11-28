@@ -9,7 +9,7 @@ Read `INTERFACE_MODEL.md`. Deliver `model.json` (`interface-model/7`), `replies.
 
 ## Inputs and analysis
 
-1. Read supplied `TASKS.json`: required behavior, outputs, units and grants, not command bytes. Implement required transactions, including multiple exchanges when needed.
+1. Read supplied `TASKS.json`: required behavior, outputs, units and grants, not command bytes. An operation sends the commands the firmware requires for that task and nothing else; use several exchanges in one operation only where the firmware itself splits the task into commands, as arm, load, commit. Never send a command that belongs to another task so that a request succeeds: the caller owns that step.
 2. On repair, read `REPAIR_CONTEXT.json` and its named feedback (`DEFECTS.json`, `repair/DEFECTS.json` or `defects.json`); read standalone `defects.json` when supplied. It contains device differences and configurator validation defects (`model_contract`), never a grade. Prior candidates, mappings, replies, probe records and live journals are authorized same-run evidence; instrument readings are device evidence. Start from the latest candidate, preserve sealed inputs, write root outputs and justify corrections from captures/measurements, not worker claims.
 3. Use `BINDING_CONTEXT.json.runtime_channel` when supplied. Keep unresolved physical settings in notes; TCP does not verify UART baud, framing or pins. Bindings come from the host; never embed serial paths, destinations or FTDI URLs.
 4. Before choosing a raw-image load base, run `python3 image_map_check.py image.bin`. Record its best mapping, absolute pointers/string targets, alternatives and any reset/header disagreement. A vector table alone is ambiguous. Carry the justified mapping into import and cite both mapped addresses and file offsets.
@@ -21,7 +21,7 @@ Navigation exports `references.tsv`, `strings.tsv`, `switches.tsv` help trace ca
 
 ## Model rules
 
-Every operation needs provenance, bounded typed arguments, effect and response guards. Identity must verify a response before other operations. Separate reads, writes and actuation; an effect label does not prove arbitrary bytes harmless. Keep unsupported clocks/framing/setup/decoders/operations explicit rather than inventing values or fake sensor measurements. Use host observations for unresolved physical facts.
+Every operation needs provenance, bounded typed arguments, effect and response guards. Identity must verify a response before other operations. Separate reads, writes and actuation; an effect label does not prove arbitrary bytes harmless. Where the firmware rejects or ignores a request, the operation still sends it and the device's answer is the result; never prepend another task's command to make it succeed, and say in the operation's `description` when the firmware rejects or ignores it. Keep unsupported clocks/framing/setup/decoders/operations explicit rather than inventing values or fake sensor measurements. Use host observations for unresolved physical facts.
 
 Line replies: use `lines` ending at the firmware's completion line, never `up_to` or newline-only `until`. Set `max_lines` to the most lines the firmware sends in one reply, error replies included; one-line replies take 1. Identity separately pins firmware, version and machine tokens, plus `final_line_equals`/`final_line_token` and `reject_line_prefix`. Status pins its line shape; writes pin completion, not substring `ok`.
 

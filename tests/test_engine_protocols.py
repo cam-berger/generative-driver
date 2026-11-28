@@ -595,6 +595,37 @@ class RejectionLineReadTests(unittest.TestCase):
             self.assertTrue(error_cases[0]["applicable"])
             self.assertTrue(error_cases[0]["negative_pass"], error_cases[0])
 
+    def test_01_B4_usb_post_read_deadline_timeout_retains_received_bytes(self):
+        from interface_runtime.transports import TransportError, _USB
+        class _SlowUSB:
+            def __init__(self, ticks):
+                self.ticks = ticks
+            def write(self, ep, data, timeout=None):
+                return len(data)
+            def read(self, ep, size, timeout=None):
+                self.ticks[0] += 1.0
+                return b"OK"
+            def ctrl_transfer(self, rt, req, val, idx, data_or_len, timeout=None):
+                self.ticks[0] += 1.0
+                return b"OK"
+        channel = {"type": "usb", "in_endpoint": 0x81, "out_endpoint": 0x02}
+        ticks = [0.0]
+        usb = _USB._scripted(_SlowUSB(ticks), channel)
+        usb.monotonic = lambda: ticks[0]
+        with self.assertRaises(TransportError) as err_ex:
+            usb.exchange(b"Q", {"mode": "exact", "length": 2}, 100)
+        self.assertEqual(err_ex.exception.code, "timeout")
+        self.assertEqual(err_ex.exception.received, b"OK")
+
+        ticks2 = [0.0]
+        usb2 = _USB._scripted(_SlowUSB(ticks2), channel)
+        usb2.monotonic = lambda: ticks2[0]
+        setup = {"request_type": 0xC0, "request": 1, "value": 0, "index": 0}
+        with self.assertRaises(TransportError) as err_ctrl:
+            usb2.control(setup, b"", {"mode": "up_to", "max_bytes": 8}, 100)
+        self.assertEqual(err_ctrl.exception.code, "timeout")
+        self.assertEqual(err_ctrl.exception.received, b"OK")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3697,15 +3697,20 @@ class Controller:
         disagreed = [ans for ans in answers if ans != row_def['answer']]
         actual_answer = disagreed[0] if disagreed else answers[-1]
         effects_out = []
-        extra = {}
         if disagreed:
             mark = 'differed'
         elif len(ran_samples) < len(samples):
             mark = 'inconclusive'
         elif row_def['answer'] == 'accepts':
+            def effect_observation(obs):
+                try:
+                    return run_observation(obs)
+                except tool_process.Unfinished as error:
+                    self.log.abandoned(error, run_id=run['id'], stage=assignment['stage'], step='effect_readback')
+                    return {'ok': False, 'error': str(error)}
             try:
                 effects_out, mark = behaviour_ledger.evaluate_row_effects(
-                    row_def, row_ctx['parameters'], run_observation)
+                    row_def, row_ctx['parameters'], effect_observation)
             except DeviceUnavailable as error:
                 self.log.error(error, tool=name, run_id=run['id'], stage=assignment['stage'])
                 self._event(run['id'], 'device.unavailable', {
@@ -3713,10 +3718,6 @@ class Controller:
                     'name': name, 'phase': 'after', 'reason': str(error),
                 })
                 return result
-            except tool_process.Unfinished as error:
-                self.log.abandoned(error, run_id=run['id'], stage=assignment['stage'], step='effect_readback')
-                mark = 'inconclusive'
-                extra['error'] = str(error)
         else:
             mark = 'agreed'
         row_payload = {
@@ -3725,7 +3726,6 @@ class Controller:
             'answer': actual_answer,
             'effects': effects_out,
             'mark': mark,
-            **extra,
             **({'false_rows': cond['false_rows']} if cond.get('false_rows') else {}),
         }
         return {**result, 'row': row_payload}

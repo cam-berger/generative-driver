@@ -67,8 +67,9 @@ def device_evidence(accepted, workspace, *, readings=True):
     notes = [note for note, missing in (('No probe record of the model available', not probes),
                                         ('No live journal available', live is None)) if missing]
     return {'objective': 'Test the meanings the supplied model gives the emulated device: units, scaling and the effects '
-                'of its operations. Call behaviour_status first. Name the row on every device call. Test each row of '
-                'a read operation and each accepts row of a write once; then stop. List rows you could not reach under '
+                'of its operations. Call behaviour_status first. When a behaviour table is present, name the row on '
+                'every device call (omit row when no table is assigned), test each row of a read operation and each '
+                'accepts row of a write once; then stop. List rows you could not reach under '
                 'unresolved, with the reason. Never send a write to provoke a rejection or silence. A '
                 'condition_not_met result is information: bring the device to the row\'s condition with the operations '
                 'the model has, or test another row. Run the model in model/ with probe_run and interface_execute '

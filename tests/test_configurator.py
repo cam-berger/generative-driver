@@ -5450,6 +5450,56 @@ class GenericBehaviourGatewayTests(unittest.TestCase):
         self.assertTrue(any(f.get('ok') is True and f.get('effects_reconciled') is True for f in finished), finished)
         self.assertEqual(case.events('tool.abandoned'), [])
 
+    def test_02_D_unfinished_later_effect_readback_preserves_earlier_mismatch(self):
+        import copy
+        from unittest.mock import patch
+        from generative_driver import configurator as cfg_module, tool_process
+        from input_path_fixtures import RunCase
+        from line_device import line_device
+        from test_behaviour_table import toy_behaviour_model, toy_behaviour_table
+        seen = {}
+        replies = {b'ID': b'TOY-BEHAV\nREADY\n', b'MODE?': b'MODE:0\nREADY\n',
+                   b'LEVEL?': b'LEVEL:40\nREADY\n', b'SET 40': b'SET DONE\n'}
+        model = toy_behaviour_model()
+        table = copy.deepcopy(toy_behaviour_table())
+        # First effect (read_mode -> 1) contradicts device (0); second effect (read_level) raises Unfinished.
+        table['operations']['set_level']['rows'][-1]['effect'] = [
+            {'observation': {'operation': 'read_mode', 'parameters': {}, 'output': 'mode'},
+             'becomes': {'value': 1}},
+            {'observation': {'operation': 'read_level', 'parameters': {}, 'output': 'level'},
+             'becomes': {'parameter': 'level'}},
+        ]
+        real_kit_tool = cfg_module.Controller._kit_tool
+        def kit_tool_interrupt_second(ctrl, call_tool, name, arguments, **kwargs):
+            if name == 'interface_execute' and arguments.get('operation') == 'read_level':
+                raise tool_process.Unfinished('interface_execute', 'timed_out')
+            return real_kit_tool(ctrl, call_tool, name, arguments, **kwargs)
+        case = RunCase('__init__')
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        def do_interpret(worker):
+            worker.write('model.json', model)
+            worker.write('behaviour.json', table)
+        def do_probe(worker):
+            mdir = next(p for p in worker.task['inputs'] if (Path(p) / 'model.json').is_file())
+            with patch.object(cfg_module.Controller, '_kit_tool', kit_tool_interrupt_second):
+                seen['res'] = worker.tool('interface_execute', model_dir=mdir, operation='set_level',
+                                          parameters={'level': 40}, row='set_level.ok')
+        with line_device(replies) as binding:
+            result = case.run_with(
+                {'interpret': do_interpret, 'probe': do_probe, 'ground': None, 'emit': None, 'reuse': None},
+                binding=binding, effects=['read', 'write'], max_revisions=0,
+            )
+        self.assertIs(result['uncertain_effect'], False)
+        self.assertIsInstance(seen['res'], dict, seen['res'])
+        self.assertIs(seen['res']['ok'], True, seen['res'])
+        row = seen['res']['row']
+        self.assertEqual(row['mark'], 'differed', row)
+        self.assertEqual(len(row['effects']), 2, row)
+        self.assertIs(row['effects'][0]['matched'], False, row)
+        self.assertIsNone(row['effects'][1]['matched'], row)
+        self.assertTrue(row['effects'][1].get('error'), row)
+
 
 if __name__ == '__main__':
     unittest.main()

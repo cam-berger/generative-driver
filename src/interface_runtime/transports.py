@@ -505,6 +505,7 @@ class _USB(_Handle):
                 self._read_size(mode, bound) if bound else 0)
         deadline = self._now() + timeout_ms / 1000
         writing = True
+        result = None
         try:
             if tx:
                 count = self.device.write(self.out_endpoint, tx, timeout=_millis(deadline, self.monotonic))
@@ -537,7 +538,7 @@ class _USB(_Handle):
             self._error(TransportError(exc.code, str(exc)))
         except Exception as exc:
             if not writing and (_timed_out(exc) or (isinstance(exc, TransportError) and exc.code == 'timeout')):
-                received = bytes(self.buffer)
+                received = bytes(result) if result else bytes(self.buffer)
                 if isinstance(exc, TransportError):
                     exc.received = received
                     self._error(exc)
@@ -559,6 +560,7 @@ class _USB(_Handle):
             _fail('USB standard SET_ADDRESS, SET_CONFIGURATION and SET_INTERFACE belong to the host, never a model')
         self._check()
         deadline = self._now() + timeout_ms / 1000
+        data = None
         try:
             data = self.device.ctrl_transfer(setup['request_type'], setup['request'], setup['value'], setup['index'], bound if incoming else tx, timeout=_millis(deadline, self.monotonic))
             _remaining(deadline, self.monotonic)
@@ -568,6 +570,13 @@ class _USB(_Handle):
                 _fail('USB control short write; delivery uncertain', 'length')
             return b''
         except Exception as exc:
+            if incoming and data is not None and (_timed_out(exc) or (isinstance(exc, TransportError) and exc.code == 'timeout')):
+                received = bytes(data)
+                if isinstance(exc, TransportError):
+                    exc.received = received
+                    self._error(exc)
+                else:
+                    self._error(TransportError('timeout', str(exc), received=received))
             self._error(exc)
 
 

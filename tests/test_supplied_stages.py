@@ -635,6 +635,8 @@ class BehaviourBriefTests(StageCase):
                 self.assertIn('unresolved', text)
                 self.assertIn('never send a write to provoke a rejection or silence', text.lower())
                 self.assertIn('condition_not_met', text)
+                self.assertIn('when a behaviour table is present', text.lower())
+                self.assertIn('omit row', text.lower())
         # Generic probe and ground briefs also include the Part G rules.
         cfg = Controller(self.root / 'home-generic')
         self.addCleanup(cfg.close)

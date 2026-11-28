@@ -424,6 +424,53 @@ class BehaviourTableTests(unittest.TestCase):
         self.assertEqual(diff['removed'], ['set_level.low', 'set_level.ok', 'set_level.running'])
         self.assertEqual(diff['added'], [])
 
+    def test_02_C3_two_simultaneous_interior_enum_arguments_overlap_is_detected(self):
+        from interface_runtime.behaviour import behaviour_check
+        model = toy_behaviour_model()
+        model['operations']['cmd_a'] = {
+            'effect': 'write',
+            'parameters': {
+                'p': {'type': 'string', 'enum': ['a', 'b', 'c']},
+                'q': {'type': 'string', 'enum': ['a', 'b', 'c']},
+            },
+            'outputs': {},
+            'steps': [_line_step([{'text': 'SET X'}, {'arg': 'p', 'format': 'ascii'},
+                                  {'text': ' Y'}, {'arg': 'q', 'format': 'ascii'}, {'text': '\n'}],
+                                 'reply', max_lines=1, end='OK')],
+        }
+        model['operations']['cmd_b'] = {
+            'effect': 'write',
+            'parameters': {
+                'p': {'type': 'string', 'enum': ['u', 'Xb', 'w']},
+                'q': {'type': 'string', 'enum': ['u', 'Yb', 'w']},
+            },
+            'outputs': {},
+            'steps': [
+                _line_step([{'text': 'SET '}, {'arg': 'p', 'format': 'ascii'},
+                            {'text': ' '}, {'arg': 'q', 'format': 'ascii'}, {'text': '\n'}],
+                           'r1', max_lines=1, end='OK'),
+                _line_step([{'text': 'GO\n'}], 'r2', max_lines=1, end='OK'),
+            ],
+        }
+        model['provenance'].extend([
+            {'item': 'operations.cmd_a', 'source': 'toy'},
+            {'item': 'operations.cmd_b', 'source': 'toy'},
+        ])
+        table = toy_behaviour_table()
+        table['operations']['cmd_a'] = {'rows': [{
+            'id': 'cmd_a.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
+            'replies': {'parameters': {'p': 'a', 'q': 'a'}, 'steps': [{'lines': ['OK']}]},
+            'evidence_refs': ['0x1'], 'description': 'A.',
+        }]}
+        table['operations']['cmd_b'] = {'rows': [{
+            'id': 'cmd_b.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
+            'replies': {'parameters': {'p': 'u', 'q': 'u'}, 'steps': [{'lines': ['OK']}, {'lines': ['OK']}]},
+            'evidence_refs': ['0x2'], 'description': 'B.',
+        }]}
+        res = behaviour_check(model, table)
+        self.assertFalse(res['ok'], res)
+        self.assertTrue(any('cmd_b' in d['where'] and 'cmd_a' in d['what'] for d in res['defects']), res)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -5,6 +5,7 @@ Tracks each operation's firmware answers (`accepts`, `rejects`, `silent`) row by
 device and reads no truth.
 """
 import copy
+import itertools
 import math
 import struct
 
@@ -636,6 +637,15 @@ def _sample_arg_sets(params, limit=128):
                 cand = {**base, name: val}
                 if cand not in out:
                     out.append(cand)
+    # Bounded Cartesian product covers multi-parameter combinations of interior choices.
+    if len(choices) > 1 and len(out) < limit:
+        names = list(choices)
+        for combo in itertools.product(*(choices[name] for name in names)):
+            if len(out) >= limit:
+                break
+            cand = dict(zip(names, combo))
+            if cand not in out:
+                out.append(cand)
     return out
 
 

@@ -26,7 +26,7 @@
     },
     {
       "name": "interface_execute",
-      "description": "Execute one typed operation of an interface model after identity verification. Bindings are explicit host choices.\nOnly read effects by default; write/actuate require grants. Explicit replay is offline evidence. Every refusal\nbefore the transport opens (model bytes, validation, operation, evidence bound, replay fixture) returns\ntransport_open_attempted false (exit 1).\n",
+      "description": "Execute one typed operation of an interface model after identity verification. Bindings are explicit host choices.\nOnly read effects by default; write/actuate require grants. Explicit replay is offline evidence. Every refusal\nbefore the transport opens (model bytes, validation, operation, evidence bound, replay fixture) returns\ntransport_open_attempted false (exit 1).\nWith `row`, the id of a row of the model folder's behaviour.json, the call tests that row on a live\ndevice: it reads the row's condition, sends the request only when that row applies, reads back the effects of an\naccepts row and returns `row` with its `mark` (agreed or differed). A row that does not apply is not sent\n(error code condition_not_met); a rejects or silent row of a write is refused, since its request would leave the\nwrite uncertain. Either says transport_open_attempted false.\n",
       "inputSchema": {
         "properties": {
           "run_dir": {
@@ -93,6 +93,18 @@
             ],
             "default": null,
             "title": "Replay"
+          },
+          "row": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row"
           }
         },
         "required": [
@@ -725,6 +737,50 @@
       }
     },
     {
+      "name": "behaviour_check",
+      "description": "Check the behaviour table (behaviour.json, interface-behaviour/1) of a model folder against its model,\noffline. Returns defects and, for each listed row, whether the model implements it: with the row's replies\nthe model's own engine reports the row's answer. Also a defect: an operation that sends another task's command\nbefore its own. No device and no ground truth; a missing table is one defect at behaviour.json.\n",
+      "inputSchema": {
+        "properties": {
+          "run_dir": {
+            "type": "string",
+            "description": "Absolute directory for this run's outputs and evidence."
+          },
+          "model_dir": {
+            "title": "Model Dir",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_dir",
+          "model_dir"
+        ],
+        "title": "behaviour_checkArguments",
+        "type": "object"
+      }
+    },
+    {
+      "name": "behaviour_status",
+      "description": "The behaviour ledger of the assigned model: each row of its behaviour table (behaviour.json), whether\nthe model implements it, and how the device calls that named it turned out (agreed, differed,\ncondition_not_met, not_tested), with counts. Takes no arguments in a stage: the configurator names the\nassigned model and computes the marks from its own record of the calls.\n",
+      "inputSchema": {
+        "properties": {
+          "run_dir": {
+            "type": "string",
+            "description": "Absolute directory for this run's outputs and evidence."
+          },
+          "model_dir": {
+            "title": "Model Dir",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_dir",
+          "model_dir"
+        ],
+        "title": "behaviour_statusArguments",
+        "type": "object"
+      }
+    },
+    {
       "name": "image_map_check",
       "description": "Stage 2. Score candidate load maps of a raw little-endian Cortex-M image by reset-handler plausibility,\nvector sanity and literal-pointer coherence; rank them and say whether the best is decisive. A plausible\nvector table alone is not a load map. Heuristic; confirm by resolving a known literal pointer.\n",
       "inputSchema": {
@@ -930,7 +986,7 @@
     },
     {
       "name": "probe_run",
-      "description": "Probe without repairing the model: run one operation of an interface model `n` times, with an\nexplicit operation and a trusted binding or a replay trace. Evidence kind and model hash are recorded.\nA failed probe returns error_code; exit 4 is a transport fault (inconclusive), exit 1 a model failure.\nEvery refusal before the device is contacted returns transport_open_attempted false, with exit 1, and writes\nno record: model bytes the strict reader refuses, a model format the runtime does not know, an invalid model,\nthe operation, a sample count outside 1..100, the evidence bound or a replay fixture.\n",
+      "description": "Probe without repairing the model: run one operation of an interface model `n` times, with an\nexplicit operation and a trusted binding or a replay trace. Evidence kind and model hash are recorded.\nA failed probe returns error_code; exit 4 is a transport fault (inconclusive), exit 1 a model failure.\nEvery refusal before the device is contacted returns transport_open_attempted false, with exit 1, and writes\nno record: model bytes the strict reader refuses, a model format the runtime does not know, an invalid model,\nthe operation, a sample count outside 1..100, the evidence bound or a replay fixture.\nWith `row`, the id of a row of the model folder's behaviour.json, the probe tests that row with one sample on a\nlive device: it reads the row's condition, sends the request only when that row applies, reads back the effects\nof an accepts row and returns `row` with its `mark` (agreed or differed). A row that does not apply is not sent\n(error_code condition_not_met) and a rejects or silent row of a write is refused; neither writes a record.\n",
       "inputSchema": {
         "properties": {
           "run_dir": {
@@ -1010,6 +1066,18 @@
             ],
             "default": null,
             "title": "Replay"
+          },
+          "row": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row"
           }
         },
         "required": [

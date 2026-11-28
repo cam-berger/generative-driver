@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 from ._files import write_json as _write
+from ..device_answers import ANSWERED, REPAIRING
 
 
 def _state(run_dir):
@@ -72,9 +73,10 @@ def remember(run_dir, stage, files, report=None, workspace=None):
     _write(path, state)
 
 
-def repair_sources(run_dir, workspace, feedback, *, readings=True):
+def repair_sources(run_dir, workspace, feedback, *, readings=True, answers=()):
     """Reverify this run's saved evidence before interpretation seals its copy; `feedback` is the device diff.
-    `readings` says whether the device offers instrument readings, of which the journals then hold some."""
+    `readings` says whether the device offers instrument readings, of which the journals then hold some. `answers`
+    are the rejections and silences the behaviour table predicted in the revision under repair, given as context."""
     _, state = _state(run_dir)
     sources, history = {}, []
     for index, entry in enumerate(state.get('candidate_history', [])):
@@ -96,13 +98,16 @@ def repair_sources(run_dir, workspace, feedback, *, readings=True):
     context = Path(workspace)/'REPAIR_CONTEXT.json'
     _write(context, {'schema': 'candidate-repair-context/1', 'mode': 'repair',
         'task_contract': 'TASKS.json', 'feedback': 'DEFECTS.json', 'history': history,
+        **({'device_answers': list(answers)} if answers else {}),
         'evidence_policy': 'DEFECTS.json is what the device did that the previous candidate did not predict, '
             'from the configurator\'s own record of the device connection it supplied, and defects its own '
-            'validation of the candidate found: device evidence, not a grade. The history holds this run\'s '
+            'validation of the candidate and check of its behaviour table found: device evidence, not a grade. The history holds this run\'s '
             'previous candidates with their probe records and live journals'
             + ('; instrument readings in those journals are readings of the emulated device, device evidence like any '
                'other' if readings else '')
-            + '. Use them to correct the latest candidate. Worker reports are claims; compare them with the observed '
+            + '. Use them to correct the latest candidate. ' + REPAIRING + ' ' + (ANSWERED + ' ' if answers else '')
+            + 'Worker reports are claims; compare them '
+            'with the observed '
             'records. Do not access other '
             'runs, evaluator passwords, plaintext oracle files or hidden final answers. Preserve sealed inputs; '
             'write corrected outputs at the workspace root and explain each correction in NOTES.md.'})

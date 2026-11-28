@@ -96,7 +96,7 @@ class ToyStoreDevice:
     def factory(self, channel, binding):
         self.opens += 1
         return self
-    def exchange(self, tx, rx, timeout_ms):
+    def exchange(self, tx, rx, timeout_ms, rejects=()):
         try:
             words = tx.decode("ascii").split()
             if not words:
@@ -262,7 +262,7 @@ class OneFormatTests(unittest.TestCase):
         def serve():
             replies = iter([b"FAMILY:TOY-ALL\nREADY\n", short_frame])
             class Handle:
-                def exchange(self, tx, rx, timeout_ms):
+                def exchange(self, tx, rx, timeout_ms, rejects=()):
                     return next(replies)
                 def close(self):
                     return None
@@ -314,7 +314,7 @@ class OneFormatTests(unittest.TestCase):
         self.assertTrue(validate_model(model)["ok"], validate_model(model))
         sent = []
         class Handle:
-            def exchange(self, tx, rx, timeout_ms):
+            def exchange(self, tx, rx, timeout_ms, rejects=()):
                 sent.append(tx)
                 return id_reply
             def close(self):
@@ -361,7 +361,7 @@ class OneFormatTests(unittest.TestCase):
         model["channel"] = {"type": "uart", "baudrate": 115200, "resets_on_open": True}
         lines = model["operations"]["identify"]["steps"][0]["rx"]
         class ClosingFailHandle:
-            def exchange(self, tx, rx, timeout_ms):
+            def exchange(self, tx, rx, timeout_ms, rejects=()):
                 return b"FAMILY:TOY-ALL\nREADY\n"
             def close(self):
                 raise OSError("serial port vanished on close")
@@ -427,7 +427,7 @@ class OneFormatTests(unittest.TestCase):
             with self.subTest(close_raises=close_raises):
                 closed = []
                 class InterruptHandle:
-                    def exchange(self, tx, rx, timeout_ms):
+                    def exchange(self, tx, rx, timeout_ms, rejects=()):
                         raise KeyboardInterrupt("user cancelled")
                     def close(self):
                         closed.append(True)

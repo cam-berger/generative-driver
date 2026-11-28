@@ -1,0 +1,114 @@
+"""The behaviour ledger: which rows of a model's behaviour table are listed, implemented and checked on the device.
+
+Decision of the user, 2026-11-28 (`.scratch/pilot-20261127/spec.md`, ticket 02 part E): the firmware's answers are
+tracked row by row, and the configurator computes the marks from its own records: its `behaviour_check` of the
+handed-on model and table, and the `row` report of each device call it dispatched. A worker's report never sets a
+mark. The ledger is `configurator.behaviour` in `stage-notes/1`. Nothing in it stops a run or withholds a driver.
+
+A row's `checked` is `agreed`, `differed`, `condition_not_met` or `not_tested`. The newest call that tested a row
+wins, except that `differed` is kept until the model is repaired; a condition that was not met is recorded only while
+no call has tested the row. Marks belong to one model digest and one table digest.
+"""
+import copy
+import json
+
+from interface_runtime.behaviour import UNCERTAIN_WRITE
+
+_MARKS = ('agreed', 'differed')
+_CARRIED = ('checked', 'condition', 'evidence_kind', 'dispatches')
+_NAMED = 40
+
+
+def counts(rows):
+    """`{listed, implemented, agreed, differed, not_tested}`: `not_tested` counts every row no call agreed or differed
+    on, a row whose condition was not met included."""
+    marked = {mark: sum(row['checked'] == mark for row in rows) for mark in _MARKS}
+    return {'listed': len(rows), 'implemented': sum(row['implemented'] for row in rows), **marked,
+            'not_tested': len(rows) - sum(marked.values())}
+
+
+def start(check, writes=(), previous=None):
+    """The ledger of one model and table from the configurator's own `behaviour_check` result, or None when the model
+    has no table that was checked. Every listed row starts `not_tested`; a `rejects` or `silent` row of an operation
+    in `writes` (those not declared `read`) says why it stays so: sending it would leave an uncertain effect
+    (docs/adr/0011-what-leaves-an-effect-uncertain.md). The marks of `previous`, an earlier stage's ledger, carry
+    over when it names the same model and table digests."""
+    table = check.get('table') if isinstance(check, dict) else None
+    if not (isinstance(table, dict) and isinstance(check.get('rows'), list)):
+        return None
+    rows = []
+    for listed in check['rows']:
+        row = {'id': listed['id'], 'operation': listed['operation'], 'answer': listed['answer'],
+               'implemented': listed.get('implemented') is True, 'checked': 'not_tested'}
+        if listed['operation'] in writes and listed['answer'] != 'accepts':
+            row['reason'] = UNCERTAIN_WRITE
+        rows.append(row)
+    return carry({'table': table, 'model_sha256': check.get('model_sha256'), 'rows': rows, 'counts': counts(rows)},
+                 previous)
+
+
+def carry(ledger, previous):
+    """`ledger` with the marks of `previous`, an earlier ledger, when both name the same model and table digests;
+    unchanged otherwise. Returns `ledger`."""
+    if not (isinstance(previous, dict) and previous.get('table') == ledger['table']
+            and previous.get('model_sha256') == ledger['model_sha256']):
+        return ledger
+    earlier = {row.get('id'): row for row in previous.get('rows') or [] if isinstance(row, dict)}
+    for row in ledger['rows']:
+        row.update({key: copy.deepcopy(earlier[row['id']][key]) for key in _CARRIED
+                    if row['id'] in earlier and key in earlier[row['id']]})
+    ledger['counts'] = counts(ledger['rows'])
+    return ledger
+
+
+def mark(ledger, dispatch_id, report, evidence_kind='live'):
+    """Record what one dispatched device call showed about the row it named: `report` is the `row` of its tool result
+    (`interface_runtime.behaviour.row_call`). A refused row, a call that showed no answer or an answer another row
+    predicts, and a row the ledger does not list change nothing."""
+    if not isinstance(report, dict):
+        return
+    row = next((row for row in ledger['rows'] if row['id'] == report.get('id')), None)
+    unmet = report.get('condition') == 'not_met'
+    if row is None or 'refused' in report or not (unmet or report.get('mark') in _MARKS):
+        return
+    row.setdefault('dispatches', []).append(dispatch_id)
+    if unmet:
+        if row['checked'] in _MARKS:
+            return
+        row.update(checked='condition_not_met', condition='not_met', evidence_kind=evidence_kind)
+    elif row['checked'] != 'differed':
+        row.update(checked=report['mark'], condition=report.get('condition'), evidence_kind=evidence_kind)
+    ledger['counts'] = counts(ledger['rows'])
+
+
+def untested(ledger):
+    """The rows no device call agreed or differed on, as one open question naming each with its reason; None when
+    there is none, or no ledger."""
+    left = [row for row in (ledger or {}).get('rows', ()) if row['checked'] not in _MARKS]
+    if not left:
+        return None
+    unmet = lambda row: 'its condition was not met' if row['checked'] == 'condition_not_met' else ''
+    why = lambda row: row.get('reason') or unmet(row)
+    named = [row['id'] + (' (' + why(row) + ')' if why(row) else '') for row in left[:_NAMED]]
+    more = f' and {len(left) - _NAMED} more' if len(left) > _NAMED else ''
+    return 'Behaviour rows not tested on the device: ' + ', '.join(named) + more
+
+
+def _rows(table):
+    operations = table.get('operations') if isinstance(table, dict) else None
+    found = {}
+    for name, entry in operations.items() if isinstance(operations, dict) else ():
+        for row in entry.get('rows') if isinstance(entry, dict) and isinstance(entry.get('rows'), list) else ():
+            if isinstance(row, dict) and isinstance(row.get('id'), str):
+                found.setdefault(row['id'], json.dumps([name, row], sort_keys=True))
+    return found
+
+
+def changes(previous, current):
+    """The row ids a repaired table added, removed and changed against the one before it, each in its table's order,
+    so that a row cannot be dropped unseen. A table that is missing or not a table has no rows."""
+    before, after = _rows(previous), _rows(current)
+    return {'added': [identifier for identifier in after if identifier not in before],
+            'removed': [identifier for identifier in before if identifier not in after],
+            'changed': [identifier for identifier in after
+                        if identifier in before and after[identifier] != before[identifier]]}

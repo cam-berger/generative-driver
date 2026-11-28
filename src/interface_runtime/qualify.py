@@ -49,7 +49,12 @@ def _require(condition, message):
 
 
 def _rejection_lines(step, prefix):
-    """Smallest declared error prefix/completion witness, without invented message text."""
+    """Smallest declared error prefix/completion witness, without invented message text, within the step's
+    `max_lines`: where the bound leaves no room for a separate completion line, the rejection line is the reply."""
+    return _rejection_witness(step, prefix)[:step['rx'].get('max_lines', 4096)]
+
+
+def _rejection_witness(step, prefix):
     form, completion = next(iter(step['rx']['end'].items()))
     if form == 'line_equals':
         if completion.startswith(prefix):
@@ -66,29 +71,6 @@ def _rejection_lines(step, prefix):
         if token.split(None, 1)[0] == completion:
             return [prefix]
     return [prefix, completion]
-
-
-def validate_candidate(model):
-    """Candidate response fitness, beyond structural validity; never opens a device.
-
-    Raw execution keeps structural validation so a deliberately wrong, bounded model
-    can still be measured. Generation and managed dispatch reject contradictory replies.
-    """
-    checked = validate_model(model)
-    if not checked['ok']:
-        return checked
-    defects = []
-    for name, operation in model['operations'].items():
-        for index, step in enumerate(operation['steps']):
-            if step['op'] != 'exchange' or step['rx']['mode'] != 'lines':
-                continue
-            for prefix in step.get('expect', {}).get('reject_line_prefix', []):
-                if len(_rejection_lines(step, prefix)) > step['rx'].get('max_lines', 4096):
-                    defects.append({'where': f'operations.{name}.steps.{index}.rx.max_lines',
-                        'what': 'max_lines cannot capture the declared rejection and separate completion line; '
-                                'allow at least two lines within an evidence-backed max_bytes bound'})
-                    break
-    return {**checked, 'ok': not defects, 'defects': defects}
 
 
 def _exchange_steps(operation):
@@ -492,11 +474,11 @@ class ScriptedUSBTransport(_USB):
     bound as capacity and ScriptedUSB splits delivery at the requested chunk size;
     the physical packet-size rule is exercised by transport tests and live opens.
     """
-    def exchange(self, tx, rx, timeout_ms):
+    def exchange(self, tx, rx, timeout_ms, rejects=()):
         self.device.frame_exhausted = False
         if self.in_endpoint is not None:
             self.packet_size[self.in_endpoint] = rx['max_bytes'] if rx['mode'] == 'frame' else 1
-        return super().exchange(tx, rx, timeout_ms)
+        return super().exchange(tx, rx, timeout_ms, rejects)
 
 
 class ScriptedSerial:
@@ -687,7 +669,7 @@ def run_case(model, replies, operation, parameters, framing, chunk_bytes, fault=
             faulted = identity if fault_phase == 'identity' else operation
             exchanges = _exchange_steps(model['operations'][faulted])
             if exchanges and exchanges[0]['rx']['mode'] == 'lines':
-                # A declared device rejection must be received through its completion line.
+                # A declared device rejection must be received whole, as the device's reply.
                 # Hitting a receive limit rejects bytes too, but does not handle the error reply.
                 entry = result['transcript'][-1] if result['transcript'] else {}
                 supplied = script[0 if fault_phase == 'identity' else identity_count][0]
@@ -787,7 +769,7 @@ def operation_suite(model, replies, name):
 
 def qualify(model, replies):
     """Full suite. Raises QualifyError for an invalid model or fixture; never opens hardware."""
-    checked = validate_candidate(model)
+    checked = validate_model(model)
     _require(checked['ok'], 'candidate model is not valid: ' + json.dumps(checked['defects']))
     model = copy.deepcopy(model)
     validate_replies(model, replies)

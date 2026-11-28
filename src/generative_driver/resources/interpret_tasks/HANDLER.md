@@ -23,8 +23,9 @@ Every file here is a sealed input: read it and leave it unchanged. Changing one 
   evidence of meanings, units and framing as `TASKS.json` describes them; the firmware wins where they disagree.
   `TASK.json` names any cited page its size bound left out.
 - `INTERFACE_MODEL.md`: the model document. It says how an operation is written: its wire steps, and beside them
-  what it means. `validate.py` and `qualify.py`, with the `_toolkit/` they use: the model's validator and offline
-  qualifier.
+  what it means, and how a row of the behaviour table is written. `validate.py`, `qualify.py` and
+  `behaviour_check.py`, with the `_toolkit/` they use: the model's validator, its offline qualifier and the check of
+  the behaviour table.
 - `PREVIOUS_FRAGMENT.json`, `PREVIOUS_OPERATION.json` and `DIFFERENCES.json`, in a repair: the fragment this command's
   task wrote before, the operation as the previous final model has it, and what the device did that contradicts it.
   Start from the previous operation and change what the differences contradict.
@@ -43,7 +44,10 @@ Every file here is a sealed input: read it and leave it unchanged. Changing one 
                                 "description": "Temperature of the probe."}}},
   "provenance": [{"item": "operations.measure",
                   "source": "handle_measure at 08000340 formats tenths of a degree Celsius as T:%d.%d"}],
-  "replies": {"steps": [["T:21.5"]]}
+  "replies": {"steps": [["T:21.5"]]},
+  "rows": [{"id": "measure.ok", "when": {}, "answer": "accepts", "effect": [],
+            "replies": {"steps": [["T:21.5"]]}, "evidence_refs": ["handle_measure at 08000340"],
+            "description": "Always answers with the reading."}]
 }
 ```
 
@@ -55,6 +59,16 @@ Every file here is a sealed input: read it and leave it unchanged. Changing one 
 - `provenance`: the model's provenance entries for this operation, at least one for `operations.<name>`.
 - `replies`: the operation's entry in `replies.json`: the reply you predict from the code for each exchange step,
   independently of the model.
+- `rows`: your operation's rows of the behaviour table, as `INTERFACE_MODEL.md` describes them under "Behaviour
+  table": every answer your handler's code can give, one row for each condition, in the order the code checks them. A
+  test on your own parameters goes in `input`. A condition on device state goes in `unobservable`, naming the variable
+  and the code that tests it: you see one command, so you cannot name the read operation that reports it. The last
+  worker turns it into a `state` test where one does.
+
+Your operation sends your command as the firmware expects it and nothing else. Where the code shows that the firmware
+rejects or ignores the command, in a mode or for a value, the operation still sends it and the device's answer is the
+result: say so in the operation's `description`. Never send a command that belongs to another task so that a request
+succeeds: the caller owns that step.
 
 Write no precondition: a precondition spans operations, and you see one. The assembly takes your operation without
 `preconditions`. If the code shows that the device refuses your command unless another command reports a given value,
@@ -67,5 +81,9 @@ identifies the device, else the one in `IDENTITY.json`) and yours, with their pr
 unless your command identifies the device) beside yours; and run `python3 validate.py check` and
 `python3 qualify.py check check/replies.json`. Fix what they report, and answer the validator's `advice`, which lists
 what is still undocumented. A fragment that does not validate in that model is left out of the assembly.
+
+Check your rows the same way: write `check/behaviour.json` (`interface-behaviour/1`) with your `rows` and, unless
+your command identifies the device, one `accepts` row for the identity operation that holds the replies of
+`IDENTITY.json`; run `python3 behaviour_check.py check` and fix what it reports.
 
 Write what you were unsure of in `NOTES.md`; the last worker reads it.

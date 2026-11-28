@@ -34,9 +34,12 @@ def device_evidence(accepted, workspace, *, readings=True):
     # Copies of the verified bytes, so a later change cannot replace what ground receives.
     inputs, probes, mapping, live, model_sha = [str(model_dir)], [], None, None, None
     for path, content, sha in verified:
-        if _named(path, 'model.json') or _named(path, 'adaptation.json'):
-            # The probe's assigned model directory, byte for byte: records it wrote are compared with this model.
-            (model_dir/('model.json' if _named(path, 'model.json') else 'adaptation.json')).write_bytes(content)
+        own = next((name for name in ('model.json', 'adaptation.json', 'behaviour.json') if _named(path, name)),
+                   None)
+        if own is not None:
+            # The probe's assigned model directory, byte for byte: records it wrote are compared with this model, and
+            # its behaviour table stands beside it.
+            (model_dir/own).write_bytes(content)
             model_sha = sha if _named(path, 'model.json') else model_sha
             continue
         if path.name.startswith('live-observations') or '-live-observations' in path.name:

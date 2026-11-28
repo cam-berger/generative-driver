@@ -1,0 +1,47 @@
+{
+  "schema": "interface-behaviour/1",
+  "operations": {
+    "identify": {
+      "rows": [
+        {
+          "id": "identify.ok",
+          "when": {},
+          "answer": "accepts",
+          "effect": [],
+          "replies": {
+            "steps": [
+              [
+                "DEMO-42"
+              ]
+            ]
+          },
+          "evidence_refs": [
+            "stand-in device of generative-driver smoke"
+          ],
+          "description": "The stand-in device always names itself."
+        }
+      ]
+    },
+    "measure": {
+      "rows": [
+        {
+          "id": "measure.ok",
+          "when": {},
+          "answer": "accepts",
+          "effect": [],
+          "replies": {
+            "steps": [
+              [
+                "T:21.5"
+              ]
+            ]
+          },
+          "evidence_refs": [
+            "stand-in device of generative-driver smoke"
+          ],
+          "description": "The stand-in device always answers with its temperature."
+        }
+      ]
+    }
+  }
+}

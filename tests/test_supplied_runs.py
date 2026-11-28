@@ -460,15 +460,26 @@ def gauge_model():
                            for name in ('identify', 'level', 'status')]}
 
 
+def gauge_table():
+    """The behaviour table of the gauge's model: the gauge answers each of its requests."""
+    row = lambda name, reply: {'id': name + '.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
+                               'replies': {'steps': [[reply]]}, 'evidence_refs': ['the supplied firmware'],
+                               'description': 'The gauge always answers.'}
+    return {'schema': 'interface-behaviour/1', 'operations': {
+        name: {'rows': [row(name, reply)]}
+        for name, reply in (('identify', 'GAUGE-1'), ('level', 'L:42'), ('status', 'S:7'))}}
+
+
 def acquire(worker):
     """An acquire worker that imports the firmware it was handed."""
     worker.imported = worker.tool('acquire_firmware_artifact', **worker.task['context'])
 
 
 def interpret(worker):
-    """An interpret worker that reads the tasks it was given and writes the gauge's model."""
+    """An interpret worker that reads the tasks it was given and writes the gauge's model and its behaviour table."""
     worker.tasks = json.loads((worker.workspace / 'TASKS.json').read_text(encoding='utf-8'))
     worker.write('model.json', gauge_model())
+    worker.write('behaviour.json', gauge_table())
 
 
 def probe(worker):

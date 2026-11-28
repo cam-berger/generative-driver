@@ -9,7 +9,7 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent/'_toolkit'))
-from interface_runtime.qualify import validate_candidate as validate_model
+from interface_runtime.engine import validate_model
 from interface_runtime.evidence import read_json
 from interface_runtime.meanings import advice
 

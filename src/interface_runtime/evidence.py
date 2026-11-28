@@ -62,7 +62,7 @@ class ReplayFactory:
         parent = self
         class Handle:
             closed = False
-            def exchange(self, tx, rx, timeout_ms):
+            def exchange(self, tx, rx, timeout_ms, rejects=()):
                 return self._call(tx, rx, timeout_ms)
             def control(self, setup, tx, rx, timeout_ms):
                 return self._call(tx, rx, timeout_ms, setup)
@@ -93,17 +93,22 @@ class RecordingFactory:
         handle = self.factory(channel, binding)
         parent = self
         class Recorder:
-            def exchange(self, tx, rx, timeout_ms):
-                return self._call(tx, rx, timeout_ms)
+            def exchange(self, tx, rx, timeout_ms, rejects=()):
+                return self._call(tx, rx, timeout_ms, rejects=rejects)
             def control(self, setup, tx, rx, timeout_ms):
                 return self._call(tx, rx, timeout_ms, setup)
-            def _call(self, tx, rx, timeout_ms, setup=None):
+            def _call(self, tx, rx, timeout_ms, setup=None, rejects=()):
                 entry = {'tx_hex':tx.hex(),'rx':copy.deepcopy(rx),'timeout_ms':timeout_ms}
                 if setup is not None:
                     entry['setup'] = copy.deepcopy(setup)
                 # Only completed responses are replayable. Engine transcript retains failed attempts.
-                data = (handle.exchange(tx, rx, timeout_ms) if setup is None else
-                        handle.control(setup, tx, rx, timeout_ms))
+                # `rejects` come from the model, so a replay needs no record of them.
+                if setup is not None:
+                    data = handle.control(setup, tx, rx, timeout_ms)
+                elif rejects:
+                    data = handle.exchange(tx, rx, timeout_ms, rejects=rejects)
+                else:
+                    data = handle.exchange(tx, rx, timeout_ms)
                 if type(data) is not bytes:
                     raise TransportError('invalid_response','transport must return bytes')
                 entry['rx_hex'] = data.hex()

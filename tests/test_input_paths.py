@@ -207,6 +207,23 @@ def model(name='DEMO-42', expect='DEMO-42\n'):
                            {'item': 'operations.measure', 'source': 'documents/1-datasheet/003.txt'}]}
 
 
+def table(written):
+    """The behaviour table of a canned line model: the canned device answers each of its requests."""
+    identity = bytes.fromhex(written['operations']['identify']['steps'][0]['expect']['equals_hex']).decode().strip()
+    replies = {'identify': identity, 'measure': 'T:21.5', 'set_rate': 'OK', 'beep': 'OK', 'mystery': 'OK'}
+    row = lambda name: {'id': name + '.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
+                        'replies': {'steps': [[replies[name]]]}, 'evidence_refs': ['documents/1-datasheet/002.txt'],
+                        'description': 'The canned device always answers.'}
+    return {'schema': 'interface-behaviour/1',
+            'operations': {name: {'rows': [row(name)]} for name in written['operations']}}
+
+
+def hand_on(worker, written):
+    """Write `written` as the worker's model.json, with its behaviour table beside it."""
+    worker.write('model.json', written)
+    worker.write('behaviour.json', table(written))
+
+
 class DocumentsTests(RunCase):
     """07-B3: every interpret worker of a generic run gets the supplementary documents of the latest acquire handoff."""
 
@@ -245,7 +262,7 @@ class DocumentsTests(RunCase):
                          'tasks': json.loads((worker.workspace / 'TASKS.json').read_text(encoding='utf-8')),
                          'text': {p.relative_to(worker.workspace).as_posix(): p.read_bytes()
                                   for p in (worker.workspace / 'documents').rglob('*') if p.is_file()}})
-            worker.write('model.json', written or model())
+            hand_on(worker, written or model())
         return work
 
     @unittest.skipUnless(have_pypdf(), 'pypdf is not installed')
@@ -434,7 +451,7 @@ class DeviceFirstChoiceTests(RunCase):
             seen.append({'tools': worker.request.allowed_tools, 'files': sorted(
                 p.relative_to(worker.workspace).as_posix() for p in worker.workspace.rglob('*')
                 if p.is_file() and '_toolkit' not in p.parts)})
-            worker.write('model.json', model())
+            hand_on(worker, model())
         with line_device(DEVICE) as served:
             result = self.run_with({'interpret': interpret, **(script or {})},
                                    **({'binding': served} if binding else {}), **params)
@@ -493,7 +510,7 @@ class DeviceFirstWorkerTests(RunCase):
                         tasks=json.loads((worker.workspace / 'TASKS.json').read_text(encoding='utf-8')),
                         instructions=(worker.workspace / 'DEVICE_FIRST.md').read_text(encoding='utf-8')
                         if (worker.workspace / 'DEVICE_FIRST.md').is_file() else None)
-            worker.write('model.json', model())
+            hand_on(worker, model())
             worker.write('replies.json', {'schema': 'interface-replies/1', 'operations': {
                 'identify': {'steps': [['DEMO-42']]}, 'measure': {'steps': [['T:21.5']]}}})
             worker.write('NOTES.md', 'Ran identify and measure on the device.\n')
@@ -543,7 +560,7 @@ class DeviceFirstWorkerTests(RunCase):
             for name in ('serial-listen.json', 'BINDING_CONTEXT.json'):
                 path = worker.workspace / name
                 seen[name] = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else None
-            worker.write('model.json', model())
+            hand_on(worker, model())
         with patch.dict(sys.modules, {'serial': fake_serial(boot=b'DEMO-42 booting\r\n')}):
             self.run_with({'acquire': lambda worker: worker.tool('acquire_serial_listen', seconds=0.3),
                            'interpret': interpret}, binding={'port': '/dev/stand-in-serial'})
@@ -578,7 +595,7 @@ class OneFormatWorkerTests(RunCase):
             seen.update(texts=texts_of(worker.workspace), names={path.name for path in worker.workspace.iterdir()},
                         prompt=worker.request.prompt, tools={tool['name']: tool['description'] for tool in tools},
                         tasks=json.loads((worker.workspace / 'TASKS.json').read_text(encoding='utf-8')))
-            worker.write('model.json', model())
+            hand_on(worker, model())
         inputs = {'notes.md': str(self.root / 'notes.md'), **params.pop('inputs', {})}
         self.run_with({'acquire': acquire, 'interpret': interpret}, inputs=inputs, **params)
         self.assertTrue(seen, 'the interpret worker never ran')
@@ -614,14 +631,16 @@ class OneFormatWorkerTests(RunCase):
         self.assertEqual(sorted(seen['tools']), sorted(DEVICE_FIRST_TOOLS))
         self.assert_one_document(seen)
 
-    def test_02_B11_the_device_first_worker_marks_what_it_did_not_run_in_the_model_and_writes_three_files(self):
+    def test_02_B11_the_device_first_worker_marks_what_it_did_not_run_in_the_model_and_writes_four_files(self):
         seen = self.from_the_device()
         told = seen['tasks']['device_first']['instructions']
         self.assertIn('an uncertainty with the code not_exercised on that operation in model.json', told)
         guide = ' '.join(seen['texts']['DEVICE_FIRST.md'].split())
         self.assertIn('an uncertainty with the code `not_exercised` on that operation in `model.json`', guide)
-        self.assertIn('Write `model.json`, `replies.json` and `NOTES.md` at the workspace root', guide)
-        self.assertIn('Write model.json, replies.json and NOTES.md at the workspace root', seen['prompt'])
+        self.assertIn('Write `model.json`, `replies.json`, `behaviour.json` and `NOTES.md` at the workspace root',
+                      guide)
+        self.assertIn('Write model.json, replies.json, behaviour.json and NOTES.md at the workspace root',
+                      seen['prompt'])
         for text in (told, guide, seen['prompt']):
             self.assertNotIn('contract', text)
 
@@ -663,7 +682,7 @@ class DeviceFirstLimitTests(RunCase):
         seen, lines = {}, []
 
         def interpret(worker):
-            worker.write('model.json', written)
+            hand_on(worker, written)
             seen['results'], seen['lines'] = [], []
             for call in calls:
                 seen['lines'].append(list(lines))
@@ -677,7 +696,7 @@ class DeviceFirstLimitTests(RunCase):
         def run(tool, operation, written=None):
             def call(worker):
                 if written:
-                    worker.write('model.json', written)
+                    hand_on(worker, written)
                 return worker.tool(tool, model_dir=str(worker.workspace), operation=operation)
             return call
         device = {**DEVICE, b'R=1': b'OK\n', b'B': b'OK\n', b'M': b'OK\n'}
@@ -716,7 +735,7 @@ class DeviceFirstLimitTests(RunCase):
         seen = []
 
         def interpret(worker):
-            worker.write('model.json', serial_model())
+            hand_on(worker, serial_model())
             seen.append(execute(worker))
         cases = (({}, ['read', 'write'], 'Listen to the bound serial device first, or supply a reset grant'),
                  ({'acquire': listen}, ['read', 'write'], 'resets when opened; this connection requires a reset grant'),
@@ -761,7 +780,7 @@ class DeviceFirstLimitTests(RunCase):
         [artifact] = handoff['artifacts']
         frozen = sorted(p.relative_to(artifact['path']).as_posix() for p in Path(artifact['path']).rglob('*')
                         if p.is_file())
-        self.assertEqual(frozen, ['model.json'])
+        self.assertEqual(frozen, ['behaviour.json', 'model.json'])    # The model and its table, no record.
         recorded = {sha for e in self.events('tool.finished') if e['data']['stage'] == 'interpret'
                     for sha in e['data']['artifacts'].values()}
         self.assertTrue(recorded)
@@ -821,7 +840,7 @@ class DeviceFirstRunTests(RunCase):
             seen.append({'tools': sorted(worker.request.allowed_tools), 'files': files,
                          'previous': read('previous-model/model.json'), 'context': read('REPAIR_CONTEXT.json'),
                          'defects': read('defects.json')})
-            worker.write('model.json', first if len(seen) == 1 else model())
+            hand_on(worker, first if len(seen) == 1 else model())
         with line_device(DEVICE) as served:
             result = self.run_with({'interpret': interpret, 'probe': probe_each, 'ground': probe_each, 'emit': emit,
                                     'reuse': reuse}, binding=served, max_revisions=2)
@@ -848,7 +867,7 @@ class DeviceFirstRunTests(RunCase):
         from line_device import line_device
 
         def interpret(worker):
-            worker.write('model.json', model())
+            hand_on(worker, model())
         with line_device(DEVICE) as served:
             result = self.run_with({'interpret': interpret, 'probe': probe_each, 'ground': probe_each, 'emit': emit,
                                     'reuse': reuse}, binding=served)
@@ -876,7 +895,7 @@ class EmitNotesTests(RunCase):
         from line_device import line_device
 
         def interpret(worker):
-            worker.write('model.json', written)
+            hand_on(worker, written)
         with line_device(DEVICE) as served:
             result = self.run_with({'interpret': interpret, 'probe': probe_each, 'ground': probe_each, 'emit': emit,
                                     'reuse': reuse}, binding=served)

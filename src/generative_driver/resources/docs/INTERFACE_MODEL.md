@@ -112,9 +112,11 @@ UART/TCP only. Read through the first completion line, retaining later bytes for
 
 `end` has exactly one nonempty printable ASCII form: `line_equals`, `line_token` (single first word), or `line_prefix`. `newline` is `auto` (default), `lf` or `crlf`; `max_lines` is 1–4096, default 4096. Split on LF and remove one trailing CR. Auto accepts LF/CRLF per line; mismatched explicit policy fails `framing`.
 
-The complete reply, including final newline, must fit byte/line bounds. Missing completion at a bound fails `limit`; expired deadline `timeout`; early TCP close `disconnect`. The engine repeats shape checks for replay/injected transports: final LF, bounds, newline policy, and last line being the first completion match.
+The complete reply, including final newline, must fit byte/line bounds. Missing completion at a bound fails `limit`; expired deadline `timeout`; early TCP close `disconnect`. The engine repeats shape checks for replay/injected transports: final LF, bounds, newline policy, and last line being the first completion match, or a rejection line with no completion match.
 
 Use completion-aware `lines`, never `up_to` or newline-only `until`, for multi-line replies: either can leave a tail that contaminates the next exchange. Pin acknowledgments with `final_line_equals`/`final_line_token` plus error prefixes; substring `ok` also matches `not ok` and `token`. Pin identity family/version/type separately, including token boundaries (trailing space or whole-line `contains_line`). Status must pin its own line shape.
+
+A rejection line is a reply, with or without a completion line. `max_lines` is the most lines the firmware sends for the request. Once a line starting with a `reject_line_prefix` has arrived, the read ends at the completion line, at `max_lines` lines or at the deadline, whichever comes first; the operation fails `execution_error` with `device_rejected`, and the transcript holds the lines read. Where the firmware answers a refused command with one line in place of the completion line, as `ERR busy` for `SET DONE`, name that line under `reject_line_prefix` and keep `end` on the success line; `max_lines` 1 returns the rejection at once. Where it follows the error line with the completion line, allow both lines, or the completion line is left for the next request to read. Without a rejection line, a missing completion line waits out its deadline and fails `timeout`, and the transcript keeps the bytes received.
 
 ## Binary frames and integrity
 
@@ -263,6 +265,51 @@ A precondition says that the device must report a given value before an operatio
 Each entry is exactly `id`, `description`, `observation`, `operator` and `expected`. The `id` is unique in the operation, the description is not blank, and the operator is `eq`. The `observation` is exactly `operation`, `parameters` and `output`: a read operation of the same model that has no precondition of its own, arguments that operation accepts, and one of its outputs. `expected` is a value that output may have. All preconditions of an operation must hold.
 
 Only the emitted driver applies preconditions. Before each call it runs the observation afresh. When the observed value differs it refuses the call with `precondition_failed` and sends nothing more; when the observation itself fails, the code is `precondition_unavailable`. Validation checks a precondition, but a probe of the model does not observe it, so a wrong one is first noticed when the driver runs. Write a precondition only where the evidence shows that the device refuses the operation unless a read operation reports a given value.
+
+## Behaviour table
+
+`behaviour.json` (`interface-behaviour/1`), delivered beside `model.json`, lists for each operation every answer the firmware's code can give: one row for each condition, with the reply, the effect on state and the code it was read from. The model says how a request is sent; the table says what the firmware answers, and when.
+
+An answer is `accepts`, `rejects` (a reply the step's `reject_line_prefix` or `reject_prefix_hex` names) or `silent` (no reply before the deadline). The operation sends its request in every row: a condition under which the firmware rejects or ignores the request is a row, never a command put in front of the request.
+
+```json
+{"schema":"interface-behaviour/1","operations":{
+ "set_level":{"rows":[
+  {"id":"set_level.running",
+   "when":{"state":[{"observation":{"operation":"read_mode","parameters":{},"output":"mode"},"operator":"eq","expected":3}]},
+   "answer":"rejects","effect":[],
+   "replies":{"parameters":{"level":40},"steps":[["SET FAIL"]]},
+   "evidence_refs":["mode compare at 0x080003e0"],"description":"Refused while running."},
+  {"id":"set_level.low",
+   "when":{"input":[{"parameter":"level","operator":"lt","value":10}]},
+   "answer":"rejects","effect":[],
+   "replies":{"parameters":{"level":9},"steps":[["SET FAIL"]]},
+   "evidence_refs":["bound check at 0x080003f4"],"description":"Below the lower bound."},
+  {"id":"set_level.ok","when":{},
+   "answer":"accepts",
+   "effect":[{"observation":{"operation":"read_level","parameters":{},"output":"level"},"becomes":{"parameter":"level"}}],
+   "replies":{"parameters":{"level":40},"steps":[["SET DONE"]]},
+   "evidence_refs":["store at 0x08000410"],"description":"Stores the level."}]}}}
+```
+
+| Field | Rule |
+|---|---|
+| `operations` | Every operation of the model, each with `rows`: 1–64 rows in the order the handler checks its conditions. The first row whose `when` holds applies. |
+| `id` | Text, unique in the table. Keep it across repairs while the row means the same. |
+| `when` | Any of `state`, `input` and `unobservable`. All listed tests must hold; an empty `when` always holds. `state` is 1–16 tests `{observation, operator, expected}`: the observation of a precondition (a read operation without preconditions, its arguments, one output), with `eq` or `ne`. `input` is 1–16 tests `{parameter, operator, value}` on the operation's own parameters, with `lt`, `le`, `gt`, `ge`, `eq` or `ne`. `unobservable` is text naming a condition no read operation reports, such as a pending flag. |
+| `answer` | `accepts`, `rejects` or `silent`. |
+| `effect` | What a read shows afterwards: entries `{observation, becomes}`, where `becomes` is `{"value": v}` or `{"parameter": name}`. Empty or absent when no read operation changes; an effect no read shows goes in `description`. |
+| `replies` | The firmware's reply in this row, as one operation's entry of `replies.json`: the `parameters` that reach the row, and `steps`. An `accepts` row replies to every exchange step, a `rejects` row to the steps up to the one rejected, a `silent` row to the steps before the one left unanswered, often none. |
+| `evidence_refs` | 1–32 texts citing the code the row was read from. |
+| `description` | Text that is not blank. |
+
+`python3 behaviour_check.py .` checks the table against the model, without a device:
+
+- **Listed.** The table is valid and every operation has a row.
+- **Implemented.** Each row's replies, run through the model's own engine over the scripted device that qualification uses, give the row's answer. A `rejects` row needs its reply among the step's rejections and a read that completes on it (see "Complete line replies"). A `rejects` or `silent` row whose parameters the model does not take is reported as not implemented, without a defect: the driver refuses that call before the device is contacted.
+- **No other task's command.** An exchange before an operation's last must not send a request that another operation's last exchange can send.
+
+The configurator runs the same check on what interpretation hands on, and a defect returns to interpretation once. Probe and ground test rows on the device by their `id`. A rejection or silence that a row predicts is the device's answer, not a difference from the model.
 
 ## Worked example
 

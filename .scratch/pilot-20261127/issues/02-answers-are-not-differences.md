@@ -1,6 +1,6 @@
 # The driver reproduces the firmware's answers, tracked row by row
 
-Status: ready-for-agent
+Status: claimed
 
 Seams: configurator/workers (interpret output, gateway, difference rule, briefs); runtime/package (one pure check).
 Model format, package format and `preconditions` do not change.
@@ -248,3 +248,40 @@ A, then B with C (format and pure check), then E and F over recorded events, the
 The red tests pass and the engine, configurator and supplied-stage suites pass. A run whose probe meets a rejection
 the table predicts advances without a repair, and a model that prepends another task's command is sent back to
 interpret once.
+
+## Comments
+
+- 2026-11-28, implementing agent: parts A to G are implemented with their tests in the working tree of
+  `mdk/pilot-fixes`. Nothing is committed: the commit was declined in the session, so the "commit each" step is open.
+  No model run and no device run was made.
+  - Where it is: the table and its offline check, `row_call` and `predicted_answer` in
+    `src/interface_runtime/behaviour.py`; the shipped `behaviour_check.py`, the kit tools `behaviour_check` and
+    `behaviour_status` and the `row` argument in `_toolchain/`; the ledger in
+    `src/generative_driver/behaviour_ledger.py`; the difference rule, the ledger in the notes and the gateway's
+    `behaviour_status` in `configurator.py`; the brief texts in `device_answers.py`.
+  - Choices where the ticket left room, or differs from what was built:
+    1. A row's `replies` has the shape of a `replies.json` entry (`{"steps": [["SET FAIL"]]}`). The ticket's example
+       wrote `[{"lines": [...]}]`, which no other file uses.
+    2. A `rejects` or `silent` row for a value the model's declared range refuses before contact is listed as not
+       implemented and is no defect, so a model keeps its ranges. An `accepts` row like that is a defect.
+    3. The check runs when probe and ground are observed, where `model_validate` runs, not when probe is prepared:
+       its defects go back to interpret together with that stage's device differences, in one repair. The interpret
+       handoff's notes hold no ledger; `behaviour_changes` is in the notes of the first probe of the repaired model.
+    4. The device tools read the table: a result holds `row` when the call named one and `predicted` when it named
+       none and rows give the device's rejection or silence. The configurator takes both from its own record of the
+       result. A refused row is a finished call with `transport_open_attempted: false`, not a `tool.refused` event.
+    5. A condition that was not met never replaces `agreed` or `differed`. The ticket said the newest result wins.
+    6. `counts.not_tested` counts every row no call agreed or differed on, `condition_not_met` included.
+    7. A `device_answers` entry also has `source` and, when its probe record is handed on, `probe`. A named row that
+       agreed with a rejection or silence is listed too. A `probe_diff` over such a record is not a difference; the
+       ticket kept every `probe_diff` defect a difference, which would have repaired a predicted answer.
+    8. In task mode a handler writes a condition on device state as `unobservable`, and the cross-check turns it into
+       a `state` test where a read operation reports it.
+    9. Run status shows the counts for each stage as `stage_notes[].behaviour`.
+    10. The smoke's stand-in model ships a table (`resources/smoke/behaviour.json`), and the self-describing skill
+        asks for one, since a model handed on without a table spends one repair.
+  - Cost to know: every interpretation that writes no table spends one repair on it, then goes on with an open
+    question. Test fixtures that hand on a model now write its table.
+  - Not verified: whether a model writes a correct table from firmware (no model run); task mode with real workers;
+    a row call on a binary or USB device (the offline check has a binary case, the live calls are line devices);
+    the pilot rerun, which is the user's to start.

@@ -5,11 +5,11 @@ description: Derive a bounded executable interface model (interface-model/7) wit
 
 # Interpret an executable interface
 
-Read `INTERFACE_MODEL.md`. Deliver `model.json` (`interface-model/7`), `replies.json` and `NOTES.md`; no target-specific runtime. Use only supplied evidence/tools, no internet. Installed analysis executables/libraries may run outside the workspace; outputs, projects, caches and logs stay here. Input seals establish integrity, not filesystem/network isolation.
+Read `INTERFACE_MODEL.md`. Deliver `model.json` (`interface-model/7`), `replies.json`, `behaviour.json` (`interface-behaviour/1`) and `NOTES.md`; no target-specific runtime. Use only supplied evidence/tools, no internet. Installed analysis executables/libraries may run outside the workspace; outputs, projects, caches and logs stay here. Input seals establish integrity, not filesystem/network isolation.
 
 ## Inputs and analysis
 
-1. Read supplied `TASKS.json`: required behavior, outputs, units and grants, not command bytes. Implement required transactions, including multiple exchanges when needed.
+1. Read supplied `TASKS.json`: required behavior, outputs, units and grants, not command bytes. Implement each task as the firmware does it: an operation sends the commands the firmware requires for that task and nothing else, with several exchanges only where the firmware itself splits the task into commands, as arm, load, commit.
 2. On repair, read `REPAIR_CONTEXT.json` and its named feedback (`DEFECTS.json`, `repair/DEFECTS.json` or `defects.json`); read standalone `defects.json` when supplied. It contains device differences and configurator validation defects (`model_contract`), never a grade. Prior candidates, mappings, replies, probe records and live journals are authorized same-run evidence; instrument readings are device evidence. Start from the latest candidate, preserve sealed inputs, write root outputs and justify corrections from captures/measurements, not worker claims.
 3. Use `BINDING_CONTEXT.json.runtime_channel` when supplied. Keep unresolved physical settings in notes; TCP does not verify UART baud, framing or pins. Bindings come from the host; never embed serial paths, destinations or FTDI URLs.
 4. Before choosing a raw-image load base, run `python3 image_map_check.py image.bin`. Record its best mapping, absolute pointers/string targets, alternatives and any reset/header disagreement. A vector table alone is ambiguous. Carry the justified mapping into import and cite both mapped addresses and file offsets.
@@ -23,7 +23,9 @@ Navigation exports `references.tsv`, `strings.tsv`, `switches.tsv` help trace ca
 
 Every operation needs provenance, bounded typed arguments, effect and response guards. Identity must verify a response before other operations. Separate reads, writes and actuation; an effect label does not prove arbitrary bytes harmless. Keep unsupported clocks/framing/setup/decoders/operations explicit rather than inventing values or fake sensor measurements. Use host observations for unresolved physical facts.
 
-Line replies: use `lines` ending at the firmware's completion line, never `up_to` or newline-only `until`. Identity separately pins firmware, version and machine tokens, plus `final_line_equals`/`final_line_token` and `reject_line_prefix`. Status pins its line shape; writes pin completion, not substring `ok`.
+Reproduce the firmware's answers. Where the firmware rejects or ignores a request, in a mode or for a value, the operation still sends it, and the device's answer is the result. Never send a command that belongs to another task so that a request succeeds: the caller owns that step. Say in the operation's `description` when the firmware rejects or ignores it.
+
+Line replies: use `lines` ending at the firmware's completion line, never `up_to` or newline-only `until`. Identity separately pins firmware, version and machine tokens, plus `final_line_equals`/`final_line_token` and `reject_line_prefix`. Status pins its line shape; writes pin completion, not substring `ok`. `max_lines` is the most lines the firmware sends for the request. Name the line it sends for a refused command under `reject_line_prefix`, whether or not a completion line follows it: the read ends there.
 
 Binary frames: use `frame` with evidence-backed sync, length and integrity. TX `check` covers exactly the bytes verified by firmware, including arguments. Derive width/polynomial/init/shift/final complement and covered range from code. Pin response codes with `prefix_hex` and errors with `reject_prefix_hex`. Record unsupported framing rather than approximating it.
 
@@ -31,8 +33,14 @@ Binary frames: use `frame` with evidence-backed sync, length and integrity. TX `
 
 In `model.json`, write a `description` of each operation, parameter and output, the `unit` of each number, and an uncertainty where the evidence leaves a meaning open. A fresh agent that uses the emitted driver reads these and nothing of your evidence. `INTERFACE_MODEL.md` says how to write each of them, and when to narrow an output's `value` or write a precondition. `python3 validate.py .` lists what is still undocumented as `advice`.
 
+## Behaviour
+
+In `behaviour.json`, list for each operation every answer the firmware's code can give: one row for each condition, in the order the handler checks them, with the reply, the effect a read shows afterwards and the code you read it from. `INTERFACE_MODEL.md`, "Behaviour table", gives the format. A mode or a value for which the firmware rejects or ignores the request is a row there, not only a sentence in `NOTES.md`. Later stages test the device row by row, and an answer a row predicts is never held against the model.
+
 ## Finish
 
 Run `python3 validate.py .` and fix defects. Predict replies from handlers/literals, independently of the model: `interface-replies/1` has one line array per exchange; `/2` has whole-frame `{"hex": ...}` replies including checks. Include completion lines and parameter values; exclude delay steps.
 
-Run `python3 qualify.py . replies.json`; do not finish until every operation with replies qualifies. It tests complete/fragmented/faulted predictions, not device truth. Return model, replies, notes and exact gaps; later probes/grounding establish behavior. Do not modify validators, qualifier, checker, toolkit or sealed inputs. The host records usage; never invent token counts.
+Run `python3 behaviour_check.py .` and fix its defects: every operation has a row, each row's replies give the row's answer through the model, and no operation sends another's request before its own.
+
+Run `python3 qualify.py . replies.json`; do not finish until every operation with replies qualifies. It tests complete/fragmented/faulted predictions, not device truth. Return model, replies, behaviour table, notes and exact gaps; later probes/grounding establish behavior. Do not modify validators, qualifier, checker, toolkit or sealed inputs. The host records usage; never invent token counts.

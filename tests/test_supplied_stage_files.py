@@ -99,6 +99,20 @@ class OneFormatTests(unittest.TestCase):
             handed = next(Path(a) for a in checked['artifacts'] if Path(a).name == 'model.json')
             self.assertEqual(json.loads(handed.read_text(encoding='utf-8')), model)
 
+    def test_pilot02_B9_the_interpret_handoff_of_a_run_on_a_supplied_device_carries_the_behaviour_table(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prepared = prepare_stage('interpret', root / 'run', root / 'worker')
+            self.addCleanup(__import__('shutil').rmtree, Path(prepared['work_dir']).parent, True)
+            workspace = Path(prepared['work_dir'])
+            (workspace / 'model.json').write_text(json.dumps(example_model()), encoding='utf-8')
+            table = json.dumps({'schema': 'interface-behaviour/1', 'operations': {}})
+            (workspace / 'behaviour.json').write_text(table, encoding='utf-8')
+            checked = observe_stage('interpret', root / 'run', workspace, {'status': 'completed'})
+            handed = {Path(a).name: Path(a) for a in checked['artifacts']}
+            self.assertEqual(sorted(handed), ['behaviour.json', 'model.json'])
+            self.assertEqual(handed['behaviour.json'].read_text(encoding='utf-8'), table)
+
 
 if __name__ == '__main__':
     unittest.main()

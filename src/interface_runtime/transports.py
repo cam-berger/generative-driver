@@ -39,6 +39,8 @@ class TransportError(OSError):
         super().__init__(message)
         self.code = code
         self.fault = fault.value if isinstance(fault, Fault) else fault
+        # What a stream exchange had received when it failed; the engine records a timed-out exchange's bytes.
+        self.received = b''
 
 
 def _fail(message, code='invalid', fault=None):
@@ -191,11 +193,14 @@ class _Handle:
             _fail('transport is closed', 'closed')
     def control(self, setup, tx, rx, timeout_ms):
         _fail('control is supported only by USB', 'unsupported')
-    def _error(self, exc):
+    def _error(self, exc, received=b''):
         self.close()
         if isinstance(exc, TransportError):
+            exc.received = bytes(received)
             raise exc
-        raise TransportError('timeout' if _timed_out(exc) else 'io', str(exc)) from exc
+        error = TransportError('timeout' if _timed_out(exc) else 'io', str(exc))
+        error.received = bytes(received)
+        raise error from exc
 
 
 class _Stream(_Handle):
@@ -263,17 +268,24 @@ class _Stream(_Handle):
                     raise
                 raise TransportError('boot_timeout', f'no boot line after {timeout_ms} ms; '
                                      f'discarded {discarded + len(self.buffer)} bytes') from None
-    def _line_end(self, rx, bound):
-        """Byte count through the first complete line satisfying rx['end'], else None.
+    def _line_end(self, rx, bound, rejects=(), expired=False):
+        """Byte count through the line that ends the reply, else None: the first complete line satisfying rx['end'],
+        or, once a line starting with one of `rejects` has arrived, the last of rx['max_lines'] lines; when the
+        deadline has `expired`, the last complete line. A device may answer a refused request with its rejection line
+        in place of its completion line (.scratch/pilot-20261127/spec.md, ticket 01, which reverses the 2026-10-27
+        rule that a rejection counts only with its completion line).
         Framing violations and bound overruns fail the transaction."""
         end = rx['end']
         key, value = next(iter(end.items()))
         newline = rx.get('newline', 'auto')
         start = 0
         lines = 0
+        rejected = False
         while True:
             cut = self.buffer.find(b'\n', start)
             if cut < 0:
+                if rejected and expired:
+                    return start
                 if len(self.buffer) >= bound:
                     _fail('completion line not found within max_bytes', 'limit')
                 return None
@@ -292,8 +304,14 @@ class _Stream(_Handle):
                 if cut + 1 > bound:
                     _fail('completion line exceeds max_bytes', 'limit')
                 return cut + 1
+            rejected = rejected or any(line.startswith(prefix) for prefix in rejects)
+            if rejected and lines == rx.get('max_lines', 4096):
+                if cut + 1 > bound:
+                    _fail('rejection reply exceeds max_bytes', 'limit')
+                return cut + 1
             start = cut + 1
-    def exchange(self, tx, rx, timeout_ms):
+    def exchange(self, tx, rx, timeout_ms, rejects=()):
+        """`rejects` are the line prefixes the step declares as the device's rejections; see `_line_end`."""
         mode, bound, delimiter = _request(tx, rx, timeout_ms, ('exact','until','up_to','lines','frame'))
         self._check()
         deadline = time.monotonic() + timeout_ms / 1000
@@ -303,7 +321,7 @@ class _Stream(_Handle):
                 return b''
             while True:
                 if mode == 'lines':
-                    count = self._line_end(rx, bound)
+                    count = self._line_end(rx, bound, rejects)
                     if count is not None:
                         break
                 elif mode == 'frame':
@@ -333,14 +351,22 @@ class _Stream(_Handle):
                     break
                 # Read bounded chunks; preserve any bytes following a delimiter.
                 size = min(4096, bound - len(self.buffer)) if mode != 'up_to' else bound
-                self.buffer.extend(self._read(size, deadline))
+                try:
+                    self.buffer.extend(self._read(size, deadline))
+                except Exception as exc:
+                    # The deadline passed. A rejection line that arrived is the device's reply.
+                    late = isinstance(exc, TransportError) and exc.code == 'timeout' or _timed_out(exc)
+                    count = self._line_end(rx, bound, rejects, expired=True) if mode == 'lines' and late else None
+                    if not count:
+                        raise
+                    break
             result = bytes(self.buffer[:count])
             del self.buffer[:count]
             return result
         except checks.FrameError as exc:
-            self._error(TransportError(exc.code, str(exc)))
+            self._error(TransportError(exc.code, str(exc)), self.buffer)
         except Exception as exc:
-            self._error(exc)
+            self._error(exc, self.buffer)
 
 
 class _USB(_Handle):
@@ -456,7 +482,7 @@ class _USB(_Handle):
         if len(result) > bound or (mode == 'exact' and len(result) != bound):
             _fail('USB response length does not match receive limit', 'length')
         return result
-    def exchange(self, tx, rx, timeout_ms):
+    def exchange(self, tx, rx, timeout_ms, rejects=()):
         mode, bound, frame_spec = _request(tx, rx, timeout_ms, ('exact','up_to','frame'))
         self._check()
         if tx and self.out_endpoint is None or bound and self.in_endpoint is None:
@@ -551,7 +577,7 @@ class _FTDI(_Handle):
             if self.active is None and self.controller is not None:
                 controller, self.controller = self.controller, None
                 controller.terminate()
-    def exchange(self, tx, rx, timeout_ms):
+    def exchange(self, tx, rx, timeout_ms, rejects=()):
         _, bound, _ = _request(tx, rx, timeout_ms, ('exact',))
         self._check()
         deadline = time.monotonic() + timeout_ms / 1000

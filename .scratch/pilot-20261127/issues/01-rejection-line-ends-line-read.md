@@ -1,6 +1,6 @@
 # A rejection line ends a line read
 
-Status: ready-for-agent
+Status: claimed
 
 Seam: runtime/package.
 
@@ -64,3 +64,40 @@ In `tests/test_engine_protocols.py`, over a scripted stream, with `end: {line_eq
 
 The red tests pass, the engine, package and qualification suites pass, and a `lines` step no longer needs two lines to
 declare a rejection.
+
+## Comments
+
+- 2026-11-28, implementing agent: behaviour 4 is done. Behaviours 1–3 are not: they reverse an accepted rule, so they
+  wait for the user.
+  - The rule: commit `625f55a` (2026-10-27, `tests/test_rejection_framing.py`) made a rejection count only as a
+    complete reply. A rejection line without its completion line stays `timeout`, entry `attempted`, no
+    `device_rejected`, and `validate_candidate` refuses `max_lines: 1` with a `reject_line_prefix` unless the
+    rejection line is its own completion. It protects firmware that sends an error line and then a completion line
+    from a model that would leave the completion line in the stream for the next exchange.
+  - Done without changing it (`test_pilot01_B1`–`B4`): a timed-out exchange keeps the bytes it received in `rx_hex`;
+    when a complete line among them is a declared rejection the `timeout` message says so; `INTERFACE_MODEL.md` and
+    the interpret skill say how to model a one-line rejection today, by ending the read on what the rejection and
+    completion lines share (`line_token` or `line_prefix`) with `max_lines` 1.
+  - Not covered: firmware whose one-line rejection shares no leading text with its completion line, as `ERR` for
+    `OK`. It still waits out the deadline and fails `timeout`, now with its bytes and a message naming the rejection.
+  - Decision needed: should a rejection line that arrives without its completion line count as a device rejection,
+    and `max_lines: 1` stand for a one-line reply (behaviours 1–3), replacing the 2026-10-27 rule?
+- 2026-11-28, user: reverse the accepted rule and replace it, if the change is robust.
+- 2026-11-28, implementing agent: behaviours 1–5 are done; the 2026-10-27 rule is reversed.
+  - Why the reversal holds. A failed operation closes its transport, and a serial channel drops stale input when it
+    opens, so a completion line left behind by a rejection is not read as the next reply. With `max_lines` of 2 or
+    more the reader still takes a completion line that follows the rejection (behaviour 5). What is left is a model
+    that declares fewer lines than the firmware sends, an ordinary model defect: `behaviour_check` now reports a
+    row whose reply the model leaves partly unread (`test_pilot01_B10`).
+  - The tests are in `tests/test_rejection_framing.py` (`test_pilot01_B1`–`B9`), over a made-up line device on a
+    local socket and the scripted stream, not in `tests/test_engine_protocols.py`.
+  - Interface: `exchange(tx, rx, timeout_ms, rejects=())`. The engine passes `rejects` for a `lines` step; every
+    runtime, scripted, replay and recording transport accepts it and only the stream reader uses it. The recorder
+    does not store it, so earlier recordings replay unchanged.
+  - Removed: `validate_candidate`. Its only rule was the `max_lines` refusal, so `validate.py`, `model_validate`,
+    qualification, the interpret tasks and the managed gateway now call `validate_model`. The `timeout` message that
+    named a rejection line is gone with the case it described; a timed-out exchange still keeps its bytes.
+  - Removed tests: the two that repaired a model for the `max_lines` defect, which no longer exists.
+  - Chosen: after a rejection line the deadline ends the read with the lines received, so a model that allows more
+    lines than the firmware sends waits out `timeout_ms` once per rejection, and then reports the rejection.
+  - Not changed: a connection the device closes after its rejection line still fails `disconnect`.

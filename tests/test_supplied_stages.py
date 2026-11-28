@@ -381,6 +381,70 @@ class DevelopmentConditionTests(StageCase):
                     'The requested reference is an experimental input, not proof of a new measurement. Preserve the '
                     'observed discrepancies in your notes; final evaluation is separate.'), prepared['objective'])
 
+    def test_pilot02_B10_the_behaviour_table_reaches_probe_and_ground_beside_the_model_they_run(self):
+        table = json.dumps({'schema': 'interface-behaviour/1', 'operations': {}})
+        # Accepted copies live in the run folder, which is where a candidate's files may be kept from.
+        folder = self.run / 'accepted/1-interpret'
+        folder.mkdir(parents=True)
+        interpreted = [{'stage': 'interpret', 'artifacts': []}]
+        for index, (name, text) in enumerate({'model.json': json.dumps(MODEL), 'behaviour.json': table}.items()):
+            (folder / f'{index}-{name}').write_text(text, encoding='utf-8')
+            interpreted[0]['artifacts'].append({'path': str(folder / f'{index}-{name}'),
+                                                'sha256': hashlib.sha256(text.encode()).hexdigest()})
+        self.prepare('probe', interpreted, self.device())
+        self.assertEqual((self.root / 'probe/model/behaviour.json').read_text(encoding='utf-8'), table)
+        (self.root / 'probe/capabilities.json').write_text(json.dumps(MAPPING), encoding='utf-8')
+        handed = self.observe('probe', interpreted, self.device())['artifacts']
+        self.assertIn('behaviour.json', [Path(path).name for path in handed])
+        # The candidate's table is kept with its model for a later repair.
+        self.assertIn('behaviour.json', read_state(self.run)['candidate_history'][-1]['hashes'])
+        self.prepare('ground', self.probed(**{'behaviour.json': table}), self.device())
+        self.assertEqual((self.root / 'ground/model/behaviour.json').read_text(encoding='utf-8'), table)
+
+    def test_pilot02_B11_a_table_whose_accepted_bytes_changed_stops_the_probe_for_integrity(self):
+        interpreted = [self.handoff('interpret', {'model.json': json.dumps(MODEL), 'behaviour.json': '{}'})]
+        table = next(Path(a['path']) for a in interpreted[0]['artifacts'] if a['path'].endswith('behaviour.json'))
+        table.write_text('{"changed": true}', encoding='utf-8')
+        with self.assertRaises(Exception) as caught:
+            self.prepare('probe', interpreted, self.device())
+        self.assertEqual(type(caught.exception).__name__, 'IntegrityError')
+
+    def test_pilot02_A2_a_repair_of_a_supplied_run_is_told_to_keep_an_operation_the_device_answered(self):
+        from generative_driver.supplied.candidate_context import repair_sources
+        workspace = self.root / 'repair'
+        workspace.mkdir()
+        repair_sources(self.run, workspace, [{'source': 'probe_run'}])
+        policy = json.loads((workspace / 'REPAIR_CONTEXT.json').read_text(encoding='utf-8'))['evidence_policy']
+        self.assertIn('is the device\'s answer, not a defect', policy)
+        self.assertIn('Never send a command that belongs to another task so that a request succeeds', policy)
+
+    def test_pilot02_G2_the_probe_and_ground_of_a_supplied_run_are_told_how_to_test_the_rows_of_the_table(self):
+        for stage, accepted in (('probe', self.interpreted()), ('ground', self.probed())):
+            prepared = self.stages.prepare_stage(stage, self.run, self.root / ('rows of ' + stage), accepted,
+                                                 self.device(), firmware=self.firmware, mission=MISSION)
+            self.assertIn('behaviour_status', prepared['allowed_tools'])
+            for line in ('Call behaviour_status first', 'Name the row on every device call',
+                         'Test each row of a read operation and each accepts row of a write once; then stop',
+                         'under unresolved, with the reason', 'Never send a write to provoke a rejection or silence',
+                         'A condition_not_met result is information'):
+                with self.subTest(stage=stage, line=line):
+                    self.assertIn(line, prepared['objective'])
+
+    def test_pilot02_G4_a_repair_of_a_supplied_run_is_given_the_answers_the_table_predicted(self):
+        answer = {'source': 'probe_run', 'dispatch_id': '7', 'operation': 'status', 'answer': 'rejects',
+                  'rows': ['status.busy']}
+        noted = lambda revision, answers: {'stage': 'probe', 'revision': revision, 'artifacts': [], 'notes': {
+            'inline': {'configurator': {'device_answers': answers}}}}
+        earlier = {**answer, 'dispatch_id': '2', 'rows': ['status.old']}
+        accepted = [*self.interpreted(), noted(0, [earlier]), noted(1, [answer])]
+        prepared = self.stages.prepare_stage('interpret', self.run, self.root / 'answered repair', accepted,
+                                             {**self.device(), 'revision': 2, 'feedback': [{'source': 'probe_run'}]},
+                                             firmware=self.firmware, mission=MISSION)
+        self.addCleanup(shutil.rmtree, Path(prepared['work_dir']).parent, True)
+        context = json.loads((Path(prepared['work_dir']) / 'REPAIR_CONTEXT.json').read_text(encoding='utf-8'))
+        self.assertEqual(context['device_answers'], [answer])    # Those of the revision being repaired.
+        self.assertIn('device_answers lists', context['evidence_policy'])
+
     def test_05_B5_without_a_catalog_probe_and_ground_get_no_development_conditions(self):
         for name, descriptor in (('no key', {}), ('an empty catalog', {'development_conditions': {}}),
                                  ('no catalog', {'development_conditions': None})):
@@ -535,6 +599,46 @@ class OwnCopiesTests(TemporaryDirectoryCase):
         self.assertEqual(rules.bind_task(MAPPING, 'read_status', {}, MODEL), {'operation': 'status', 'parameters': {}})
         with self.assertRaisesRegex(ValueError, 'Invalid capability mapping or candidate model'):
             rules.bind_task(MAPPING, 'read_pressure', {}, MODEL)
+
+    LEVEL = {'operations': {'set_level': {'outputs': {}, 'parameters': {
+        'level': {'type': 'integer', 'minimum': 0, 'maximum': 100},
+        'gain': {'type': 'number', 'minimum': 0, 'maximum': 2}}}}}
+
+    def level_mapping(self, **constants):
+        """A mapping of the made-up task `set_level`: `level` is copied from the task's input, unless it is given as a
+        constant."""
+        inputs = {} if 'level' in constants else {'level': {'parameter': 'level', 'kind': 'copy'}}
+        return {'schema': 'capabilities/2', 'tasks': {'set_level': {
+            'operation': 'set_level', 'constants': {'gain': 1.5, **constants}, 'inputs': inputs, 'outputs': {}}}}
+
+    def test_pilot03_B1_a_copy_binding_takes_a_whole_valued_float_as_the_integer_its_parameter_needs(self):
+        rules = stage_module(self, 'capabilities')
+        for given in (24.0, 24):
+            with self.subTest(given=given):
+                bound = rules.bind_task(self.level_mapping(), 'set_level', {'level': given}, self.LEVEL)
+                self.assertEqual(bound, {'operation': 'set_level', 'parameters': {'gain': 1.5, 'level': 24}})
+                self.assertIs(type(bound['parameters']['level']), int)
+        self.assertIs(type(bound['parameters']['gain']), float)    # A number parameter keeps its value as given.
+
+    def test_pilot03_B2_a_copy_binding_refuses_a_fraction_for_an_integer_parameter_and_keeps_its_bounds(self):
+        rules = stage_module(self, 'capabilities')
+        for given, message in ((24.5, 'Integer parameter requires exact conversion'),
+                               (101.0, 'Canonical input exceeds candidate parameter bounds'),
+                               (-1.0, 'Canonical input exceeds candidate parameter bounds'),
+                               (True, 'Expected a finite numeric value')):
+            with self.subTest(given=given), self.assertRaisesRegex(ValueError, message):
+                rules.bind_task(self.level_mapping(), 'set_level', {'level': given}, self.LEVEL)
+
+    def test_pilot03_B3_the_mapping_check_agrees_about_a_constant_for_an_integer_parameter(self):
+        rules = stage_module(self, 'capabilities')
+        whole = self.level_mapping(level=24.0)
+        self.assertEqual(rules.validate_capabilities(whole, self.LEVEL, ('set_level',)), {'ok': True, 'errors': []})
+        self.assertEqual(rules.bind_task(whole, 'set_level', {}, self.LEVEL)['parameters'], {'gain': 1.5, 'level': 24})
+        for constant in (24.5, 101.0):
+            with self.subTest(constant=constant):
+                checked = rules.validate_capabilities(self.level_mapping(level=constant), self.LEVEL, ('set_level',))
+                self.assertEqual([(error['path'], error['message']) for error in checked['errors']], [
+                    ('tasks.set_level.constants.level', 'Constant violates the candidate parameter type or bounds')])
 
     def test_05_B6_the_capability_rules_import_only_the_standard_library(self):
         rules = stage_module(self, 'capabilities')

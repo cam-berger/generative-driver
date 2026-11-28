@@ -138,7 +138,7 @@ class InventoryTests(TaskCase):
         self.assertEqual([record['task'] for record in seen(folder)], ['acquire', 'inventory'])
 
 
-KIT = {'TASKS.json', 'INTERFACE_MODEL.md', 'validate.py', 'qualify.py'}
+KIT = {'TASKS.json', 'INTERFACE_MODEL.md', 'validate.py', 'qualify.py', 'behaviour_check.py'}
 
 
 class HandlerTests(TaskCase):
@@ -487,6 +487,53 @@ def model_of(**operations):
             'provenance': [{'item': 'operations.' + name, 'source': 'handler code of ' + name} for name in operations]}
 
 
+def rows(name, reply, description='Always answers.'):
+    """The rows a handler task writes for its operation: here one, which accepts."""
+    return [{'id': name + '.ok', 'when': {}, 'answer': 'accepts', 'effect': [], 'replies': {'steps': [reply]},
+             'evidence_refs': ['handler code of ' + name], 'description': description}]
+
+
+TABLED = {name: {**entry, 'rows': rows(name, entry['replies']['steps'][0])} for name, entry in FRAGMENTS.items()}
+
+
+class BehaviourTableTests(TaskCase):
+    """Task mode writes the behaviour table: each handler its operation's rows, the configurator joins them
+    (`.scratch/pilot-20261127/issues/02-answers-are-not-differences.md`, part B)."""
+
+    def test_pilot02_B4_the_rows_of_each_fragment_are_assembled_into_the_behaviour_table(self):
+        controller, run, _, folder = self.tasks_run({'inventory': INVENTORY, 'fragments': TABLED})
+        result = stopped(controller, run)
+        self.assertEqual(result['status'], 'completed', result)
+        self.assertEqual(handed_off(result)['behaviour.json'], {'schema': 'interface-behaviour/1', 'operations': {
+            'identify': {'rows': TABLED['identify']['rows']}, 'measure': {'rows': TABLED['measure']['rows']}}})
+        # The cross-check starts from the assembled table and may change it.
+        check, = seen(folder, 'cross-check')
+        self.assertIn('behaviour.json', check['files'])
+        self.assertIn('behaviour.json', check['TASK.json']['writes'])
+
+    def test_pilot02_B5_a_fragment_without_rows_leaves_its_operation_out_of_the_table(self):
+        unlisted = {**FRAGMENTS['measure'], 'rows': 'none'}
+        for name, fragments, listed in (('one without', {**TABLED, 'measure': FRAGMENTS['measure']}, ['identify']),
+                                        ('rows that are no list', {**TABLED, 'measure': unlisted}, ['identify']),
+                                        ('none with', FRAGMENTS, None)):
+            with self.subTest(fragments=name):
+                root = self.root / name.replace(' ', '-')
+                controller, run, _, _ = self.tasks_run({'inventory': INVENTORY, 'fragments': fragments}, root=root,
+                                                       home=root / 'home')
+                files = handed_off(stopped(controller, run))
+                self.assertEqual(sorted(files['behaviour.json']['operations']) if 'behaviour.json' in files else None,
+                                 listed)
+
+    def test_pilot02_B6_a_repair_puts_the_rerun_operations_rows_in_place_of_its_own(self):
+        fixed = rows('measure', ['T=21.5'], 'Answers in the repaired form.')
+        result, _, folder, _ = RepairTests.repaired(self, MEASURE_DIFF, {
+            'inventory': INVENTORY, 'fragments': TABLED,
+            'repair_fragments': {'measure': {**fragment('measure', MEASURE_FIXED, ['T=21.5']), 'rows': fixed}}})
+        self.assertEqual(handed_off(result, 1)['behaviour.json']['operations'],
+                         {'identify': {'rows': TABLED['identify']['rows']}, 'measure': {'rows': fixed}})
+        self.assertIn('behaviour.json', seen(folder, 'cross-check')[-1]['files'])
+
+
 class OneFormatTaskTests(TaskCase):
     """Task mode writes meanings into the model (docs/adr/0010-a-package-is-data-in-one-format.md, decision 3)."""
 
@@ -552,7 +599,7 @@ class OneFormatTaskTests(TaskCase):
                 if record['task'] != 'inventory':
                     self.assertEqual(texts['INTERFACE_MODEL.md'].encode('utf-8'), model_document().read_bytes())
         check = records[-1]
-        self.assertEqual(check['TASK.json']['writes'], ['model.json', 'replies.json', 'NOTES.md'])
+        self.assertEqual(check['TASK.json']['writes'], ['model.json', 'replies.json', 'behaviour.json', 'NOTES.md'])
         self.assertTrue({'model.json', 'replies.json'} <= set(check['files']))
         # The handler's guide: meanings are fields of the model, and a needed precondition goes into the notes.
         guide = ' '.join(texts_of(records[1]['workspace'])['HANDLER.md'].split())

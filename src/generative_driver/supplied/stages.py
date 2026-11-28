@@ -11,8 +11,12 @@ from pathlib import Path
 
 from ._files import accepted_artifact as _artifact, write_json as _write
 from .candidate_context import _state
+from ..device_answers import TESTING
 from ..device_client import offers_readings
 from ..integrity import IntegrityError, digest
+
+# The behaviour table an interpretation hands on beside its model (`interface_runtime.behaviour`).
+BEHAVIOUR = 'behaviour.json'
 
 PAUSED = ('The provided emulator runs only inside each live call and is paused between calls, so device time advances '
           'during a call and not while you work between calls. ')
@@ -116,10 +120,10 @@ def _observed(artifacts, checks, dropped=(), scope='Truth-free stage evidence; n
 
 
 def _candidate_files(accepted, model_sha=None):
-    """The interpreted candidate's own replies and notes, hash-verified, from one interpret handoff only: the one whose
-    model.json is `model_sha` (the model probed), else the latest that carries a model.json."""
+    """The interpreted candidate's own replies, behaviour table and notes, hash-verified, from one interpret handoff
+    only: the one whose model.json is `model_sha` (the model probed), else the latest that carries a model.json."""
     handoff, files = _handoff_with(accepted, ('interpret',), 'model.json', model_sha), {}
-    for name in ('replies.json', 'NOTES.md'):
+    for name in ('replies.json', BEHAVIOUR, 'NOTES.md'):
         found = _artifact(handoff, name)
         if found is not None:
             _verified(found, 'interpretation')
@@ -152,6 +156,10 @@ def adapt(run_dir, ws, accepted, options):
                 'unwired_model': {'path': str(found[0]), 'sha256': found[1], 'reason': reason}}
     if adaptation['original_model_sha256'] != found[1]:
         raise IntegrityError('Accepted interpretation bytes changed while adapting the model')
+    # The candidate's behaviour table stands beside the model it describes: the wiring changes the channel alone.
+    table = _candidate_files(accepted, found[1]).get(BEHAVIOUR)
+    if table is not None:
+        (ws/'model'/BEHAVIOUR).write_bytes(Path(table).read_bytes())
     binding = _binding(options)
     if binding is None:
         return {'blocked': NO_DEVICE}
@@ -201,11 +209,13 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
             + ' with your decoded outputs. Preserve capabilities.json even '
             'when incomplete; report needs_revision and the observed discrepancy if the immutable model needs repair. '
             'Do not invent unsupported units or change the model here. Your observed probe records, capabilities.json and '
-            'notes are handed on; where the model fails on the device, that difference goes back to interpretation.')
+            'notes are handed on; where the model fails on the device, that difference goes back to interpretation. '
+            + TESTING)
         return _development_conditions({'objective': objective,
                 'inputs': [str(ws/'model'), *guidance],
                 'context': {'model_dir': str(ws/'model'), 'capabilities_output': str(ws/'capabilities.json')},
-                'allowed_tools': ['interface_describe', 'interface_execute', 'probe_run', 'probe_diff'],
+                'allowed_tools': ['interface_describe', 'interface_execute', 'probe_run', 'probe_diff',
+                                  'behaviour_status'],
                 'binding': binding, 'effects': ['write', 'actuate']}, ws, options)
     if stage == 'ground':
         from .ground import device_evidence
@@ -219,9 +229,9 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         _write(tasks, task_contract(mission, options.get('configured_effects', [])))
         prepared['inputs'].append(str(tasks))
         prepared['objective'] += (' Read TASKS.json for the required observable behaviors and any public quantity '
-                                  'comparisons.')
+                                  'comparisons. ' + TESTING)
         return _development_conditions(
-            {**prepared, 'allowed_tools': ['interface_execute', 'probe_run', 'probe_diff'],
+            {**prepared, 'allowed_tools': ['interface_execute', 'probe_run', 'probe_diff', 'behaviour_status'],
              'binding': _binding(options)}, ws, options)
     if stage == 'emit':
         found = _latest(accepted, ('probe',), 'model.json')
@@ -305,7 +315,9 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         _write(ws/'TASKS.json', task_contract(mission, options.get('configured_effects', [])))
         sources['TASKS.json'] = str(ws/'TASKS.json')
         if options.get('feedback'):
-            sources.update(repair_sources(run_dir, ws, options['feedback'], readings=readings))
+            from ..device_answers import listed
+            sources.update(repair_sources(run_dir, ws, options['feedback'], readings=readings,
+                                          answers=listed(accepted, state['revision'] - 1)))
         attempt = int(state.get('interpret_attempt', 0)) + 1
         prepared = call_tool('interpret_run', {'run_dir': str(Path(run_dir).resolve()/'supplied/tools'),
             'front_end': 'interpret-interface', 'inputs': sources, 'mode': 'prepare', 'attempt': attempt,
@@ -408,7 +420,7 @@ def observe_stage(stage, run_dir, workspace, report, accepted=None, options=None
                   {'name': 'predicted_reply_qualification', 'passed': bool(qualified),
                    **{key: qualification[key] for key in ('status', 'uncovered') if key in qualification}}]
         kept = [p for p in sorted(out.glob('*'))
-                if intact and p.is_file() and p.name in ('model.json', 'NOTES.md', 'replies.json')]
+                if intact and p.is_file() and p.name in ('model.json', 'NOTES.md', 'replies.json', BEHAVIOUR)]
         return _observed(kept, checks, scope='Sealed-input integrity, executable model contract and the candidate\'s '
                          'own predicted-reply qualification; meaning rests on the device')
     if stage in ('probe', 'ground'):
@@ -419,7 +431,8 @@ def observe_stage(stage, run_dir, workspace, report, accepted=None, options=None
             model = Path(state['adapted_model_dir'])/'model.json'
             if hashlib.sha256(model.read_bytes()).hexdigest() != state['adaptation']['adapted_model_sha256']:
                 raise IntegrityError('Probe changed the accepted model')
-            artifacts += [path for path in (model, model.parent/'adaptation.json') if path.is_file()]
+            artifacts += [path for path in (model, model.parent/'adaptation.json', model.parent/BEHAVIOUR)
+                          if path.is_file()]
             files['model.json'], original = model, state['adaptation'].get('original_model_sha256')
         elif stage == 'ground' and (ws/'model/model.json').is_file():
             files['model.json'] = ws/'model/model.json'

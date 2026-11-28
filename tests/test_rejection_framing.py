@@ -35,32 +35,32 @@ def predicted_replies():
 
 
 class CompleteRejectionTests(unittest.TestCase):
-    def test_qualification_refuses_a_bound_that_cannot_capture_a_complete_rejection(self):
+    def test_pilot01_B8_a_one_line_bound_with_a_reject_prefix_qualifies_with_its_error_case(self):
+        # `max_lines` is the most lines the firmware sends in one reply. The 2026-10-27 rule refused 1 here.
         from generative_driver.toolkit import call_tool
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / "model.json").write_text(json.dumps(line_model(max_lines=2)))
-            (root / "replies.json").write_text(json.dumps(predicted_replies()))
-            arguments = {"run_dir": str(root / "run"), "model_dir": str(root),
-                         "replies": str(root / "replies.json")}
-            self.assertTrue(call_tool("model_qualify", arguments)["ok"])
-            (root / "model.json").write_text(json.dumps(line_model(max_lines=1)))
-            result = call_tool("model_qualify", arguments)
-            self.assertFalse(result["ok"], "A line-limit failure is not a captured device rejection")
+        for lines in (2, 1):
+            with self.subTest(max_lines=lines), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / "model.json").write_text(json.dumps(line_model(max_lines=lines)))
+                (root / "replies.json").write_text(json.dumps(predicted_replies()))
+                result = call_tool("model_qualify", {"run_dir": str(root / "run"), "model_dir": str(root),
+                                                     "replies": str(root / "replies.json")})
+                self.assertTrue(result["ok"], result)
+                report = json.loads(Path(result["report"]).read_text())
+                errors = [case for variant in report["operations"]["apply"]["variants"].values()
+                          for case in variant["negatives"] if case["fault"] == "error"]
+                self.assertTrue(errors and all(case["negative_pass"] for case in errors), errors)
 
-    def test_candidate_contract_refusal_preserves_structural_runtime_validity(self):
-        from interface_runtime.engine import validate_model
+    def test_pilot01_B9_the_model_check_accepts_a_one_line_bound_for_every_completion_form(self):
         from generative_driver.toolkit import call_tool
         for end in ({"line_equals": "END"}, {"line_token": "END"}, {"line_prefix": "END"}):
             with self.subTest(end=end), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 candidate = line_model(max_lines=1)
                 candidate["operations"]["apply"]["steps"][0]["rx"]["end"] = end
-                self.assertTrue(validate_model(candidate)["ok"], "Bad behavior must remain executable by the evaluator")
                 (root / "model.json").write_text(json.dumps(candidate))
                 checked = call_tool("model_validate", {"model_dir": str(root), "run_dir": str(root / "run")})
-                self.assertFalse(checked["ok"])
-                self.assertIn("max_lines", json.dumps(checked["defects"]))
+                self.assertTrue(checked["ok"], checked)
 
     def test_a_rejection_that_is_its_own_completion_can_use_one_line(self):
         from generative_driver.toolkit import call_tool
@@ -101,77 +101,27 @@ class CompleteRejectionTests(unittest.TestCase):
                 self.assertTrue(result["transcript"][-1]["device_rejected"])
                 self.assertEqual(seen, [b"WHO", b"APPLY"])
 
-    def test_missing_completion_and_receive_overflow_remain_incomplete_and_are_not_retried(self):
+    def test_pilot01_B7_a_rejection_ends_the_reply_at_the_line_bound_and_other_lines_beyond_it_are_a_limit(self):
         from interface_runtime.engine import execute
         from line_device import line_device
-        for reply, code in ((b"ERR:denied\n", "timeout"),
-                            (b"ERR:denied\nDETAIL:extra\nEND\n", "limit")):
-            with self.subTest(code=code):
+        for reply, read, code in ((b"ERR:denied\nDETAIL:extra\nEND\n", b"ERR:denied\nDETAIL:extra\n", "execution_error"),
+                                  (b"NOTE:first\nERR:denied\n", b"NOTE:first\nERR:denied\n", "execution_error"),
+                                  (b"NOTE:first\nNOTE:second\nEND\n", None, "limit")):
+            with self.subTest(reply=reply):
                 candidate = line_model(max_lines=2)
                 candidate["operations"]["apply"]["steps"][0]["timeout_ms"] = 100
                 seen = []
                 with line_device({b"WHO": b"DEVICE=LAB\nEND\n", b"APPLY": reply}, seen) as binding:
                     result = execute(candidate, "apply", binding=binding, allow_effects=["write"])
                 self.assertFalse(result["ok"])
-                self.assertEqual(result["outputs"], {})
-                self.assertEqual(result["error"]["code"], code)
-                self.assertEqual(result["transcript"][-1]["status"], "attempted")
-                self.assertNotIn("device_rejected", result["transcript"][-1])
-                self.assertEqual(seen, [b"WHO", b"APPLY"])
-
-    def test_generic_deployment_repairs_the_contract_without_contacting_a_device(self):
-        from generative_driver.client import call
-        from worker_script import write_scripted_worker
-        import time
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary).resolve()
-            home = root / "home"
-            source = root / "source.bin"
-            source.write_bytes(b"independent synthetic framing fixture")
-            command = write_scripted_worker(root)
-            script = Path(command[1])
-            replacement = "    candidate=json.loads(" + repr(json.dumps(line_model(max_lines=1))) + ")\n"
-            replacement += """    if pathlib.Path('defects.json').is_file():
-        feedback=json.loads(pathlib.Path('defects.json').read_text())
-        assert any(d.get('source')=='model_contract' and 'max_lines' in json.dumps(d.get('defects')) for d in feedback)
-        candidate['operations']['apply']['steps'][0]['rx']['max_lines']=2
-    pathlib.Path('model.json').write_text(json.dumps(candidate))
-"""
-            original = "    shutil.copy2(resources_root()/'smoke/model.json','model.json')\n"
-            text = script.read_text()
-            self.assertIn(original, text)
-            script.write_text(text.replace(original, replacement))
-            run = None
-            try:
-                run = call("start", {"goal": "Scripted generic framing repair; no device or inference",
-                    "inputs": {"image.bin": str(source)}, "effects": ["read"], "budget_seconds": 60,
-                    "executor_config": {"command": command}}, home)
-                deadline = time.monotonic() + 20
-                while True:
-                    result = call("result", run, home)
-                    if result["status"] in ("completed", "failed", "blocked", "cancelled") and not result["stopping"]:
-                        break
-                    if time.monotonic() >= deadline:
-                        self.fail(result)
-                    time.sleep(.03)
-                self.assertEqual(result["status"], "completed", result)
-                self.assertEqual(result["progress"]["repairs"], 1, result["reason"])
-                self.assertFalse(result["uncertain_effect"])
-                handoffs = result["accepted_handoffs"]
-                self.assertEqual([(h["stage"], h["revision"]) for h in handoffs],
-                    [("acquire", 0), ("interpret", 0), ("probe", 0), ("interpret", 1),
-                     ("probe", 1), ("ground", 1), ("emit", 1), ("reuse", 1)])
-                probe = next(h for h in handoffs if h["stage"] == "probe")
-                self.assertEqual(probe["route"], "interpret")
-                feedback = probe["notes"]["inline"]["configurator"]["device_diff"]
-                self.assertTrue(any(d["source"] == "model_contract" and "max_lines" in json.dumps(d) for d in feedback))
-                events = call("events", run, home)["events"]
-                names = [e["data"]["name"] for e in events if e["kind"] == "tool.started"]
-                self.assertEqual(names, ["acquire_firmware_artifact"])
-            finally:
-                if run is not None:
-                    call("cancel", run, home)
-                call("shutdown", {}, home)
+                self.assertEqual((result["outputs"], result["error"]["code"]), ({}, code))
+                entry = result["transcript"][-1]
+                if read is None:
+                    self.assertEqual((entry["status"], entry.get("device_rejected")), ("attempted", None))
+                else:
+                    self.assertEqual((entry["status"], entry.get("device_rejected"), entry["rx_hex"]),
+                                     ("completed", True, read.hex()))
+                self.assertEqual(seen, [b"WHO", b"APPLY"])    # Never retried.
 
     def test_qualification_uses_a_minimal_error_reply_within_the_declared_byte_bound(self):
         from generative_driver.toolkit import call_tool
@@ -200,59 +150,6 @@ class CompleteRejectionTests(unittest.TestCase):
                 "model_dir": str(root), "replies": str(root / "replies.json")})
             self.assertTrue(result["ok"], result)
 
-    def test_managed_write_with_an_impossible_reply_is_refused_before_contact_and_repairs(self):
-        from generative_driver.client import call
-        from worker_script import write_scripted_worker
-        from line_device import line_device
-        import time
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary).resolve();home = root / "home"
-            source = root / "source.bin";source.write_bytes(b"scripted managed framing fixture")
-            command = write_scripted_worker(root);script = Path(command[1])
-            text = script.read_text()
-            original = "    shutil.copy2(resources_root()/'smoke/model.json','model.json')\n"
-            replacement = "    candidate=json.loads(" + repr(json.dumps(line_model(1))) + ")\n"
-            replacement += """    if pathlib.Path('defects.json').is_file():
-        candidate['operations']['apply']['steps'][0]['rx']['max_lines']=2
-    pathlib.Path('model.json').write_text(json.dumps(candidate))
-"""
-            self.assertIn(original, text);text = text.replace(original, replacement)
-            needle = "    else:\n        report={'status':'blocked'"
-            probe = """    elif task['stage']=='probe':
-        args=json.loads(next(a.split('=',1)[1] for a in sys.argv if a.startswith('mcp_servers.stage.args=')))
-        identity={'run_id':args[args.index('--run')+1],'assignment_id':args[args.index('--assignment')+1]}
-        model=next(p for p in task['inputs'] if pathlib.Path(p,'model.json').is_file())
-        if json.loads(pathlib.Path(model,'model.json').read_text())['operations']['apply']['steps'][0]['rx']['max_lines']==1:
-            out=call('tool',{**identity,'name':'interface_execute','arguments':{'model_dir':model,'operation':'apply'}},args[args.index('--home')+1])
-            assert out.get('ok') is False and 'max_lines' in out.get('reason',''),out
-        report={'status':'completed','summary':'Managed dispatch refused the model before contact','artifacts':[],'checks':[],'unresolved':[]}
-    else:
-        report={'status':'blocked'"""
-            self.assertIn(needle, text);script.write_text(text.replace(needle, probe))
-            seen = [];run = None
-            with line_device({b"WHO": b"DEVICE=LAB\nEND\n", b"APPLY": b"ERR:denied\nEND\n"}, seen) as binding:
-                try:
-                    run = call('start', {'goal':'Managed candidate contract repair, no inference',
-                        'inputs':{'image.bin':str(source)},'binding':binding,'effects':['read','write'],
-                        'budget_seconds':60,'executor_config':{'command':command}}, home)
-                    deadline=time.monotonic()+20
-                    while True:
-                        result=call('result',run,home)
-                        if result['status'] in ('completed','failed','blocked','cancelled') and not result['stopping']:break
-                        if time.monotonic()>=deadline:self.fail(result)
-                        time.sleep(.03)
-                    self.assertEqual(result['status'],'completed',str({'reason':result['reason'],'wire':seen,
-                        'stderr':Path(result['worker_reports'][-1]['stderr']).read_text() if result['status']!='completed' else ''}))
-                    self.assertFalse(result['uncertain_effect'])
-                    self.assertEqual(result['progress']['repairs'],1)
-                    events=call('events',run,home)['events']
-                    self.assertTrue(any(e['kind']=='tool.refused' and 'max_lines' in e['data']['reason'] for e in events))
-                    self.assertFalse(any(e['kind']=='tool.started' and e['data']['name']=='interface_execute' for e in events))
-                    self.assertEqual(seen,[])
-                finally:
-                    if run is not None:call('cancel',run,home)
-                    call('shutdown',{},home)
-
     def test_qualifier_reports_delay_only_operations_without_a_transfer_crash(self):
         from generative_driver.toolkit import call_tool
         with tempfile.TemporaryDirectory() as temporary:
@@ -267,3 +164,107 @@ class CompleteRejectionTests(unittest.TestCase):
             self.assertFalse(result["ok"])
             self.assertIn("apply", result.get("not_qualified", []), result)
             self.assertTrue(Path(result["report"]).is_file())
+
+
+class ReceivedBytesTests(unittest.TestCase):
+    """A timed-out exchange keeps what it received, so a rejection line that arrived without its completion line is
+    visible to the caller and to a repair."""
+
+    def apply(self, reply):
+        from interface_runtime.engine import execute
+        from line_device import line_device
+        candidate = line_model(max_lines=2)
+        candidate["operations"]["apply"]["steps"][0]["timeout_ms"] = 100
+        replies = {b"WHO": b"DEVICE=LAB\nEND\n"}
+        if reply is not None:
+            replies[b"APPLY"] = reply
+        with line_device(replies) as binding:
+            return execute(candidate, "apply", binding=binding, allow_effects=["write"])
+
+    def test_pilot01_B1_a_timed_out_exchange_keeps_the_bytes_it_received(self):
+        for reply in (b"EN", b"NOTE:first\nEN"):
+            with self.subTest(reply=reply):
+                result = self.apply(reply)
+                self.assertEqual(result["error"]["code"], "timeout")
+                self.assertEqual(result["transcript"][-1]["status"], "attempted")
+                self.assertEqual(result["transcript"][-1]["rx_hex"], reply.hex())
+
+    def test_pilot01_B2_silence_records_no_bytes(self):
+        result = self.apply(None)
+        self.assertEqual(result["error"]["code"], "timeout")
+        self.assertEqual(result["transcript"][-1]["status"], "attempted")
+        self.assertEqual(result["transcript"][-1]["rx_hex"], "")
+
+    def test_pilot01_B3_a_rejection_line_without_its_completion_line_is_a_device_rejection(self):
+        # The firmware answers a refused command with one line in place of its completion line. The reply bound allows
+        # two lines, so the read waits out the deadline for a second one, and then reports what the device said.
+        result = self.apply(b"ERR:denied\n")
+        entry = result["transcript"][-1]
+        self.assertEqual((result["error"]["code"], result["error"]["message"]),
+                         ("execution_error", "response expectation mismatch"))
+        self.assertEqual((entry["status"], entry.get("device_rejected"), entry["rx_hex"]),
+                         ("completed", True, b"ERR:denied\n".hex()))
+
+    def test_pilot01_B5_a_one_line_reply_bound_returns_a_rejection_at_once(self):
+        import time
+        from interface_runtime.engine import execute
+        from line_device import line_device
+        candidate = line_model(max_lines=1)
+        candidate["operations"]["apply"]["steps"][0]["timeout_ms"] = 5000
+        with line_device({b"WHO": b"DEVICE=LAB\nEND\n", b"APPLY": b"ERR:denied\n"}) as binding:
+            started = time.monotonic()
+            result = execute(candidate, "apply", binding=binding, allow_effects=["write"])
+            elapsed = time.monotonic() - started
+        entry = result["transcript"][-1]
+        self.assertEqual(result["error"]["code"], "execution_error")
+        self.assertEqual((entry["status"], entry.get("device_rejected"), entry["rx_hex"]),
+                         ("completed", True, b"ERR:denied\n".hex()))
+        self.assertLess(elapsed, 2.5, "a one-line reply must not wait out the deadline")
+
+    def test_pilot01_B6_a_rejection_followed_by_its_completion_line_is_read_whole_and_the_next_call_is_clean(self):
+        from interface_runtime.engine import Session
+        from line_device import line_device
+        seen = []
+        with line_device({b"WHO": b"DEVICE=LAB\nEND\n", b"APPLY": b"ERR:denied\nEND\n"}, seen) as binding:
+            with Session(line_model(max_lines=2), binding=binding, allow_effects=["write"]) as session:
+                rejected, after = session.execute("apply"), session.execute("identify")
+        entry = rejected["transcript"][-1]
+        self.assertEqual((entry["status"], entry.get("device_rejected"), entry["rx_hex"]),
+                         ("completed", True, b"ERR:denied\nEND\n".hex()))
+        self.assertTrue(after["ok"], after)
+        self.assertEqual(seen, [b"WHO", b"APPLY", b"WHO"])
+
+    def test_pilot01_B11_a_recorded_rejection_line_replays_as_the_same_rejection(self):
+        from interface_runtime import transports
+        from interface_runtime.engine import execute
+        from interface_runtime.evidence import RecordingFactory, ReplayFactory
+        from line_device import line_device
+        candidate = line_model(max_lines=1)
+        recorder = RecordingFactory(transports.open_transport)
+        with line_device({b"WHO": b"DEVICE=LAB\nEND\n", b"APPLY": b"ERR:denied\n"}) as binding:
+            live = execute(candidate, "apply", binding=binding, allow_effects=["write"], transport_factory=recorder)
+        fixture = {"schema": "interface-replay/1", "transactions": recorder.transactions}
+        replayed = execute(candidate, "apply", allow_effects=["write"], transport_factory=ReplayFactory(fixture))
+        for result in (live, replayed):
+            entry = result["transcript"][-1]
+            self.assertEqual((result["error"]["code"], entry["status"], entry.get("device_rejected"), entry["rx_hex"]),
+                             ("execution_error", "completed", True, b"ERR:denied\n".hex()))
+
+    def test_pilot01_B4_a_one_line_rejection_completes_on_the_token_it_shares_with_success(self):
+        import time
+        from interface_runtime.engine import execute
+        from line_device import line_device
+        candidate = line_model(max_lines=1)
+        step = candidate["operations"]["apply"]["steps"][0]
+        step["rx"]["end"] = {"line_token": "APPLY"}
+        step["expect"] = {"final_line_equals": "APPLY DONE", "reject_line_prefix": ["APPLY FAIL"]}
+        step["timeout_ms"] = 5000
+        with line_device({b"WHO": b"DEVICE=LAB\nEND\n", b"APPLY": b"APPLY FAIL\n"}) as binding:
+            started = time.monotonic()
+            result = execute(candidate, "apply", binding=binding, allow_effects=["write"])
+            elapsed = time.monotonic() - started
+        self.assertEqual(result["error"]["code"], "execution_error")
+        self.assertEqual(result["transcript"][-1]["status"], "completed")
+        self.assertTrue(result["transcript"][-1]["device_rejected"])
+        self.assertEqual(result["transcript"][-1]["rx_hex"], b"APPLY FAIL\n".hex())
+        self.assertLess(elapsed, 2.5, "a complete rejection must not wait out the deadline")

@@ -937,6 +937,35 @@ class DeviceRepairTests(unittest.TestCase):
         self.assertIn('is not the one assigned', refused[0])
         self.assertEqual(got['restored']['behaviour']['counts']['agreed'], 1)
 
+    def test_pilot02_D21_behaviour_status_reads_the_configurators_own_copy_of_the_assigned_model(self):
+        # The gateway checks a copy of its own against the assignment and gives the tool that copy: a table rewritten
+        # in the workspace after the check is never the one reported.
+        from unittest.mock import patch
+        from generative_driver import configurator
+        from test_behaviour_table import Firmware
+        got, rewrite = {}, []
+        real = configurator.Controller._kit_tool
+        def racing(controller, call_tool, name, arguments, **more):
+            if name == 'behaviour_status' and rewrite:
+                rewrite.pop()()
+            return real(controller, call_tool, name, arguments, **more)
+        def probe(call, assigned, workspace):
+            call('interface_execute', model_dir=assigned, operation='read_level', row='read_level.ok')
+            table = Path(assigned) / 'behaviour.json'
+            original = table.read_bytes()
+            got['sha256'] = hashlib.sha256(original).hexdigest()
+            rewrite.append(lambda: table.write_bytes(original + b'\n'))
+            try:
+                got['status'] = call('behaviour_status')
+            finally:
+                table.write_bytes(original)
+        with patch.object(configurator.Controller, '_kit_tool', racing):
+            result, events, seen = self.dimmer_stage(Firmware(), {'probe': probe})
+        self.assertEqual(result['status'], 'completed', result)
+        self.assertEqual(rewrite, [])    # The table was rewritten between the gateway's check and the tool's read.
+        ledger = got['status']['behaviour']
+        self.assertEqual((ledger['table']['sha256'], ledger['counts']['agreed']), (got['sha256'], 1))
+
     TESTING = ('Call behaviour_status first', 'Name the row on every device call', 'Where it reports no table',
                'Test each row of a read operation and each accepts row of a write once; then stop',
                'under unresolved, with the reason', 'Never send a write to provoke a rejection or silence',

@@ -337,3 +337,6 @@ interpret once.
 - 2026-11-28, implementing agent: follow-up to the third review. A call that names no row is not read as answered by
   a row that, for the call's own parameters, an earlier row always takes first, such as `mode == 3` behind
   `level == 40 and mode == 3` at level 40 (`F14`). The table keeps the row: it applies at other levels.
+- 2026-11-28, implementing agent: follow-up to the fourth review. `behaviour_status` reads the configurator's own
+  copy of the assigned model, checked against the assignment, as a device call does: a table rewritten in the
+  workspace between that check and the tool's read is never reported (`D21`).

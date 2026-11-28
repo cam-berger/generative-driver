@@ -3348,14 +3348,6 @@ class Controller:
                                            if (Path(raw) / 'model.json').is_file()), None)
             if arguments['model_dir'] is None:
                 raise ValueError('No model is assigned to this stage, so there is no behaviour ledger')
-            try:
-                assigned = digest(arguments['model_dir']) == assignment['inputs'][arguments['model_dir']]
-            except (OSError, ValueError):
-                assigned = False
-            if not assigned:
-                # The marks are of the bytes the configurator hashed; a row edited since has none.
-                raise ValueError('The model in the workspace is not the one assigned, so it has no ledger. Restore '
-                                 'the assigned model.json and behaviour.json')
         workspace = Path(assignment['workspace'])
         from .toolkit import _PATH_ARGUMENTS
         for key in _PATH_ARGUMENTS & arguments.keys():
@@ -3368,17 +3360,29 @@ class Controller:
         if 'inputs' in arguments:
             if not isinstance(arguments['inputs'],dict) or any(not isinstance(p,str) or not Path(p).is_absolute() or not Path(p).resolve().is_relative_to(workspace) for p in arguments['inputs'].values()):
                 raise ValueError('Every tool input must be inside this stage workspace')
-        if name in ('probe_run', 'interface_execute') and not arguments.get('replay') and arguments.get('model_dir') is not None:
+        status = name == BEHAVIOUR_STATUS
+        if (status or (name in ('probe_run', 'interface_execute') and not arguments.get('replay'))) \
+                and arguments.get('model_dir') is not None:
             # The gateway reads the model to classify, validate and hash the dispatch, and the tool reads it again. Both
             # read the configurator's copy, outside the workspace, so a model the worker rewrites meanwhile never runs.
             snapshots = self.home / 'runs' / run['id'] / 'snapshots'; snapshots.mkdir(parents=True, exist_ok=True)
             marker['snapshot'] = Path(tempfile.mkdtemp(dir=snapshots))
-            copied = marker['snapshot'] / 'model'
+            copied, source = marker['snapshot'] / 'model', arguments['model_dir']
             try:
-                _copy_model(arguments['model_dir'], copied)
+                _copy_model(source, copied)
             except OSError as error:
                 raise ValueError('The configurator cannot copy model_dir to dispatch it; nothing was dispatched: '
                                  + type(error).__name__ + ': ' + str(error)) from None
+            if status:
+                # The marks are of the bytes the configurator hashed, so the ledger is read from a copy that is still
+                # those bytes: a row edited in the workspace, before or during the call, has no mark.
+                try:
+                    assigned = digest(copied) == assignment['inputs'][source]
+                except (OSError, ValueError):
+                    assigned = False
+                if not assigned:
+                    raise ValueError('The model in the workspace is not the one assigned, so it has no ledger. '
+                                     'Restore the assigned model.json and behaviour.json')
             arguments['model_dir'] = str(copied)
         classified = None
         if name == 'emit_test_live' and not arguments.get('replay') and arguments.get('package_dir') is not None:

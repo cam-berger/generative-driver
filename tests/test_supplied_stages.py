@@ -563,6 +563,61 @@ class OwnCopiesTests(TemporaryDirectoryCase):
         self.assertEqual(given.read_bytes(), Path(rules.__file__).read_bytes())
         self.assertEqual(Path(rules.__file__).parent.name, 'supplied')
 
+    def test_03_copy_binding_to_integer_parameter_accepts_whole_float_and_refuses_fractional(self):
+        rules = stage_module(self, 'capabilities')
+        model = {
+            'channel': {'type': 'tcp'},
+            'operations': {
+                'configure': {
+                    'parameters': {
+                        'level': {'type': 'integer', 'minimum': 0, 'maximum': 100},
+                        'gain': {'type': 'number', 'minimum': 0.0, 'maximum': 10.0},
+                        'mode': {'type': 'string', 'enum': ['low', 'high']},
+                    },
+                    'outputs': {},
+                },
+            },
+        }
+        mapping = {
+            'schema': 'capabilities/2',
+            'tasks': {
+                'set_all': {
+                    'operation': 'configure',
+                    'constants': {},
+                    'inputs': {
+                        'level': {'parameter': 'level', 'kind': 'copy'},
+                        'gain': {'parameter': 'gain', 'kind': 'copy'},
+                        'mode': {'parameter': 'mode', 'kind': 'copy'},
+                    },
+                    'outputs': {},
+                },
+            },
+        }
+        self.assertEqual(rules.validate_capabilities(mapping, model, ('set_all',)), {'ok': True, 'errors': []})
+        bound = rules.bind_task(mapping, 'set_all', {'level': 24.0, 'gain': 2.5, 'mode': 'high'}, model)
+        self.assertEqual(bound, {'operation': 'configure', 'parameters': {'level': 24, 'gain': 2.5, 'mode': 'high'}})
+        self.assertIs(type(bound['parameters']['level']), int)
+        with self.assertRaisesRegex(ValueError, '^Integer parameter requires exact conversion$'):
+            rules.bind_task(mapping, 'set_all', {'level': 24.5, 'gain': 2.5, 'mode': 'high'}, model)
+        for outside in (101.0, -1.0):
+            with self.subTest(outside=outside), self.assertRaisesRegex(ValueError, 'bounds'):
+                rules.bind_task(mapping, 'set_all', {'level': outside, 'gain': 2.5, 'mode': 'high'}, model)
+        # validate_capabilities agrees on integer constants too.
+        const_mapping = lambda val: {
+            'schema': 'capabilities/2',
+            'tasks': {
+                'set_fixed': {
+                    'operation': 'configure',
+                    'constants': {'level': val, 'gain': 1.5, 'mode': 'low'},
+                    'inputs': {},
+                    'outputs': {},
+                },
+            },
+        }
+        self.assertTrue(rules.validate_capabilities(const_mapping(24.0), model, ('set_fixed',))['ok'])
+        self.assertFalse(rules.validate_capabilities(const_mapping(24.5), model, ('set_fixed',))['ok'])
+        self.assertFalse(rules.validate_capabilities(const_mapping(101.0), model, ('set_fixed',))['ok'])
+
 
 class BehaviourBriefTests(StageCase):
     """Probe and ground briefs tell workers to track behaviour rows with `behaviour_status` (Ticket 02 part G)."""

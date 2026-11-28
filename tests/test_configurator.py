@@ -1368,7 +1368,7 @@ class DeviceRepairTests(unittest.TestCase):
                                     if Path(p).relative_to(second).parts[0] != '_toolkit'),
                              ['ANALYSIS_TOOLS.json', 'BRIEF.md', 'ExportDecomp.java',
                               'INTERFACE_MODEL.md', 'REPAIR_CONTEXT.json', 'SeedCortexM.java', 'TASKS.json',
-                              'defects.json',
+                              'behaviour_check.py', 'defects.json',
                               'ghidra_run.py', 'image.bin', 'image_map_check.py', 'previous-model/model.json',
                               'qualify.py', 'validate.py'])
             self.assertEqual(assigned[1]['collection']['expected_seal_sha256'], digest(Path(assigned[1]['collection']['run_dir']) / 'interpret/attempt1.seal.json'))

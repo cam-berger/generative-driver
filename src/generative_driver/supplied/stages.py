@@ -119,7 +119,7 @@ def _candidate_files(accepted, model_sha=None):
     """The interpreted candidate's own replies and notes, hash-verified, from one interpret handoff only: the one whose
     model.json is `model_sha` (the model probed), else the latest that carries a model.json."""
     handoff, files = _handoff_with(accepted, ('interpret',), 'model.json', model_sha), {}
-    for name in ('replies.json', 'NOTES.md'):
+    for name in ('replies.json', 'behaviour.json', 'NOTES.md'):
         found = _artifact(handoff, name)
         if found is not None:
             _verified(found, 'interpretation')
@@ -408,9 +408,16 @@ def observe_stage(stage, run_dir, workspace, report, accepted=None, options=None
                   {'name': 'predicted_reply_qualification', 'passed': bool(qualified),
                    **{key: qualification[key] for key in ('status', 'uncovered') if key in qualification}}]
         kept = [p for p in sorted(out.glob('*'))
-                if intact and p.is_file() and p.name in ('model.json', 'NOTES.md', 'replies.json')]
-        return _observed(kept, checks, scope='Sealed-input integrity, executable model contract and the candidate\'s '
-                         'own predicted-reply qualification; meaning rests on the device')
+                if intact and p.is_file() and p.name in ('model.json', 'NOTES.md', 'replies.json', 'behaviour.json')]
+        observed = _observed(kept, checks, scope='Sealed-input integrity, executable model contract and the candidate\'s '
+                             'own predicted-reply qualification; meaning rests on the device')
+        if present and (out / 'behaviour.json').is_file():
+            observed['notes']['behaviour_table'] = {
+                'name': 'behaviour.json',
+                'sha256': digest(out / 'behaviour.json'),
+                'model_sha256': digest(out / 'model.json'),
+            }
+        return observed
     if stage in ('probe', 'ground'):
         from .candidate_context import remember
         _, state = _state(run_dir)

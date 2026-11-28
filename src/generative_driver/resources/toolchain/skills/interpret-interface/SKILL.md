@@ -5,7 +5,7 @@ description: Derive a bounded executable interface model (interface-model/7) wit
 
 # Interpret an executable interface
 
-Read `INTERFACE_MODEL.md`. Deliver `model.json` (`interface-model/7`), `replies.json` and `NOTES.md`; no target-specific runtime. Use only supplied evidence/tools, no internet. Installed analysis executables/libraries may run outside the workspace; outputs, projects, caches and logs stay here. Input seals establish integrity, not filesystem/network isolation.
+Read `INTERFACE_MODEL.md`. Deliver `model.json` (`interface-model/7`), `replies.json`, `behaviour.json` (`interface-behaviour/1`) and `NOTES.md`; no target-specific runtime. Use only supplied evidence/tools, no internet. Installed analysis executables/libraries may run outside the workspace; outputs, projects, caches and logs stay here. Input seals establish integrity, not filesystem/network isolation.
 
 ## Inputs and analysis
 
@@ -35,4 +35,4 @@ In `model.json`, write a `description` of each operation, parameter and output, 
 
 Run `python3 validate.py .` and fix defects. Predict replies from handlers/literals, independently of the model: `interface-replies/1` has one line array per exchange; `/2` has whole-frame `{"hex": ...}` replies including checks. Include completion lines and parameter values; exclude delay steps.
 
-Run `python3 qualify.py . replies.json`; do not finish until every operation with replies qualifies. It tests complete/fragmented/faulted predictions, not device truth. Return model, replies, notes and exact gaps; later probes/grounding establish behavior. Do not modify validators, qualifier, checker, toolkit or sealed inputs. The host records usage; never invent token counts.
+Run `python3 qualify.py . replies.json`; do not finish until every operation with replies qualifies. Write `behaviour.json` (`interface-behaviour/1`, see `INTERFACE_MODEL.md`) listing every answer (`accepts`, `rejects`, `silent`) the firmware gives per operation, and run `python3 behaviour_check.py . behaviour.json` until it passes. These test complete/fragmented/faulted predictions and table consistency, not device truth. Return model, replies, behaviour table, notes and exact gaps; later probes/grounding establish behavior. Do not modify validators, qualifier, checker, toolkit or sealed inputs. The host records usage; never invent token counts.

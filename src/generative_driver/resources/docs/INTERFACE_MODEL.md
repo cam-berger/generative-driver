@@ -205,6 +205,32 @@ Fault the first identity transfer and first requested-operation transfer: change
 
 The padding diagnostic zero-pads `up_to` replies and compares outputs; differing outputs expose length-sensitive decoding but do not affect verdict. Qualification checks predicted bytes/guards, never device truth.
 
+## Behaviour table
+
+Write `behaviour.json` (`interface-behaviour/1`) beside `model.json` and `replies.json` to list every answer the firmware gives for each operation, one row per condition:
+
+```json
+{"schema": "interface-behaviour/1",
+ "operations": {
+  "set_level": {"rows": [
+   {"id": "set_level.running",
+    "when": {"state": [{"observation": {"operation": "read_mode", "parameters": {}, "output": "mode"},
+                        "operator": "eq", "expected": 3}]},
+    "answer": "rejects", "effect": [],
+    "replies": {"parameters": {"level": 40}, "steps": [{"lines": ["SET FAIL"]}]},
+    "evidence_refs": ["0x080003e0"], "description": "Refused while running."},
+   {"id": "set_level.ok", "when": {},
+    "answer": "accepts",
+    "effect": [{"observation": {"operation": "read_level", "parameters": {}, "output": "level"},
+                "becomes": {"parameter": "level"}}],
+    "replies": {"parameters": {"level": 40}, "steps": [{"lines": ["SET DONE"]}]},
+    "evidence_refs": ["0x08000410"], "description": "Stores the level."}]}}}
+```
+
+Every operation of the model has at least one row, and each row `id` is unique across the table and kept across repairs while the row means the same thing. Rows are read in order and the first whose `when` holds applies; an empty `when` always holds. `when` holds any of `state` (`observation` of a read operation without preconditions, operator `eq` or `ne`, `expected`), `input` (`parameter`, operator `lt`/`le`/`gt`/`ge`/`eq`/`ne`, `value`), and `unobservable` (text naming a condition no read reports). `answer` is `accepts`, `rejects` or `silent`. `effect` lists read observations whose output becomes `{"value": v}` or `{"parameter": name}` afterwards. `replies` holds `steps` (`{"lines": [...]}` or `{"hex": ...}`, omitting or marking the silent step for `silent`) and optional `parameters`. `evidence_refs` cites the code the row was read from.
+
+Run `python3 behaviour_check.py . behaviour.json` before submitting. It verifies offline that the table is valid, that every row's replies replay to its declared answer through the real runtime (`accepts` succeeds, `rejects` completes with `device_rejected: true`, `silent` times out with empty `rx_hex`), and that no operation prepends another operation's command before its own last step.
+
 ## Meanings
 
 A fresh agent that uses the emitted driver reads nothing of your evidence. It gets the generated tools, and each tool shows what the model says an operation, a parameter and an output mean. So say it in the model, beside the wire steps. Every field of this section is optional. Where one is missing the driver says so wherever it is shown: a missing `description` reads `Meaning not documented.` and adds a warning to every result.

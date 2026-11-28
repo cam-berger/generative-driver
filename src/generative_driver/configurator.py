@@ -552,6 +552,7 @@ def _notes(result, checked, outcome, *, refusals=(), missing=(), undocumented=()
             'configurator': {'checks': observed.get('checks', []), 'dropped_artifacts': observed.get('dropped_artifacts', []),
                              'records': observed.get('records', []),
                              'tool_refusals': list(refusals), 'device_diff': checked.get('device_diff'),
+                             **({'behaviour_table': observed['behaviour_table']} if observed.get('behaviour_table') else {}),
                              **({'undocumented': list(undocumented)} if undocumented else {}),
                              **({'interpretation': interpretation} if interpretation else {})},
             'open_questions': questions, 'outcome': {'kind': outcome.kind, 'reason': outcome.reason}}
@@ -2594,13 +2595,20 @@ class Controller:
             present = bool((result.get('ok') or result.get('sealed_inputs_unchanged') is True) and (model / 'model.json').is_file())
             validation = self._check_tool(call_tool, run_dir.name, stage, 'model_validate',
                                           {'run_dir':str(workspace/'checks'),'model_dir':str(model)}) if present else {}
-            return handed([str(model)] if present else [], [
+            out = handed([str(model)] if present else [], [
                 {'name':'sealed_model_collection','passed':bool(result.get('ok')),**({} if result.get('ok') else {'reason':reason})},
                 {'name':'executable_model_contract','passed':bool(validation.get('ok')),
                  **({'defects':validation['defects']} if validation.get('defects') else {}),
                  **({'reason':validation['error']} if validation.get('unfinished') else {}),
                  **({} if present else {'reason':'No model.json to validate'})}],
                 scope='Sealed-input integrity and executable model contract; meaning requires probe and independent ground evidence')
+            if present and (model / 'behaviour.json').is_file():
+                out['notes']['behaviour_table'] = {
+                    'name': 'behaviour.json',
+                    'sha256': digest(model / 'behaviour.json'),
+                    'model_sha256': digest(model / 'model.json'),
+                }
+            return out
         report = report if isinstance(report, dict) else {}
         paths, dropped, named = [], [], []
         for artifact in report.get('artifacts') if isinstance(report.get('artifacts'), list) else []:

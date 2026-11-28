@@ -695,6 +695,24 @@ class StageOptionTests(ScriptedCase):
         child.assert_not_called()
 
 
+class RowOnSuppliedDeviceTests(ScriptedCase):
+    def test_pilot02_D18_a_row_named_on_a_supplied_device_is_tested_and_marked_in_the_ledger(self):
+        # A supplied device is where a benchmark runs. The row is tested inside the device's window by the same tool
+        # as on a bound port, and the configurator marks it from its own record of the call.
+        def naming(worker):
+            probe(worker)
+            worker.named = worker.tool('interface_execute', model_dir=worker.task['context']['model_dir'],
+                                       operation='level', row='level.ok')
+        self.run_with({**WORKERS, 'probe': naming}, **self.supplied())
+        [probed] = self.workers('probe')
+        self.assertEqual((probed.named['ok'], probed.named['row']['mark']), (True, 'agreed'), probed.named)
+        handoffs = self.controller.call('result', {'run_id': self.run['run_id']})['accepted_handoffs']
+        [ledger] = [handoff['notes']['inline']['configurator']['behaviour'] for handoff in handoffs
+                    if handoff['stage'] == 'probe']
+        self.assertEqual({row['id']: row['checked'] for row in ledger['rows']},
+                         {'identify.ok': 'not_tested', 'level.ok': 'agreed', 'status.ok': 'not_tested'})
+
+
 class ReplaceTests(ScriptedCase):
     def test_06_B9_the_service_replaces_a_failed_device_for_a_model_fault_on_a_supplied_run(self):
         # The device answers `ERR` where the model expects `OK`: a write that reached it and failed for the model.

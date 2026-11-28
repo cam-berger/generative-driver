@@ -16,7 +16,8 @@ ANSWERED = ('device_answers lists the rejections and silences the device gave th
             "predict: the device's answers, not a defect. Keep those operations and rows as they are.")
 
 TESTING = ("Call behaviour_status first: it lists the rows of the model's behaviour table and what is already "
-           'checked. Name the row on every device call. Test each row of a read operation and each accepts row of a '
+           'checked. Name the row on every device call. Where it reports no table, make the device calls without '
+           '`row`. Test each row of a read operation and each accepts row of a '
            'write once; then stop. List the rows you could not reach under unresolved, with the reason. Never send a '
            'write to provoke a rejection or silence. A condition_not_met result is information: bring the device to '
            "the row's condition with the operations the model has, or test another row.")

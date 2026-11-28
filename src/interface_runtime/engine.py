@@ -881,7 +881,11 @@ class Session:
                         setup = {key: arguments[value["arg"]] if type(value) is dict else value for key, value in step["setup"].items()}
                         entry["setup"] = setup
                         entry["dispatched"] = True
-                        data = transport.control(setup, tx, step["rx"], step["timeout_ms"])
+                        try:
+                            data = transport.control(setup, tx, step["rx"], step["timeout_ms"])
+                        except Exception as exc:
+                            _keep_received(entry, exc)
+                            raise
                     else:
                         entry["dispatched"] = True
                         try:

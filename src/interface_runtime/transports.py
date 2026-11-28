@@ -501,6 +501,7 @@ class _USB(_Handle):
         size = (self.packet_size[self.in_endpoint] if mode == 'frame' else
                 self._read_size(mode, bound) if bound else 0)
         deadline = time.monotonic() + timeout_ms / 1000
+        received = b''
         try:
             if tx:
                 count = self.device.write(self.out_endpoint, tx, timeout=_millis(deadline))
@@ -524,14 +525,18 @@ class _USB(_Handle):
                     # transfer. It carries no frame bytes but still consumes a
                     # read from the finite budget and is bounded by the deadline.
                     self.buffer.extend(chunk)
+            elif bound:
+                received = bytes(self.device.read(self.in_endpoint, size, timeout=_millis(deadline)))
+                result = self._response(received, mode, bound)
             else:
-                result = self._response(self.device.read(self.in_endpoint, size, timeout=_millis(deadline)), mode, bound) if bound else b''
+                result = b''
             _remaining(deadline)
             return result
         except checks.FrameError as exc:
-            self._error(TransportError(exc.code, str(exc)))
+            self._error(TransportError(exc.code, str(exc)), self.buffer)
         except Exception as exc:
-            self._error(exc)
+            # What the device sent before the failure is evidence: a frame's bytes so far, or the one read.
+            self._error(exc, received or self.buffer)
     def control(self, setup, tx, rx, timeout_ms):
         mode, bound, _ = _request(tx, rx, timeout_ms, ('exact','up_to'))
         if len(tx) > 65535 or bound > 65535:
@@ -547,16 +552,18 @@ class _USB(_Handle):
             _fail('USB standard SET_ADDRESS, SET_CONFIGURATION and SET_INTERFACE belong to the host, never a model')
         self._check()
         deadline = time.monotonic() + timeout_ms / 1000
+        received = b''
         try:
             data = self.device.ctrl_transfer(setup['request_type'], setup['request'], setup['value'], setup['index'], bound if incoming else tx, timeout=_millis(deadline))
+            received = bytes(data) if incoming else b''
             _remaining(deadline)
             if incoming:
-                return self._response(data, mode, bound)
+                return self._response(received, mode, bound)
             if data != len(tx):
                 _fail('USB control short write; delivery uncertain', 'length')
             return b''
         except Exception as exc:
-            self._error(exc)
+            self._error(exc, received)
 
 
 class _FTDI(_Handle):

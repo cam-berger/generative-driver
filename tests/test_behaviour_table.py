@@ -262,6 +262,14 @@ class ImplementedTests(unittest.TestCase):
         self.assertEqual((result['ok'], result['defects']), (True, []), result)
         self.assertTrue(all(entry['implemented'] for entry in result['rows']), result['rows'])
 
+    def test_pilot02_C29_a_model_whose_channel_waits_for_a_boot_line_is_checked_like_any_other(self):
+        # The scripted device prints the boot line the model declares, as a device does when its port opens.
+        model = dimmer()
+        model['channel'] = {'type': 'uart', 'baudrate': 115200, 'boot': {'line_prefix': 'READY', 'timeout_ms': 3000}}
+        result = check(model, behaviour())
+        self.assertEqual((result['ok'], result['defects']), (True, []), result)
+        self.assertTrue(all(entry['implemented'] for entry in result['rows']), result['rows'])
+
     def test_pilot02_C11_a_refusal_row_for_a_value_the_model_does_not_take_is_listed_without_a_defect(self):
         # The model declares the range it sends. A value outside it is refused before contact, so no reply can be
         # replayed: the row is listed, not implemented, and says why. Whether to send it is the model's choice.

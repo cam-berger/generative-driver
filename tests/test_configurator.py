@@ -915,7 +915,7 @@ class DeviceRepairTests(unittest.TestCase):
         [notes] = self.stage_notes(result, 'probe')
         self.assertEqual(notes['configurator']['behaviour'], after)
 
-    TESTING = ('Call behaviour_status first', 'Name the row on every device call',
+    TESTING = ('Call behaviour_status first', 'Name the row on every device call', 'Where it reports no table',
                'Test each row of a read operation and each accepts row of a write once; then stop',
                'under unresolved, with the reason', 'Never send a write to provoke a rejection or silence',
                'A condition_not_met result is information')

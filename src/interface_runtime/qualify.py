@@ -562,6 +562,11 @@ class ScriptedStream:
         serial = ScriptedSerial(self)
         stream = _Stream(serial, 'uart')
         serial.stream = stream
+        boot = channel.get('boot')
+        if boot:
+            # A device prints its boot line when its port opens; the script does so too, or every run would wait
+            # out the boot timeout before its first request.
+            stream.buffer.extend((boot['line_prefix'] + '\n').encode('utf-8'))
         self.serials.append(serial)
         self.streams.append(stream)
         return stream

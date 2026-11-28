@@ -306,18 +306,62 @@ class ReceivedBytesTests(unittest.TestCase):
                 transports._Stream(Port(), "uart").exchange(b"APPLY\n", rx, 1000, rejects=("ERR:",))
         self.assertEqual((failed.exception.code, failed.exception.received), ("timeout", b"END\n"))
 
-    def test_qualification_runs_a_model_whose_channel_resets_when_opened(self):
-        # Qualification scripts the device, so nothing is reset and no reset grant is needed.
+    def test_qualification_runs_a_model_whose_channel_resets_when_opened_or_waits_for_a_boot_line(self):
+        # Qualification scripts the device: nothing is reset, so no reset grant is needed, and the script prints the
+        # boot line the model declares.
         from generative_driver.toolkit import call_tool
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            candidate = line_model()
-            candidate["channel"] = {"type": "uart", "baudrate": 115200, "resets_on_open": True}
-            (root / "model.json").write_text(json.dumps(candidate))
-            (root / "replies.json").write_text(json.dumps(predicted_replies()))
-            result = call_tool("model_qualify", {"run_dir": str(root / "run"), "model_dir": str(root),
-                                                 "replies": str(root / "replies.json")})
-        self.assertTrue(result["ok"], result)
+        for channel in ({"resets_on_open": True}, {"boot": {"line_prefix": "READY", "timeout_ms": 3000}}):
+            with self.subTest(channel=channel), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                candidate = line_model()
+                candidate["channel"] = {"type": "uart", "baudrate": 115200, **channel}
+                (root / "model.json").write_text(json.dumps(candidate))
+                (root / "replies.json").write_text(json.dumps(predicted_replies()))
+                result = call_tool("model_qualify", {"run_dir": str(root / "run"), "model_dir": str(root),
+                                                     "replies": str(root / "replies.json")})
+                self.assertTrue(result["ok"], result)
+
+    def test_pilot01_B14_a_usb_reply_that_arrives_as_the_deadline_passes_is_kept_with_the_timeout(self):
+        # Behaviour 4 holds on every transport: a timed-out exchange records the bytes it received.
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from interface_runtime import transports
+        from interface_runtime.engine import execute
+        clock = [0.0]
+
+        class Device:
+            def write(self, endpoint, data, timeout=None):
+                return len(data)
+            def read(self, endpoint, size, timeout=None):
+                clock[0] += 10.0
+                return b"OK"
+            def ctrl_transfer(self, request_type, request, value, index, data_or_length, timeout=None):
+                clock[0] += 10.0
+                return b"OK"
+
+        channel = {"type": "usb", "in_endpoint": 0x81, "out_endpoint": 0x02}
+        with patch.object(transports, "time", SimpleNamespace(monotonic=lambda: clock[0])):
+            with self.assertRaises(transports.TransportError) as bulk:
+                transports._USB._scripted(Device(), channel).exchange(b"Q", {"mode": "exact", "length": 2}, 100)
+            setup = {"request_type": 0xC0, "request": 1, "value": 0, "index": 0}
+            with self.assertRaises(transports.TransportError) as control:
+                transports._USB._scripted(Device(), channel).control(setup, b"", {"mode": "up_to", "max_bytes": 8}, 100)
+        for failed in (bulk, control):
+            self.assertEqual((failed.exception.code, failed.exception.received), ("timeout", b"OK"))
+        # The engine keeps a timed-out control request's bytes in its transcript, as it does an exchange's.
+        model = {"schema": "interface-model/7", "device": {"name": "Scripted USB"}, "channel": channel,
+                 "identity": {"operation": "identify"},
+                 "operations": {"identify": {"effect": "read", "parameters": {},
+                                             "outputs": {"identity": {"from": "reply", "kind": "hex"}},
+                                             "steps": [{"op": "usb_control", "setup": setup, "tx": [],
+                                                        "rx": {"mode": "up_to", "max_bytes": 8}, "timeout_ms": 100,
+                                                        "capture": "reply", "expect": {"prefix_hex": "4f"}}]}},
+                 "provenance": [{"item": "operations.identify", "source": "independent toy protocol fixture"}]}
+        clock[0] = 0.0
+        with patch.object(transports, "time", SimpleNamespace(monotonic=lambda: clock[0])):
+            scripted = lambda *_: transports._USB._scripted(Device(), channel)
+            result = execute(model, "identify", transport_factory=scripted)
+        self.assertEqual((result["error"]["code"], result["transcript"][-1]["rx_hex"]), ("timeout", b"OK".hex()))
 
     def test_pilot01_B4_a_one_line_rejection_completes_on_the_token_it_shares_with_success(self):
         import time

@@ -340,3 +340,6 @@ interpret once.
 - 2026-11-28, implementing agent: follow-up to the fourth review. `behaviour_status` reads the configurator's own
   copy of the assigned model, checked against the assignment, as a device call does: a table rewritten in the
   workspace between that check and the tool's read is never reported (`D21`).
+- 2026-11-28, implementing agent: second follow-up to the fourth review. A task-mode repair reads the earlier table
+  within 1 MiB and takes one nested more than 64 levels deep as absent: such a table can parse and still be more
+  than a copy can follow, which stopped the repair (`B15`, second case).

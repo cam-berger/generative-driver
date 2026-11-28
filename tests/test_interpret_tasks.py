@@ -534,13 +534,18 @@ class BehaviourTableTests(TaskCase):
         self.assertIn('behaviour.json', seen(folder, 'cross-check')[-1]['files'])
 
 
-    def test_pilot02_B15_a_repair_takes_an_earlier_table_nested_too_deep_to_read_as_absent(self):
-        result, _, _, _ = RepairTests.repaired(self, MEASURE_DIFF, {
-            'inventory': INVENTORY, 'fragments': TABLED, 'cross_check': 'nest_table',
-            'repair_fragments': {'measure': fragment('measure', MEASURE_FIXED, ['T=21.5'])}})
-        self.assertEqual(handed_off(result, 1)['model.json']['operations']['measure'], MEASURE_FIXED)
-        self.assertTrue(any('behaviour.json' in note and 'absent' in note
-                            for note in interpretation(result, 1)['notes']), interpretation(result, 1))
+    def test_pilot02_B15_a_repair_takes_an_earlier_table_nested_too_deep_to_read_or_copy_as_absent(self):
+        # `nest_table` cannot be parsed; `nest_rows` parses, but is nested deeper than any table and than a copy
+        # can follow.
+        for action in ('nest_table', 'nest_rows'):
+            with self.subTest(cross_check=action):
+                self.root = Path(tempfile.mkdtemp(dir=self.root, prefix=action + '-'))
+                result, _, _, _ = RepairTests.repaired(self, MEASURE_DIFF, {
+                    'inventory': INVENTORY, 'fragments': TABLED, 'cross_check': action,
+                    'repair_fragments': {'measure': fragment('measure', MEASURE_FIXED, ['T=21.5'])}})
+                self.assertEqual(handed_off(result, 1)['model.json']['operations']['measure'], MEASURE_FIXED)
+                self.assertTrue(any('behaviour.json' in note and 'absent' in note
+                                    for note in interpretation(result, 1)['notes']), interpretation(result, 1))
 
 
 class OneFormatTaskTests(TaskCase):

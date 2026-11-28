@@ -40,6 +40,8 @@ KIT = ('INTERFACE_MODEL.md', 'validate.py', 'qualify.py', 'behaviour_check.py', 
 # The behaviour table, which the configurator joins from the rows each fragment carries.
 BEHAVIOUR = 'behaviour.json'
 BEHAVIOUR_SCHEMA = 'interface-behaviour/1'
+# A table is read within the size its other readers allow. Its rows nest some ten levels; nothing valid nests 64.
+_TABLE_BYTES, _TABLE_DEPTH = 1048576, 64
 FRAGMENT_SCHEMA = 'interpret-fragment/1'
 RECORD_SCHEMA = 'interpret-task-record/1'
 
@@ -269,11 +271,8 @@ class _Attempt:
             else:
                 self.notes.append('The previous attempt\'s replies.json could not be read; it is treated as absent.')
         if (final / BEHAVIOUR).is_file():
-            try:
-                table = json.loads((final / BEHAVIOUR).read_text(encoding='utf-8'))
-            except (OSError, ValueError, RecursionError):    # RecursionError: nested too deep to parse.
-                table = None
-            if isinstance(table, dict) and isinstance(table.get('operations'), dict):
+            table = _previous_table(final / BEHAVIOUR)
+            if table is not None:
                 files[BEHAVIOUR] = table
             else:
                 self.notes.append('The previous attempt\'s ' + BEHAVIOUR + ' could not be read; it is treated as '
@@ -580,6 +579,30 @@ def _replaced(files, fragments):
     if 'replies.json' in files:
         files['replies.json'] = _replies_schema(files['replies.json'])
     return files
+
+
+def _deeper(value, limit):
+    """Whether the JSON `value` nests objects and lists more than `limit` deep. Each level is walked in turn, so the
+    depth of the value never becomes a depth of calls."""
+    level = [value]
+    for _ in range(limit):
+        level = [inner for item in level if isinstance(item, (dict, list))
+                 for inner in (item.values() if isinstance(item, dict) else item)]
+    return any(isinstance(item, (dict, list)) for item in level)
+
+
+def _previous_table(path):
+    """The behaviour table an earlier attempt handed on, or None when it cannot be used: it cannot be read, exceeds
+    the size every reader of a table allows, is no table by its outline, or nests deeper than any table does. A table
+    nested that deep may parse and still be more than a copy of it can follow."""
+    try:
+        with open(path, 'rb') as stream:
+            raw = stream.read(_TABLE_BYTES + 1)
+        table = json.loads(raw) if len(raw) <= _TABLE_BYTES else None
+    except (OSError, ValueError, RecursionError):    # RecursionError: nested too deep to parse.
+        return None
+    usable = isinstance(table, dict) and isinstance(table.get('operations'), dict) and not _deeper(table, _TABLE_DEPTH)
+    return table if usable else None
 
 
 def _replies_problem(path):

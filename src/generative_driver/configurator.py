@@ -47,6 +47,8 @@ STAGE_TOOLS = {
     # Fresh reuse gets no tool of the kit: its tools are the ones generated from the package it receives.
     'reuse': [],
 }
+# Tools served directly by the configurator gateway rather than as standalone toolkit commands.
+MANAGED_TOOLS = ('behaviour_status',)
 # Tools whose `address` and `serial_number` select a USB device (vid:pid and serial). The configurator owns that
 # selection as it owns the serial port: a worker names a transport, and only the operator's bound identity is read.
 USB_SELECTING = ('acquire_classify', 'acquire_selfdescription')
@@ -2969,7 +2971,9 @@ class Controller:
         behaviour_diff, open_questions, checked_rows = [], [], None
         if stage == 'probe' and parsed_model is not None:
             from interface_runtime.engine import validate_model
-            if table is None or table_error is not None or validate_model(parsed_model)['ok']:
+            skip_missing = (table is None and table_error is None
+                            and behaviour_ledger.is_device_first(accepted, assigned_model_dir))
+            if not skip_missing and (table is None or table_error is not None or validate_model(parsed_model)['ok']):
                 bcheck = behaviour_ledger.check_probe_behaviour(parsed_model, table, accepted, table_error=table_error)
                 checks.append(bcheck['check'])
                 behaviour_diff = bcheck['device_diff']

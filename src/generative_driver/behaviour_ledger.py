@@ -110,6 +110,26 @@ def find_assigned_table(accepted, model_dir=None):
     return None, None, model_sha, None
 
 
+def is_device_first(accepted, model_dir=None):
+    """Whether the matching interpret handoff for `model_dir` ran in device-first mode (no firmware image)."""
+    target_sha = None
+    if model_dir is not None:
+        mfile = Path(model_dir) / 'model.json'
+        if mfile.is_file():
+            target_sha = digest(mfile)
+    for handoff in reversed(accepted or ()):
+        if handoff.get('stage') != 'interpret':
+            continue
+        found_model = _artifact_file(handoff, 'model.json')
+        if target_sha is not None and found_model is not None:
+            handoff_sha = found_model[1] or digest(found_model[0])
+            if handoff_sha != target_sha:
+                continue
+        interp = _configurator_notes(handoff).get('interpretation')
+        return isinstance(interp, dict) and interp.get('mode') == 'device'
+    return False
+
+
 def find_previous_interpret_table(accepted):
     """Return the parsed behaviour table from the latest accepted `interpret` handoff, or None."""
     for handoff in reversed(accepted or ()):

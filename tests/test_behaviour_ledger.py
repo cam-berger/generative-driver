@@ -1,0 +1,160 @@
+"""The behaviour ledger the configurator computes from its own records (pilot ticket 02, part E): which rows of a
+model's behaviour table are listed, implemented and checked on the device. Made-up rows only."""
+import copy
+import unittest
+
+
+def checked(**more):
+    """A `behaviour_check` result of the kit tool for a made-up dimmer: two rows of a write and one of a read."""
+    return {'ok': True, 'defects': [], 'table': {'name': 'behaviour.json', 'sha256': 'table-1'},
+            'model_sha256': 'model-1', 'rows': [
+                {'id': 'set_level.running', 'operation': 'set_level', 'answer': 'rejects', 'implemented': True},
+                {'id': 'set_level.ok', 'operation': 'set_level', 'answer': 'accepts', 'implemented': True},
+                {'id': 'read_level.busy', 'operation': 'read_level', 'answer': 'rejects', 'implemented': False,
+                 'reason': 'with the row\'s replies the driver accepts'}], **more}
+
+
+def sent(identifier, mark, condition='met'):
+    return {'id': identifier, 'condition': condition, 'answer': 'accepts', 'mark': mark, 'readings': [], 'effects': []}
+
+
+def marks(ledger):
+    return {row['id']: row['checked'] for row in ledger['rows']}
+
+
+class LedgerTests(unittest.TestCase):
+    def start(self, *args, **kwargs):
+        from generative_driver import behaviour_ledger
+        return behaviour_ledger.start(*args, **kwargs)
+
+    def mark(self, ledger, dispatch, report):
+        from generative_driver import behaviour_ledger
+        behaviour_ledger.mark(ledger, dispatch, report)
+
+    def test_pilot02_E1_a_ledger_starts_with_every_listed_row_untested_and_names_what_it_was_checked_against(self):
+        ledger = self.start(checked(), writes={'set_level'})
+        self.assertEqual((ledger['table'], ledger['model_sha256']),
+                         ({'name': 'behaviour.json', 'sha256': 'table-1'}, 'model-1'))
+        self.assertEqual(ledger['rows'], [
+            {'id': 'set_level.running', 'operation': 'set_level', 'answer': 'rejects', 'implemented': True,
+             'checked': 'not_tested', 'reason': 'would leave a write uncertain'},
+            {'id': 'set_level.ok', 'operation': 'set_level', 'answer': 'accepts', 'implemented': True,
+             'checked': 'not_tested'},
+            {'id': 'read_level.busy', 'operation': 'read_level', 'answer': 'rejects', 'implemented': False,
+             'checked': 'not_tested'}])
+        self.assertEqual(ledger['counts'], {'listed': 3, 'implemented': 2, 'agreed': 0, 'differed': 0, 'not_tested': 3})
+
+    def test_pilot02_E2_a_model_without_a_table_has_no_ledger(self):
+        missing = {'ok': False, 'defects': [{'where': 'behaviour.json', 'what': 'missing'}], 'rows': [],
+                   'missing': True, 'model_sha256': 'model-1'}
+        self.assertIsNone(self.start(missing))
+        self.assertIsNone(self.start({'ok': False, 'error': 'behaviour_check was stopped', 'unfinished': 'timeout'}))
+
+    def test_pilot02_E3_a_call_that_named_a_row_marks_it_with_its_dispatch(self):
+        ledger = self.start(checked(), writes={'set_level'})
+        self.mark(ledger, '41', sent('set_level.ok', 'agreed'))
+        self.mark(ledger, '43', sent('set_level.ok', 'agreed', condition='not_observed'))
+        self.assertEqual(ledger['rows'][1], {
+            'id': 'set_level.ok', 'operation': 'set_level', 'answer': 'accepts', 'implemented': True,
+            'checked': 'agreed', 'condition': 'not_observed', 'evidence_kind': 'live', 'dispatches': ['41', '43']})
+        self.assertEqual(ledger['counts'], {'listed': 3, 'implemented': 2, 'agreed': 1, 'differed': 0, 'not_tested': 2})
+
+    def test_pilot02_E4_a_row_that_differed_stays_differed_whatever_a_later_call_shows(self):
+        ledger = self.start(checked(), writes={'set_level'})
+        for dispatch, mark in (('41', 'agreed'), ('42', 'differed'), ('43', 'agreed')):
+            self.mark(ledger, dispatch, sent('set_level.ok', mark))
+        self.assertEqual((marks(ledger)['set_level.ok'], ledger['rows'][1]['dispatches']),
+                         ('differed', ['41', '42', '43']))
+        self.assertEqual(ledger['counts']['differed'], 1)
+
+    def test_pilot02_E5_a_condition_that_was_not_met_is_recorded_and_never_replaces_a_mark_the_device_gave(self):
+        ledger = self.start(checked(), writes={'set_level'})
+        unmet = {'id': 'read_level.busy', 'condition': 'not_met', 'holds': 'read_level.ok', 'readings': []}
+        self.mark(ledger, '44', unmet)
+        busy = ledger['rows'][2]
+        self.assertEqual((busy['checked'], busy['condition'], busy['dispatches']),
+                         ('condition_not_met', 'not_met', ['44']))
+        self.assertEqual(ledger['counts']['not_tested'], 3)    # Neither agreed nor differed: still not tested.
+        self.mark(ledger, '45', sent('read_level.busy', 'agreed'))
+        self.mark(ledger, '46', unmet)
+        self.assertEqual((marks(ledger)['read_level.busy'], ledger['rows'][2]['condition']), ('agreed', 'met'))
+
+    def test_pilot02_E6_a_refused_row_and_a_call_that_showed_no_answer_leave_the_row_untested(self):
+        ledger = self.start(checked(), writes={'set_level'})
+        before = copy.deepcopy(ledger)
+        self.mark(ledger, '47', {'id': 'set_level.running', 'refused': 'would leave a write uncertain'})
+        self.mark(ledger, '48', {**sent('set_level.ok', None), 'predicted_by': ['set_level.running']})
+        self.mark(ledger, '49', sent('no.such.row', 'agreed'))
+        self.mark(ledger, '50', 'not a report')
+        self.assertEqual(ledger, before)
+
+    def test_pilot02_E7_marks_carry_to_a_stage_with_the_same_model_and_table_and_reset_for_any_other(self):
+        probe = self.start(checked(), writes={'set_level'})
+        self.mark(probe, '41', sent('set_level.ok', 'agreed'))
+        ground = self.start(checked(), writes={'set_level'}, previous=probe)
+        self.assertEqual(ground, probe)
+        self.assertIsNot(ground['rows'][1]['dispatches'], probe['rows'][1]['dispatches'])
+        for change in ({'model_sha256': 'model-2'}, {'table': {'name': 'behaviour.json', 'sha256': 'table-2'}}):
+            with self.subTest(change=change):
+                repaired = self.start(checked(**change), writes={'set_level'}, previous=probe)
+                self.assertEqual(set(marks(repaired).values()), {'not_tested'})
+                self.assertNotIn('dispatches', repaired['rows'][1])
+
+    def test_pilot02_E8_the_rows_left_untested_are_one_question_naming_each_with_its_reason(self):
+        from generative_driver import behaviour_ledger
+        ledger = self.start(checked(), writes={'set_level'})
+        self.mark(ledger, '41', sent('set_level.ok', 'agreed'))
+        self.mark(ledger, '44', {'id': 'read_level.busy', 'condition': 'not_met', 'holds': None, 'readings': []})
+        question = behaviour_ledger.untested(ledger)
+        self.assertIn('set_level.running (would leave a write uncertain)', question)
+        self.assertIn('read_level.busy (its condition was not met)', question)
+        self.assertNotIn('set_level.ok', question)
+        self.mark(ledger, '45', sent('set_level.running', 'agreed'))
+        self.mark(ledger, '46', sent('read_level.busy', 'agreed'))
+        self.assertIsNone(behaviour_ledger.untested(ledger))
+        self.assertIsNone(behaviour_ledger.untested(None))
+
+
+class ChangesTests(unittest.TestCase):
+    def table(self, **operations):
+        row = lambda identifier, answer='accepts': {'id': identifier, 'when': {}, 'answer': answer}
+        rows = {'set_level': [row('set_level.running', 'rejects'), row('set_level.ok')], 'sleep': [row('sleep.ok')]}
+        rows.update(operations)
+        return {'schema': 'interface-behaviour/1',
+                'operations': {name: {'rows': listed} for name, listed in rows.items()}}
+
+    def test_pilot02_E9_a_repaired_table_lists_the_rows_added_removed_and_changed(self):
+        from generative_driver import behaviour_ledger
+        row = lambda identifier, answer='accepts': {'id': identifier, 'when': {}, 'answer': answer}
+        repaired = self.table(set_level=[row('set_level.ok')], sleep=[row('sleep.ok', 'silent'), row('sleep.late')])
+        self.assertEqual(behaviour_ledger.changes(self.table(), repaired),
+                         {'added': ['sleep.late'], 'removed': ['set_level.running'], 'changed': ['sleep.ok'],
+                          'moved': []})
+        self.assertEqual(behaviour_ledger.changes(self.table(), self.table()),
+                         {'added': [], 'removed': [], 'changed': [], 'moved': []})
+
+    def test_pilot02_E14_a_repaired_table_lists_the_rows_it_moved_among_those_it_kept(self):
+        # The first row that holds applies, so an order that changed is a change, though no row did. A row added or
+        # removed moves no other.
+        from generative_driver import behaviour_ledger
+        row = lambda identifier, answer='accepts': {'id': identifier, 'when': {}, 'answer': answer}
+        kept = [row('set_level.running', 'rejects'), row('set_level.low', 'rejects'), row('set_level.ok')]
+        before = self.table(set_level=kept)
+        moved = self.table(set_level=[kept[2], kept[0], kept[1]])
+        self.assertEqual(behaviour_ledger.changes(before, moved),
+                         {'added': [], 'removed': [], 'changed': [], 'moved': ['set_level.ok']})
+        grown = self.table(set_level=[row('set_level.first'), kept[0], kept[2]])
+        self.assertEqual(behaviour_ledger.changes(before, grown),
+                         {'added': ['set_level.first'], 'removed': ['set_level.low'], 'changed': [], 'moved': []})
+
+    def test_pilot02_E10_a_table_that_is_missing_or_unreadable_counts_as_no_rows(self):
+        from generative_driver import behaviour_ledger
+        self.assertEqual(behaviour_ledger.changes(None, self.table()),
+                         {'added': ['set_level.running', 'set_level.ok', 'sleep.ok'], 'removed': [], 'changed': [],
+                          'moved': []})
+        self.assertEqual(behaviour_ledger.changes(self.table(), {'operations': 'nonsense'})['removed'],
+                         ['set_level.running', 'set_level.ok', 'sleep.ok'])
+
+
+if __name__ == '__main__':
+    unittest.main()

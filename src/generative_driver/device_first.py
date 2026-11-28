@@ -87,9 +87,9 @@ def prompt(workspace):
             'query any USB, serial or network device or service yourself, and do not search the web. Do not read '
             'personal instructions, memory files, other repositories, other runs, passwords or evaluator-owned files. '
             'If REPAIR_CONTEXT.json is supplied, this is a repair: read it first. Every file supplied in this '
-            'workspace is a sealed input: read it and leave it unchanged. Write model.json, replies.json and NOTES.md '
-            'at the workspace root, and report in one paragraph what you produced and what the evidence left '
-            'ambiguous.')
+            'workspace is a sealed input: read it and leave it unchanged. Write model.json, replies.json, '
+            'behaviour.json and NOTES.md at the workspace root, and report in one paragraph what you produced and '
+            'what the evidence left ambiguous.')
 
 
 def refusal(model, operation, effects_found):

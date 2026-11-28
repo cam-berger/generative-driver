@@ -54,7 +54,7 @@ class Boundary:
         self.opened = True
         return self
 
-    def exchange(self, tx, rx, timeout_ms, reject_line_prefix=()):
+    def exchange(self, tx, rx, timeout_ms, rejects=()):
         self.seen.append(tx)
         expected, response = self.script.pop(0)
         assert tx == expected

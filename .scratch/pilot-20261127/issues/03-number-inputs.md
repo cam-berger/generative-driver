@@ -1,6 +1,6 @@
 # A whole-valued float binds to an integer parameter
 
-Status: ready-for-agent
+Status: claimed
 
 Seam: configurator/workers.
 
@@ -33,3 +33,10 @@ The red tests pass and the supplied-stage and supplied-run suites pass.
   only take whole numbers, and told interpret to look for a scale. The user decided that a scale the firmware never
   uses is not required of a driver: a value must be interpretable from how the firmware uses it, and otherwise the
   value as the firmware gives it should pass. That is a grading matter, recorded apart. Both parts were removed.
+- 2026-11-28, implementing agent: implemented in the working tree of `mdk/pilot-fixes`, not committed (the commit was
+  declined in the session). `_parameter_value` takes a whole-valued float as its integer and refuses a fraction with
+  "Integer parameter requires exact conversion"; bounds, `number` and `string` parameters are as before. Tests:
+  `test_pilot03_B1`–`B3` in `tests/test_supplied_stages.py`. `supplied/instrument_evidence.py` checks the parameters a
+  call ran with through the same function, so it takes a whole-valued float there too.
+- 2026-11-28, implementing agent: `main` took PR 49, a second implementation of this ticket. PR 50 merges `main` and
+  keeps this one; see the comments of ticket 02.

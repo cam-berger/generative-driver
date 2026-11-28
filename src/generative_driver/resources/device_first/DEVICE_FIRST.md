@@ -27,9 +27,11 @@ there is no image, `image_map_check.py` or decompiler export.
    `python3 qualify.py . replies.json` until every operation with replies qualifies.
 6. Say in `model.json` what each operation, parameter and output means, as `BRIEF.md` asks and `INTERFACE_MODEL.md`
    describes. `python3 validate.py .` lists what is still undocumented as `advice`.
+7. Write `behaviour.json` as `BRIEF.md` asks: a row for each answer the device gave you or the documents state, citing
+   the call or the page in `evidence_refs`. Run `python3 behaviour_check.py .` and fix what it reports.
 
 ## Output
 
-Write `model.json`, `replies.json` and `NOTES.md` at the workspace root. `NOTES.md` lists each call you ran and what
-it showed, the evidence behind each operation and what stays unresolved. The configurator keeps its own record of your
-calls; probe and ground receive only the model.
+Write `model.json`, `replies.json`, `behaviour.json` and `NOTES.md` at the workspace root. `NOTES.md` lists each call
+you ran and what it showed, the evidence behind each operation and what stays unresolved. The configurator keeps its
+own record of your calls; probe and ground receive only the model.

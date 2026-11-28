@@ -85,11 +85,80 @@ def _preflight(model, operation, parameters, allow_effects, replay, n=1):
         ReplayFactory(replay)
 
 
+BEHAVIOUR = 'behaviour.json'
+
+
+def _row_call(model, model_dir, operation, parameters, row, binding, grants, replay, send):
+    """A device call that names a row of the model folder's behaviour table: `(result, report)` as
+    `interface_runtime.behaviour.row_call` gives them, `result` None when nothing was sent. The row's condition and
+    effects are read with executions of their own, apart from the request's evidence, so the request's record stays
+    one execution of the requested operation. `send(session)` runs the request. Where the channel resets the device
+    when opened, the reads and the request share one connection (`session`), so that no restart comes between a
+    condition, the request and its effect; otherwise each has its own connection and `session` is None. A replay, a
+    missing or unreadable table and an id that is no text are refused like any row the table does not hold."""
+    from interface_runtime.behaviour import row_call
+    from interface_runtime.engine import execute
+    from interface_runtime.evidence import live_session
+    refused = lambda reason: (None, {'id': row, 'refused': reason})
+    if type(row) is not str:
+        return refused('row is the id of a row, as text')
+    if replay is not None:
+        return refused('a row is tested on a live call, not on a replay')
+    try:
+        table = read_json(path(model_dir)/BEHAVIOUR, 1048576)
+    except FileNotFoundError:
+        return refused('model_dir holds no ' + BEHAVIOUR)
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        return refused(BEHAVIOUR + f' cannot be read: {type(exc).__name__}: {exc}')
+    reset = [grant for grant in grants if grant == 'reset']
+    session = live_session(model, binding, grants) if model['channel'].get('resets_on_open') else None
+    read = (session.execute if session is not None else
+            lambda name, arguments: execute(model, name, arguments, binding=binding, allow_effects=reset))
+    try:
+        return row_call(model, table, operation, {} if parameters is None else parameters, row, read,
+                        lambda: send(session))
+    finally:
+        if session is not None:
+            try:
+                session.close()
+            except Exception:    # The row was tested and its report stands; the port is released either way.
+                pass
+
+
+def _predicted(model, model_dir, operation, parameters, replay, results):
+    """`{'predicted': {answer, rows}}` for a live call that named no row and that the device rejected or left
+    unanswered, when rows of the model folder's behaviour table give that answer
+    (`interface_runtime.behaviour.predicted_answer`); else nothing. A folder without a readable table predicts
+    nothing."""
+    from interface_runtime.behaviour import predicted_answer
+    if replay is not None or not results or results[-1].get('ok') is not False:
+        return {}
+    try:
+        table = read_json(path(model_dir)/BEHAVIOUR, 1048576)
+        found = predicted_answer(model, table, operation, {} if parameters is None else parameters, results[-1])
+    except (OSError, ValueError, TypeError, LookupError, RecursionError):
+        return {}
+    return {} if found is None else {'predicted': found}
+
+
+def _not_met(report):
+    """Why a call that named a row was not sent, in a sentence."""
+    return (f"row '{report['id']}' does not apply to this call: "
+            + (f"row '{report['holds']}' holds" if report.get('holds') else 'no row of the operation holds')
+            + '; nothing was sent')
+
+
 @core.tool('interface_execute')
-def interface_execute(model_dir, operation, parameters=None, binding=None, allow_effects=None, replay=None, **_):
+def interface_execute(model_dir, operation, parameters=None, binding=None, allow_effects=None, replay=None, row=None,
+                      **_):
     """Execute one operation of a model once. Every refusal before the transport opens (a model.json that is missing,
     unreadable or not strict bounded JSON, an invalid model, an unknown operation, an evidence bound the operation
-    exceeds, a replay fixture) is returned with transport_open_attempted false and exit 1."""
+    exceeds, a replay fixture) is returned with transport_open_attempted false and exit 1.
+
+    With `row`, the id of a row of the folder's behaviour table, the call tests that row (`_row_call`) and the result
+    holds `row`, its report. A row that is refused, or that does not apply (error code `condition_not_met`), sends no
+    request: the result says so with transport_open_attempted false, though the row's condition was read. Without
+    `row`, a rejection or silence that rows of the table give holds `predicted` (`_predicted`)."""
     grants = () if allow_effects is None else allow_effects
     try:
         if not (path(model_dir)/'model.json').is_file():
@@ -102,22 +171,46 @@ def interface_execute(model_dir, operation, parameters=None, binding=None, allow
         # The runtime refuses this model before it opens any transport; say so, in the runtime's words.
         return before_contact('ValueError: invalid model: ' + str(checked['defects']), model_sha256=sha)
     try:
-        fixture = read_json(path(replay)) if replay is not None else None
+        fixture = read_json(path(replay)) if replay is not None and row is None else None
         _preflight(model, operation, parameters, grants, fixture)
     except (OSError, ValueError, TypeError, LookupError, RecursionError) as exc:
         return before_contact(f'{type(exc).__name__}: {exc}', model_sha256=sha)
-    execution = run_samples(model, operation, parameters, binding=binding, allow_effects=grants, replay=fixture)
+    report = {}
+    if row is None:
+        execution = run_samples(model, operation, parameters, binding=binding, allow_effects=grants, replay=fixture)
+        report = _predicted(model, model_dir, operation, parameters, replay, execution['results'])
+    else:
+        held = {}
+        def send(session):
+            held['execution'] = run_samples(model, operation, parameters, binding=binding, allow_effects=grants,
+                                            session=session)
+            return held['execution']['results'][0]
+        sent, report = _row_call(model, model_dir, operation, parameters, row, binding, grants, replay, send)
+        if 'refused' in report:
+            return before_contact('row refused: ' + report['refused'], model_sha256=sha, row=report)
+        if sent is None:
+            return {'schema':'interface-result/1','operation':operation,'ok':False,'outputs':{},'units':{},
+                    'identity_verified':False,'transcript':[],'transport_open_attempted':False,
+                    'error':{'code':'condition_not_met','message':_not_met(report),'fault':'operator'},
+                    'row':report,'evidence_kind':'live','model_sha256':sha,'_exit':1}
+        execution, report = held['execution'], {'row':report}
     result = execution['results'][0]
-    return {**result,'evidence_kind':execution['evidence_kind'],'timing_policy':execution['timing_policy'],
+    return {**result,**report,'evidence_kind':execution['evidence_kind'],'timing_policy':execution['timing_policy'],
             'model_sha256':sha,
             'transactions':execution['transactions'],'_exit':0 if execution['ok'] else 1}
 
 
-def probe_run(run_dir, model_dir, n=1, operation=None, parameters=None, binding=None, allow_effects=None, replay=None):
+def probe_run(run_dir, model_dir, n=1, operation=None, parameters=None, binding=None, allow_effects=None, replay=None,
+              row=None):
     """Run one operation of a model `n` times and record the evidence. Every refusal before the transport opens (a
     model.json that is missing, unreadable or not strict bounded JSON, a format the runtime does not know, an invalid
     model, a missing or unknown operation, a sample count outside 1..100, an evidence bound the samples exceed, a replay
-    fixture) is returned with transport_open_attempted false and exit 1, and writes no record."""
+    fixture) is returned with transport_open_attempted false and exit 1, and writes no record.
+
+    With `row`, the id of a row of the folder's behaviour table, the probe tests that row with one sample
+    (`_row_call`) and the result holds `row`, its report. A row that is refused, or that does not apply (error code
+    `condition_not_met`), sends no request and writes no record. Without `row`, a rejection or silence that rows of
+    the table give holds `predicted` (`_predicted`)."""
     grants = [] if allow_effects is None else allow_effects
     try:
         if not (path(model_dir)/'model.json').is_file():
@@ -135,11 +228,28 @@ def probe_run(run_dir, model_dir, n=1, operation=None, parameters=None, binding=
         checked = validate_model(model)
         if not checked['ok']:
             raise ValueError('invalid model: ' + str(checked['defects']))
-        fixture = read_json(path(replay)) if replay is not None else None
+        fixture = read_json(path(replay)) if replay is not None and row is None else None
         _preflight(model, operation, parameters, grants, fixture, n)
     except (OSError, ValueError, TypeError, LookupError, RecursionError) as exc:
         return before_contact(f'{type(exc).__name__}: {exc}', model_sha256=sha)
-    result = run_samples(model, operation, parameters, n=n, binding=binding, allow_effects=grants, replay=fixture)
+    report = {}
+    if row is None:
+        result = run_samples(model, operation, parameters, n=n, binding=binding, allow_effects=grants, replay=fixture)
+        report = _predicted(model, model_dir, operation, parameters, replay, result['results'])
+    else:
+        held = {}
+        def send(session):
+            held['result'] = run_samples(model, operation, parameters, n=1, binding=binding, allow_effects=grants,
+                                         session=session)
+            return held['result']['results'][0]
+        sent, report = _row_call(model, model_dir, operation, parameters, row, binding, grants, replay, send)
+        if 'refused' in report:
+            return before_contact('row refused: ' + report['refused'], model_sha256=sha, row=report)
+        if sent is None:
+            return {'ok':False,'results':[],'evidence_kind':'live','error_code':'condition_not_met',
+                    'error_message':_not_met(report),'fault':'operator','row':report,'model_sha256':sha,
+                    'transport_open_attempted':False,'_exit':1}
+        result, report = held['result'], {'row':report}
     envelope = {'schema':'interface-probe/1','model_sha256':sha,'operation':operation,
                 'parameters':{} if parameters is None else parameters,'allow_effects':grants,**result}
     folder = Path(core.resolve_run(run_dir))/'probe'; folder.mkdir(parents=True, exist_ok=True)
@@ -154,7 +264,7 @@ def probe_run(run_dir, model_dir, n=1, operation=None, parameters=None, binding=
     with target.open('x', encoding="utf-8") as stream:
         stream.write(serialized)
     code, message, fault = failure(result['results']) if not result['ok'] else (None, None, None)
-    return {'ok':result['ok'],'probe':str(target),'evidence_kind':result['evidence_kind'],
+    return {'ok':result['ok'],'probe':str(target),'evidence_kind':result['evidence_kind'],**report,
             'results':result['results'],'error_code':code,'error_message':message,'fault':fault,
             '_exit':0 if result['ok'] else 1 if fault == 'model' else 4,
             '_files':{str(target):digest(target)}}

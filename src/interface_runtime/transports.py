@@ -35,11 +35,12 @@ DRAIN_TIMEOUT_MS = 10
 
 
 class TransportError(OSError):
-    def __init__(self, code, message, fault=None, received=b''):
+    def __init__(self, code, message, fault=None):
         super().__init__(message)
         self.code = code
         self.fault = fault.value if isinstance(fault, Fault) else fault
-        self.received = received
+        # What a stream exchange had received when it failed; the engine records a timed-out exchange's bytes.
+        self.received = b''
 
 
 def _fail(message, code='invalid', fault=None):
@@ -160,15 +161,15 @@ def _request(tx, rx, timeout_ms, modes):
     return mode, bound, delimiter
 
 
-def _remaining(deadline, monotonic=None):
-    remaining = deadline - (monotonic or time.monotonic)()
+def _remaining(deadline):
+    remaining = deadline - time.monotonic()
     if remaining <= 0:
         _fail('transaction deadline expired', 'timeout')
     return remaining
 
 
-def _millis(deadline, monotonic=None):
-    return max(1, math.ceil(_remaining(deadline, monotonic) * 1000))
+def _millis(deadline):
+    return max(1, math.ceil(_remaining(deadline) * 1000))
 
 
 def _timed_out(exc):
@@ -187,27 +188,31 @@ def _dependency(name):
 
 class _Handle:
     closed = False
-    monotonic = None
-    def _now(self):
-        return (self.monotonic or time.monotonic)()
     def _check(self):
         if self.closed:
             _fail('transport is closed', 'closed')
     def control(self, setup, tx, rx, timeout_ms):
         _fail('control is supported only by USB', 'unsupported')
-    def _error(self, exc):
-        self.close()
-        if isinstance(exc, TransportError):
+    def _error(self, exc, received=b''):
+        """Close the transport and raise `exc` as a TransportError that holds the bytes `received`. The exchange's
+        own failure is the result: a close that fails too is noted on it and never replaces it."""
+        error = exc if isinstance(exc, TransportError) else TransportError('timeout' if _timed_out(exc) else 'io',
+                                                                           str(exc))
+        error.received = bytes(received)
+        try:
+            self.close()
+        except Exception as failed:
+            error.add_note('closing the transport also failed: ' + type(failed).__name__ + ': ' + str(failed))
+        if error is exc:
             raise exc
-        raise TransportError('timeout' if _timed_out(exc) else 'io', str(exc)) from exc
+        raise error from exc
 
 
 class _Stream(_Handle):
-    def __init__(self, handle, kind, monotonic=None):
+    def __init__(self, handle, kind):
         self.handle, self.kind = handle, kind
         self.buffer = bytearray()
         self.closed = False
-        self.monotonic = monotonic
     def close(self):
         if not self.closed:
             self.closed = True
@@ -215,7 +220,7 @@ class _Stream(_Handle):
     def _write(self, data, deadline):
         offset = 0
         while offset < len(data):
-            remaining = _remaining(deadline, self.monotonic)
+            remaining = _remaining(deadline)
             if self.kind == 'tcp':
                 self.handle.settimeout(remaining)
                 count = self.handle.send(data[offset:])
@@ -225,9 +230,11 @@ class _Stream(_Handle):
             if not isinstance(count, int) or not 0 < count <= len(data) - offset:
                 _fail('write made no progress or returned invalid length', 'io')
             offset += count
-        _remaining(deadline, self.monotonic)
+        _remaining(deadline)
     def _read(self, size, deadline):
-        remaining = _remaining(deadline, self.monotonic)
+        """Up to `size` bytes, read before `deadline`. The caller buffers them and then checks the deadline, so bytes
+        that arrive as it passes are kept as evidence of what the device sent."""
+        remaining = _remaining(deadline)
         if self.kind == 'tcp':
             self.handle.settimeout(remaining)
             data = self.handle.recv(size)
@@ -246,12 +253,10 @@ class _Stream(_Handle):
                 _fail('serial response deadline expired', 'timeout')
         if len(data) > size:
             _fail('oversized stream read', 'io')
-        if deadline - self._now() <= 0:
-            raise TransportError('timeout', 'transaction deadline expired', received=data)
         return data
     def wait_boot(self, line_prefix, timeout_ms):
         """Discard input through the first line starting with line_prefix; return the discarded byte count."""
-        deadline = self._now() + timeout_ms / 1000
+        deadline = time.monotonic() + timeout_ms / 1000
         prefix = line_prefix.encode('utf-8')
         discarded = 0
         while True:
@@ -264,67 +269,70 @@ class _Stream(_Handle):
                     return discarded
             try:
                 self.buffer += self._read(4096, deadline)
+                _remaining(deadline)
             except TransportError as exc:
                 if exc.code != 'timeout':
                     raise
                 raise TransportError('boot_timeout', f'no boot line after {timeout_ms} ms; '
-                                     f'discarded {discarded + len(self.buffer) + len(exc.received)} bytes') from None
-    def _line_end(self, rx, bound, reject_line_prefix=()):
-        """Return `(count, rejected, last_line_end)` for a `lines` reply.
-
-        `count` is set when the read completes: at the first line matching `rx['end']`, or at `max_lines` complete
-        lines once a line matching `reject_line_prefix` has been seen. Otherwise `count` is None and `last_line_end`
-        is the byte count through the last complete line seen so far. Framing violations and bound overruns fail.
-        """
+                                     f'discarded {discarded + len(self.buffer)} bytes') from None
+    def _line_end(self, rx, bound, rejects=(), expired=False):
+        """Byte count through the line that ends the reply, else None: the first complete line satisfying rx['end'],
+        or, once a line starting with one of `rejects` has arrived, the last of rx['max_lines'] lines or the line
+        that fills `bound`, after which nothing can follow; when the deadline has `expired`, the last complete line
+        of a reply that holds a rejection, and None for any other: a completion line that arrives late is still
+        late. A device may answer a refused request with its rejection
+        line in place of its completion line (.scratch/pilot-20261127/spec.md, ticket 01, which reverses the
+        2026-10-27 rule that a rejection counts only with its completion line).
+        Framing violations and bound overruns fail the transaction."""
         end = rx['end']
         key, value = next(iter(end.items()))
         newline = rx.get('newline', 'auto')
-        max_lines = rx.get('max_lines', 4096)
         start = 0
         lines = 0
         rejected = False
         while True:
             cut = self.buffer.find(b'\n', start)
             if cut < 0:
+                if rejected and (expired or start == bound):
+                    return start
                 if len(self.buffer) >= bound:
-                    if rejected and start == len(self.buffer) and start <= bound:
-                        return start, True, start
                     _fail('completion line not found within max_bytes', 'limit')
-                return None, rejected, start
+                return None
             raw = bytes(self.buffer[start:cut])
             had_cr = raw.endswith(b'\r')
             if newline == 'crlf' and not had_cr or newline == 'lf' and had_cr:
                 _fail('reply line framing does not match the declared newline', 'framing')
             line = (raw[:-1] if had_cr else raw).decode('utf-8', 'replace')
             lines += 1
-            if lines > max_lines:
+            if lines > rx.get('max_lines', 4096):
                 _fail('line count exceeds max_lines', 'limit')
-            if any(line.startswith(prefix) for prefix in reject_line_prefix):
-                rejected = True
+            rejected = rejected or any(line.startswith(prefix) for prefix in rejects)
             words = line.split(None, 1)
             token = words[0] if words else ''
-            matched = ((key == 'line_equals' and line == value) or (key == 'line_token' and token == value)
-                       or (key == 'line_prefix' and line.startswith(value)))
-            if matched or (rejected and lines == max_lines):
+            if (key == 'line_equals' and line == value) or (key == 'line_token' and token == value) \
+                    or (key == 'line_prefix' and line.startswith(value)):
+                if expired and not rejected:
+                    return None
                 if cut + 1 > bound:
                     _fail('completion line exceeds max_bytes', 'limit')
-                return cut + 1, rejected, cut + 1
+                return cut + 1
+            if rejected and lines == rx.get('max_lines', 4096):
+                if cut + 1 > bound:
+                    _fail('rejection reply exceeds max_bytes', 'limit')
+                return cut + 1
             start = cut + 1
-    def exchange(self, tx, rx, timeout_ms, reject_line_prefix=()):
+    def exchange(self, tx, rx, timeout_ms, rejects=()):
+        """`rejects` are the line prefixes the step declares as the device's rejections; see `_line_end`."""
         mode, bound, delimiter = _request(tx, rx, timeout_ms, ('exact','until','up_to','lines','frame'))
         self._check()
-        deadline = self._now() + timeout_ms / 1000
-        writing = True
-        rejected = False
-        last_line_end = 0
+        deadline = time.monotonic() + timeout_ms / 1000
         try:
             self._write(tx, deadline)
-            writing = False
             if bound == 0:
                 return b''
             while True:
                 if mode == 'lines':
-                    count, rejected, last_line_end = self._line_end(rx, bound, reject_line_prefix)
+                    count = self._line_end(rx, bound, rejects)
                     if count is not None:
                         break
                 elif mode == 'frame':
@@ -338,6 +346,7 @@ class _Stream(_Handle):
                     if total is not None:
                         size = min(4096, total - len(self.buffer))
                         self.buffer.extend(self._read(size, deadline))
+                        _remaining(deadline)
                         continue
                 elif mode == 'until':
                     end = self.buffer.find(delimiter)
@@ -356,27 +365,21 @@ class _Stream(_Handle):
                 size = min(4096, bound - len(self.buffer)) if mode != 'up_to' else bound
                 try:
                     self.buffer.extend(self._read(size, deadline))
+                    _remaining(deadline)
                 except Exception as exc:
-                    if (mode == 'lines' and rejected
-                            and (_timed_out(exc) or (isinstance(exc, TransportError) and exc.code == 'timeout'))):
-                        count = last_line_end
-                        break
-                    raise
+                    # The deadline passed. A rejection line that arrived is the device's reply.
+                    late = isinstance(exc, TransportError) and exc.code == 'timeout' or _timed_out(exc)
+                    count = self._line_end(rx, bound, rejects, expired=True) if mode == 'lines' and late else None
+                    if not count:
+                        raise
+                    break
             result = bytes(self.buffer[:count])
             del self.buffer[:count]
             return result
         except checks.FrameError as exc:
-            self._error(TransportError(exc.code, str(exc)))
+            self._error(TransportError(exc.code, str(exc)), self.buffer)
         except Exception as exc:
-            if not writing and (_timed_out(exc) or (isinstance(exc, TransportError) and exc.code == 'timeout')):
-                extra = exc.received if isinstance(exc, TransportError) and type(exc.received) is bytes else b''
-                received = bytes(self.buffer) + extra
-                if isinstance(exc, TransportError):
-                    exc.received = received
-                    self._error(exc)
-                else:
-                    self._error(TransportError('timeout', str(exc), received=received))
-            self._error(exc)
+            self._error(exc, self.buffer)
 
 
 class _USB(_Handle):
@@ -492,7 +495,7 @@ class _USB(_Handle):
         if len(result) > bound or (mode == 'exact' and len(result) != bound):
             _fail('USB response length does not match receive limit', 'length')
         return result
-    def exchange(self, tx, rx, timeout_ms, reject_line_prefix=()):
+    def exchange(self, tx, rx, timeout_ms, rejects=()):
         mode, bound, frame_spec = _request(tx, rx, timeout_ms, ('exact','up_to','frame'))
         self._check()
         if tx and self.out_endpoint is None or bound and self.in_endpoint is None:
@@ -503,26 +506,25 @@ class _USB(_Handle):
             _fail('USB buffered frame requires a framed receive before another exchange', 'framing')
         size = (self.packet_size[self.in_endpoint] if mode == 'frame' else
                 self._read_size(mode, bound) if bound else 0)
-        deadline = self._now() + timeout_ms / 1000
-        writing = True
-        result = None
+        deadline = time.monotonic() + timeout_ms / 1000
+        received = frame = b''
         try:
             if tx:
-                count = self.device.write(self.out_endpoint, tx, timeout=_millis(deadline, self.monotonic))
+                count = self.device.write(self.out_endpoint, tx, timeout=_millis(deadline))
                 if count != len(tx):
                     _fail('USB short write; delivery uncertain', 'length')
-            writing = False
             if mode == 'frame':
                 reads = 0
                 while True:
                     total = checks.frame_total(self.buffer, frame_spec)
                     if total is not None and len(self.buffer) >= total:
                         result = checks.verify_frame(self.buffer[:total], frame_spec)
+                        frame = bytes(self.buffer[:total])
                         del self.buffer[:total]
                         break
                     if len(self.buffer) >= bound or reads >= rx['max_reads']:
                         _fail('USB frame did not complete within its byte/read bounds', 'limit')
-                    chunk = bytes(self.device.read(self.in_endpoint, size, timeout=_millis(deadline, self.monotonic)))
+                    chunk = bytes(self.device.read(self.in_endpoint, size, timeout=_millis(deadline)))
                     reads += 1
                     if len(chunk) > size:
                         _fail('USB frame read exceeds the requested packet size', 'io')
@@ -530,21 +532,19 @@ class _USB(_Handle):
                     # transfer. It carries no frame bytes but still consumes a
                     # read from the finite budget and is bounded by the deadline.
                     self.buffer.extend(chunk)
+            elif bound:
+                received = bytes(self.device.read(self.in_endpoint, size, timeout=_millis(deadline)))
+                result = self._response(received, mode, bound)
             else:
-                result = self._response(self.device.read(self.in_endpoint, size, timeout=_millis(deadline, self.monotonic)), mode, bound) if bound else b''
-            _remaining(deadline, self.monotonic)
+                result = b''
+            _remaining(deadline)
             return result
         except checks.FrameError as exc:
-            self._error(TransportError(exc.code, str(exc)))
+            self._error(TransportError(exc.code, str(exc)), self.buffer)
         except Exception as exc:
-            if not writing and (_timed_out(exc) or (isinstance(exc, TransportError) and exc.code == 'timeout')):
-                received = bytes(result) if result else bytes(self.buffer)
-                if isinstance(exc, TransportError):
-                    exc.received = received
-                    self._error(exc)
-                else:
-                    self._error(TransportError('timeout', str(exc), received=received))
-            self._error(exc)
+            # What the device sent before the failure is evidence: the one read, or a frame's bytes, those of a
+            # frame already taken from the buffer included.
+            self._error(exc, received or frame + bytes(self.buffer))
     def control(self, setup, tx, rx, timeout_ms):
         mode, bound, _ = _request(tx, rx, timeout_ms, ('exact','up_to'))
         if len(tx) > 65535 or bound > 65535:
@@ -559,25 +559,19 @@ class _USB(_Handle):
         if (setup['request_type'] & 0x60) == 0 and setup['request'] in HOST_OWNED_REQUESTS:
             _fail('USB standard SET_ADDRESS, SET_CONFIGURATION and SET_INTERFACE belong to the host, never a model')
         self._check()
-        deadline = self._now() + timeout_ms / 1000
-        data = None
+        deadline = time.monotonic() + timeout_ms / 1000
+        received = b''
         try:
-            data = self.device.ctrl_transfer(setup['request_type'], setup['request'], setup['value'], setup['index'], bound if incoming else tx, timeout=_millis(deadline, self.monotonic))
-            _remaining(deadline, self.monotonic)
+            data = self.device.ctrl_transfer(setup['request_type'], setup['request'], setup['value'], setup['index'], bound if incoming else tx, timeout=_millis(deadline))
+            received = bytes(data) if incoming else b''
+            _remaining(deadline)
             if incoming:
-                return self._response(data, mode, bound)
+                return self._response(received, mode, bound)
             if data != len(tx):
                 _fail('USB control short write; delivery uncertain', 'length')
             return b''
         except Exception as exc:
-            if incoming and data is not None and (_timed_out(exc) or (isinstance(exc, TransportError) and exc.code == 'timeout')):
-                received = bytes(data)
-                if isinstance(exc, TransportError):
-                    exc.received = received
-                    self._error(exc)
-                else:
-                    self._error(TransportError('timeout', str(exc), received=received))
-            self._error(exc)
+            self._error(exc, received)
 
 
 class _FTDI(_Handle):
@@ -605,7 +599,7 @@ class _FTDI(_Handle):
             if self.active is None and self.controller is not None:
                 controller, self.controller = self.controller, None
                 controller.terminate()
-    def exchange(self, tx, rx, timeout_ms, reject_line_prefix=()):
+    def exchange(self, tx, rx, timeout_ms, rejects=()):
         _, bound, _ = _request(tx, rx, timeout_ms, ('exact',))
         self._check()
         deadline = time.monotonic() + timeout_ms / 1000

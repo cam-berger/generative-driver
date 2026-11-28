@@ -1,475 +1,871 @@
-"""Behaviour table schema and offline check through the runtime/package and interpret seams.
+"""The behaviour table of an interface model and its offline check, through the runtime's public function.
 
-Made-up devices and scripted transports only; no model run and no hardware.
-"""
+Decision of the user, 2026-11-28 (`.scratch/pilot-20261127/spec.md`): the firmware's behaviour is tracked formally,
+row by row. The device here is made up: a dimmer with a mode and a level, over text lines."""
+import copy
 import json
+from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
 
 
-def _line_step(command, capture, *, max_lines=2, end='READY', extra_expect=None):
-    expect = {'final_line_equals': end, 'reject_line_prefix': ['ERR:']}
-    if extra_expect:
-        expect.update(extra_expect)
-    return {
-        'op': 'exchange',
-        'tx': command if isinstance(command, list) else [{'text': command + '\n'}],
-        'rx': {'mode': 'lines', 'max_bytes': 128, 'end': {'line_equals': end}, 'max_lines': max_lines},
-        'timeout_ms': 100,
-        'capture': capture,
-        'expect': expect,
-    }
+def exchange(tx, end, *, lines=4, expect, capture='reply'):
+    return {'op': 'exchange', 'tx': tx, 'timeout_ms': 1000, 'capture': capture,
+            'rx': {'mode': 'lines', 'max_bytes': 128, 'end': end, 'max_lines': lines},
+            'expect': {'reject_line_prefix': ['ERR'], **expect}}
 
 
-def toy_behaviour_model():
-    """A small made-up line device with identity, mode/level reads, a mode setter, and a level setter."""
-    return {
-        'schema': 'interface-model/7',
-        'device': {'name': 'TOY-BEHAV'},
-        'channel': {'type': 'tcp'},
-        'identity': {'operation': 'identify'},
-        'operations': {
-            'identify': {
-                'effect': 'read', 'parameters': {},
-                'outputs': {'id': {'from': 'id', 'kind': 'utf8', 'strip': True}},
-                'steps': [_line_step('ID', 'id', extra_expect={'contains_line': 'TOY-BEHAV'})],
-            },
-            'read_mode': {
-                'effect': 'read', 'parameters': {},
-                'outputs': {'mode': {'from': 'reply', 'kind': 'kv_number', 'key': 'MODE:'}},
-                'steps': [_line_step('MODE?', 'reply', max_lines=2)],
-            },
-            'read_level': {
-                'effect': 'read', 'parameters': {},
-                'outputs': {'level': {'from': 'reply', 'kind': 'kv_number', 'key': 'LEVEL:'}},
-                'steps': [_line_step('LEVEL?', 'reply', max_lines=2)],
-            },
-            'set_mode': {
-                'effect': 'write',
-                'parameters': {'mode': {'type': 'integer', 'minimum': 0, 'maximum': 3}},
-                'outputs': {},
-                'steps': [_line_step([{'text': 'MODE '}, {'arg': 'mode', 'format': 'ascii'}, {'text': '\n'}],
-                                     'reply', max_lines=1, end='MODE DONE',
-                                     extra_expect={'final_line_equals': 'MODE DONE', 'reject_line_prefix': ['MODE FAIL']})],
-            },
-            'set_level': {
-                'effect': 'write',
-                'parameters': {'level': {'type': 'integer', 'minimum': 0, 'maximum': 100}},
-                'outputs': {},
-                'steps': [_line_step([{'text': 'SET '}, {'arg': 'level', 'format': 'ascii'}, {'text': '\n'}],
-                                     'reply', max_lines=1, end='SET DONE',
-                                     extra_expect={'final_line_equals': 'SET DONE', 'reject_line_prefix': ['SET FAIL']})],
-            },
-        },
-        'provenance': [{'item': 'operations.' + name, 'source': 'made-up toy fixture'}
-                       for name in ('identify', 'read_mode', 'read_level', 'set_mode', 'set_level')],
-    }
+def query(command, key):
+    return {'effect': 'read', 'parameters': {},
+            'outputs': {key.lower().rstrip('='): {'from': 'reply', 'kind': 'kv_number', 'key': key}},
+            'steps': [exchange([{'text': command + '\n'}], {'line_equals': 'OK'},
+                               expect={'line_prefix_present': key, 'final_line_equals': 'OK'})]}
 
 
-def toy_behaviour_table():
-    """A valid interface-behaviour/1 table matching `toy_behaviour_model`."""
-    return {
-        'schema': 'interface-behaviour/1',
-        'operations': {
-            'identify': {'rows': [{
-                'id': 'identify.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-                'replies': {'steps': [{'lines': ['TOY-BEHAV', 'READY']}]},
-                'evidence_refs': ['0x08000100'], 'description': 'Reports device identity.',
-            }]},
-            'read_mode': {'rows': [{
-                'id': 'read_mode.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-                'replies': {'steps': [{'lines': ['MODE:0', 'READY']}]},
-                'evidence_refs': ['0x08000200'], 'description': 'Reports current mode.',
-            }]},
-            'read_level': {'rows': [
-                {'id': 'read_level.silent', 'when': {'unobservable': 'sensor busy'},
-                 'answer': 'silent', 'effect': [],
-                 'replies': {'steps': []},
-                 'evidence_refs': ['0x08000280'], 'description': 'Silent while sensor is busy.'},
-                {'id': 'read_level.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-                 'replies': {'steps': [{'lines': ['LEVEL:40', 'READY']}]},
-                 'evidence_refs': ['0x08000290'], 'description': 'Reports current level.'},
-            ]},
-            'set_mode': {'rows': [{
-                'id': 'set_mode.ok', 'when': {}, 'answer': 'accepts',
-                'effect': [{'observation': {'operation': 'read_mode', 'parameters': {}, 'output': 'mode'},
-                            'becomes': {'parameter': 'mode'}}],
-                'replies': {'parameters': {'mode': 1}, 'steps': [{'lines': ['MODE DONE']}]},
-                'evidence_refs': ['0x08000300'], 'description': 'Changes operating mode.',
-            }]},
-            'set_level': {'rows': [
-                {'id': 'set_level.running',
-                 'when': {'state': [{'observation': {'operation': 'read_mode', 'parameters': {}, 'output': 'mode'},
-                                     'operator': 'eq', 'expected': 3}]},
-                 'answer': 'rejects', 'effect': [],
-                 'replies': {'parameters': {'level': 40}, 'steps': [{'lines': ['SET FAIL']}]},
-                 'evidence_refs': ['0x080003e0'], 'description': 'Refused while running.'},
-                {'id': 'set_level.low',
-                 'when': {'input': [{'parameter': 'level', 'operator': 'lt', 'value': 10}]},
-                 'answer': 'rejects', 'effect': [],
-                 'replies': {'parameters': {'level': 9}, 'steps': [{'lines': ['SET FAIL']}]},
-                 'evidence_refs': ['0x080003f4'], 'description': 'Below lower bound.'},
-                {'id': 'set_level.ok', 'when': {}, 'answer': 'accepts',
-                 'effect': [{'observation': {'operation': 'read_level', 'parameters': {}, 'output': 'level'},
-                             'becomes': {'parameter': 'level'}}],
-                 'replies': {'parameters': {'level': 40}, 'steps': [{'lines': ['SET DONE']}]},
-                 'evidence_refs': ['0x08000410'], 'description': 'Stores the level.'},
-            ]},
-        },
-    }
+def command(word, *, parameters=None, effect='write'):
+    """One line out, one line back: `<word> DONE`, or `<word> FAIL` in place of it."""
+    tx = [{'text': word + ('' if parameters is None else ' ')},
+          *([{'arg': name, 'format': 'ascii'} for name in parameters or {}]), {'text': '\n'}]
+    return {'effect': effect, 'parameters': parameters or {}, 'outputs': {},
+            'steps': [exchange(tx, {'line_token': word}, lines=1,
+                               expect={'final_line_equals': word + ' DONE', 'reject_line_prefix': [word + ' FAIL']})]}
 
 
-class BehaviourTableTests(unittest.TestCase):
-    def test_02_C1_valid_table_passes_and_structural_defects_are_reported(self):
-        import copy
-        from interface_runtime.behaviour import behaviour_check
-        model = toy_behaviour_model()
-        table = toy_behaviour_table()
-        checked = behaviour_check(model, table)
-        self.assertTrue(checked['ok'], checked)
-        self.assertEqual(checked['defects'], [])
-        self.assertEqual([r['id'] for r in checked['rows']],
-                         ['identify.ok', 'read_mode.ok', 'read_level.silent', 'read_level.ok',
-                          'set_mode.ok', 'set_level.running', 'set_level.low', 'set_level.ok'])
-        self.assertTrue(all(r['implemented'] is True for r in checked['rows']))
+def dimmer(**operations):
+    level = {'level': {'type': 'integer', 'minimum': 0, 'maximum': 100}}
+    operations = {
+        'identify': {'effect': 'read', 'parameters': {},
+                     'outputs': {'identity': {'from': 'reply', 'kind': 'utf8', 'strip': True}},
+                     'steps': [exchange([{'text': 'ID\n'}], {'line_equals': 'OK'},
+                                        expect={'contains_line': 'DIMMER 1', 'final_line_equals': 'OK'})]},
+        'read_mode': query('MODE?', 'MODE='), 'read_level': query('LEVEL?', 'LEVEL='),
+        'set_level': command('SET', parameters=level), 'sleep': command('SLEEP'), **operations}
+    return {'schema': 'interface-model/7', 'device': {'name': 'Made-up dimmer'}, 'channel': {'type': 'tcp'},
+            'identity': {'operation': 'identify'}, 'operations': operations,
+            'provenance': [{'item': 'operations.' + name, 'source': 'made-up protocol fixture'} for name in operations]}
 
-        # Missing an operation.
-        missing = copy.deepcopy(table)
-        del missing['operations']['set_mode']
-        res = behaviour_check(model, missing)
-        self.assertFalse(res['ok'])
-        self.assertTrue(any('set_mode' in json.dumps(d) for d in res['defects']), res['defects'])
 
-        # Naming an unknown output.
-        bad_output = copy.deepcopy(table)
-        bad_output['operations']['set_level']['rows'][0]['when']['state'][0]['observation']['output'] = 'no_such_output'
-        res = behaviour_check(model, bad_output)
-        self.assertFalse(res['ok'])
-        self.assertTrue(any('no_such_output' in json.dumps(d) or 'output' in json.dumps(d) for d in res['defects']),
-                        res['defects'])
+def observe(operation, output):
+    return {'operation': operation, 'parameters': {}, 'output': output}
 
-        # Duplicate row id across operations.
-        dup = copy.deepcopy(table)
-        dup['operations']['set_level']['rows'][0]['id'] = 'read_mode.ok'
-        res = behaviour_check(model, dup)
-        self.assertFalse(res['ok'])
-        self.assertTrue(any('duplicate' in json.dumps(d).lower() for d in res['defects']), res['defects'])
 
-        # Observation naming a write operation or a read with a precondition.
-        bad_obs = copy.deepcopy(table)
-        bad_obs['operations']['set_level']['rows'][0]['when']['state'][0]['observation']['operation'] = 'set_mode'
-        res = behaviour_check(model, bad_obs)
-        self.assertFalse(res['ok'])
+def row(identifier, answer, steps, *, when=None, parameters=None, effect=()):
+    return {'id': identifier, 'when': copy.deepcopy(when or {}), 'answer': answer, 'effect': list(effect),
+            'replies': {'steps': steps, **({} if parameters is None else {'parameters': parameters})},
+            'evidence_refs': ['handler at 0x0800'], 'description': 'Made-up row ' + identifier + '.'}
 
-        guarded = copy.deepcopy(model)
-        guarded['operations']['read_mode']['preconditions'] = [{
-            'id': 'need_level', 'description': 'guarded read',
-            'observation': {'operation': 'read_level', 'parameters': {}, 'output': 'level'},
-            'operator': 'eq', 'expected': 0,
-        }]
-        res = behaviour_check(guarded, table)
-        self.assertFalse(res['ok'])
 
-    def test_02_C2_accepts_rejects_and_silent_replay_and_undeclared_rejection_fails(self):
-        import copy
-        from interface_runtime.behaviour import behaviour_check
-        model = toy_behaviour_model()
-        table = toy_behaviour_table()
-        # A rejects row whose reply is not named by reject_line_prefix is not implemented.
-        unlisted = copy.deepcopy(table)
-        unlisted['operations']['set_level']['rows'][0]['replies']['steps'] = [{'lines': ['OTHER_ERR']}]
-        res = behaviour_check(model, unlisted)
-        self.assertFalse(res['ok'], res)
-        by_id = {r['id']: r for r in res['rows']}
-        self.assertFalse(by_id['set_level.running']['implemented'])
-        self.assertTrue(by_id['set_level.low']['implemented'])
-        self.assertTrue(by_id['read_level.silent']['implemented'])
-        self.assertTrue(by_id['set_level.ok']['implemented'])
+RUNNING = {'state': [{'observation': observe('read_mode', 'mode'), 'operator': 'eq', 'expected': 3}]}
 
-        # A rejects row that replies with the success line is not implemented.
-        accepts_instead = copy.deepcopy(table)
-        accepts_instead['operations']['set_level']['rows'][0]['replies']['steps'] = [{'lines': ['SET DONE']}]
-        res2 = behaviour_check(model, accepts_instead)
-        self.assertFalse(res2['ok'], res2)
-        self.assertFalse({r['id']: r for r in res2['rows']}['set_level.running']['implemented'])
 
-    def test_02_C3_prepended_other_task_command_detected_while_firmware_split_passes(self):
-        import copy
-        from interface_runtime.behaviour import behaviour_check
+def behaviour(**operations):
+    return {'schema': 'interface-behaviour/1', 'operations': {
+        'identify': {'rows': [row('identify.ok', 'accepts', [['DIMMER 1', 'OK']])]},
+        'read_mode': {'rows': [row('read_mode.ok', 'accepts', [['MODE=0', 'OK']])]},
+        'read_level': {'rows': [row('read_level.ok', 'accepts', [['LEVEL=40', 'OK']])]},
+        'set_level': {'rows': [
+            row('set_level.running', 'rejects', [['SET FAIL']], when=RUNNING, parameters={'level': 40}),
+            row('set_level.low', 'rejects', [['SET FAIL']], parameters={'level': 9},
+                when={'input': [{'parameter': 'level', 'operator': 'lt', 'value': 10}]}),
+            row('set_level.ok', 'accepts', [['SET DONE']], parameters={'level': 40},
+                effect=[{'observation': observe('read_level', 'level'), 'becomes': {'parameter': 'level'}}])]},
+        'sleep': {'rows': [row('sleep.running', 'silent', [], when=RUNNING),
+                           row('sleep.ok', 'accepts', [['SLEEP DONE']])]},
+        **operations}}
 
-        # 1. Two-step operation whose first step is another operation's literal command.
-        model = toy_behaviour_model()
-        model['operations']['enter_cfg'] = {
-            'effect': 'write', 'parameters': {}, 'outputs': {},
-            'steps': [_line_step('CFG', 'reply', max_lines=1, end='CFG DONE',
-                                 extra_expect={'final_line_equals': 'CFG DONE', 'reject_line_prefix': ['CFG FAIL']})],
-        }
-        model['provenance'].append({'item': 'operations.enter_cfg', 'source': 'made-up toy fixture'})
-        model['operations']['set_level']['steps'] = [
-            _line_step('CFG', 'prep', max_lines=1, end='CFG DONE',
-                       extra_expect={'final_line_equals': 'CFG DONE', 'reject_line_prefix': ['CFG FAIL']}),
-            model['operations']['set_level']['steps'][0],
-        ]
-        table = toy_behaviour_table()
-        table['operations']['enter_cfg'] = {'rows': [{
-            'id': 'enter_cfg.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-            'replies': {'steps': [{'lines': ['CFG DONE']}]},
-            'evidence_refs': ['0x08000500'], 'description': 'Enters config mode.',
-        }]}
-        for row in table['operations']['set_level']['rows']:
-            row['replies']['steps'] = [{'lines': ['CFG DONE']}, *row['replies']['steps']]
-        res = behaviour_check(model, table)
-        self.assertFalse(res['ok'], res)
-        self.assertTrue(any('set_level' in json.dumps(d) and 'enter_cfg' in json.dumps(d) for d in res['defects']),
-                        res['defects'])
 
-        # 2. Literal first step that another operation's request with an argument can produce (`MODE 1\n`).
-        arg_model = toy_behaviour_model()
-        arg_model['operations']['set_level']['steps'] = [
-            _line_step('MODE 1', 'prep', max_lines=1, end='MODE DONE',
-                       extra_expect={'final_line_equals': 'MODE DONE', 'reject_line_prefix': ['MODE FAIL']}),
-            arg_model['operations']['set_level']['steps'][0],
-        ]
-        arg_table = toy_behaviour_table()
-        for row in arg_table['operations']['set_level']['rows']:
-            row['replies']['steps'] = [{'lines': ['MODE DONE']}, *row['replies']['steps']]
-        res_arg = behaviour_check(arg_model, arg_table)
-        self.assertFalse(res_arg['ok'], res_arg)
-        self.assertTrue(any('set_level' in json.dumps(d) and 'set_mode' in json.dumps(d) for d in res_arg['defects']),
-                        res_arg['defects'])
+def check(model, table):
+    from interface_runtime.behaviour import behaviour_check
+    return behaviour_check(model, table)
 
-        # 3. Firmware-split arm, load, commit has no defect.
-        split_model = toy_behaviour_model()
-        split_model['operations']['store'] = {
-            'effect': 'write',
-            'parameters': {'value': {'type': 'integer', 'minimum': 0, 'maximum': 10}},
-            'outputs': {},
-            'steps': [
-                _line_step('ARM', 's0', max_lines=1, end='ARMED',
-                           extra_expect={'final_line_equals': 'ARMED', 'reject_line_prefix': ['ERR:']}),
-                _line_step([{'text': 'LOAD '}, {'arg': 'value', 'format': 'ascii'}, {'text': '\n'}],
-                           's1', max_lines=1, end='LOADED',
-                           extra_expect={'final_line_equals': 'LOADED', 'reject_line_prefix': ['ERR:']}),
-                _line_step('COMMIT', 's2', max_lines=1, end='SAVED',
-                           extra_expect={'final_line_equals': 'SAVED', 'reject_line_prefix': ['ERR:']}),
-            ],
-        }
-        split_model['provenance'].append({'item': 'operations.store', 'source': 'made-up toy fixture'})
-        split_table = toy_behaviour_table()
-        split_table['operations']['store'] = {'rows': [{
-            'id': 'store.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-            'replies': {'parameters': {'value': 5},
-                        'steps': [{'lines': ['ARMED']}, {'lines': ['LOADED']}, {'lines': ['SAVED']}]},
-            'evidence_refs': ['0x08000600'], 'description': 'Arms, loads and commits a value.',
-        }]}
-        res_split = behaviour_check(split_model, split_table)
-        self.assertTrue(res_split['ok'], res_split)
 
-    def test_02_B_interpret_workspace_ships_behaviour_check_and_hands_on_table(self):
-        from test_supplied_stage_files import observe_stage, prepare_stage
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            prepared = prepare_stage('interpret', root / 'run', root / 'worker')
-            self.addCleanup(__import__('shutil').rmtree, Path(prepared['work_dir']).parent, True)
-            ws = Path(prepared['work_dir'])
-            self.assertTrue((ws / 'behaviour_check.py').is_file())
-            self.assertIn('behaviour_check.py', json.loads((ws / 'INPUT_HASHES.json').read_text(encoding='utf-8')))
-            (ws / 'model.json').write_text(json.dumps(toy_behaviour_model()), encoding='utf-8')
-            (ws / 'behaviour.json').write_text(json.dumps(toy_behaviour_table()), encoding='utf-8')
-            ran = subprocess.run([sys.executable, str(ws / 'behaviour_check.py'), str(ws), str(ws / 'behaviour.json')],
-                                 capture_output=True, text=True, check=False)
-            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-            checked = observe_stage('interpret', root / 'run', ws, {'status': 'completed'})
-            names = sorted(Path(a).name for a in checked['artifacts'])
-            self.assertIn('behaviour.json', names)
-            self.assertIn('model.json', names)
-            bound = checked['notes'].get('behaviour_table')
-            self.assertIsInstance(bound, dict, checked)
-            self.assertEqual(bound['name'], 'behaviour.json')
-            self.assertTrue(bound.get('sha256'))
-            self.assertTrue(bound.get('model_sha256'))
+class ListedTests(unittest.TestCase):
+    def test_pilot02_C1_a_table_with_a_row_for_every_answer_of_every_operation_passes(self):
+        result = check(dimmer(), behaviour())
+        self.assertEqual((result['ok'], result['defects']), (True, []), result)
+        self.assertEqual([entry['id'] for entry in result['rows']],
+                         ['identify.ok', 'read_mode.ok', 'read_level.ok', 'set_level.running', 'set_level.low',
+                          'set_level.ok', 'sleep.running', 'sleep.ok'])
 
-    def test_02_B_task_mode_assembly_joins_handler_behaviour_rows(self):
-        from generative_driver.interpret_tasks import _Attempt, _replaced
-        model = toy_behaviour_model()
-        table = toy_behaviour_table()
-        inventory = {
-            'device': model['device'], 'channel': model['channel'], 'framing': 'lines',
-            'identity': 'identify',
-            'commands': [{'name': name, 'handlers': [], 'evidence': []} for name in ('identify', 'read_mode')],
-        }
-        fragments = {
-            'identify': {
-                'schema': 'interpret-fragment/1', 'operation': 'identify',
-                'model': model['operations']['identify'],
-                'provenance': [{'item': 'operations.identify', 'source': 'test'}],
-                'replies': {'steps': [['TOY-BEHAV', 'READY']]},
-                'behaviour': table['operations']['identify']['rows'],
-            },
-            'read_mode': {
-                'schema': 'interpret-fragment/1', 'operation': 'read_mode',
-                'model': model['operations']['read_mode'],
-                'provenance': [{'item': 'operations.read_mode', 'source': 'test'}],
-                'replies': {'steps': [['MODE:0', 'READY']]},
-                'behaviour': table['operations']['read_mode']['rows'],
-            },
-        }
-        attempt = _Attempt.__new__(_Attempt)
-        attempt.notes = []
-        attempt.kept = {'inventory': None, 'fragments': {}, 'assembled': {}}
-        assembled, validation = attempt.assemble(inventory, fragments)
-        self.assertTrue(validation['ok'], validation)
-        self.assertIn('behaviour.json', assembled)
-        self.assertEqual(assembled['behaviour.json']['schema'], 'interface-behaviour/1')
-        self.assertEqual(list(assembled['behaviour.json']['operations']), ['identify', 'read_mode'])
-        updated_row = [{**table['operations']['read_mode']['rows'][0], 'description': 'Updated description.'}]
-        repaired = _replaced(assembled, {'read_mode': {**fragments['read_mode'], 'behaviour': updated_row}})
-        self.assertEqual(repaired['behaviour.json']['operations']['read_mode']['rows'], updated_row)
+    def test_pilot02_C2_an_operation_without_a_row_is_a_defect(self):
+        table = behaviour()
+        del table['operations']['read_level']
+        result = check(dimmer(), table)
+        self.assertFalse(result['ok'])
+        self.assertEqual([defect['where'] for defect in result['defects']], ['operations.read_level'])
 
-    def test_02_C_huge_integer_in_input_test_returns_defect_without_overflow(self):
-        from interface_runtime.behaviour import behaviour_check
-        model = toy_behaviour_model()
-        table = toy_behaviour_table()
-        table['operations']['set_level']['rows'][1]['when']['input'][0]['value'] = 10 ** 400
-        res = behaviour_check(model, table)
-        self.assertFalse(res['ok'])
-        self.assertTrue(any('when.input.0.value' in d['where'] for d in res['defects']), res)
+    def test_pilot02_C3_a_condition_on_an_output_the_model_does_not_declare_is_a_defect(self):
+        table = behaviour()
+        table['operations']['set_level']['rows'][0]['when']['state'][0]['observation']['output'] = 'speed'
+        result = check(dimmer(), table)
+        self.assertFalse(result['ok'])
+        self.assertEqual([(defect['row'], defect['where']) for defect in result['defects']],
+                         [('set_level.running', 'operations.set_level.rows.0.when.state.0.observation')])
 
-    def test_02_C_replay_parameters_must_reach_row_and_not_be_shadowed_by_input_row(self):
-        from interface_runtime.behaviour import behaviour_check
-        model = toy_behaviour_model()
-        # Case 1: set_level.low has when.input level < 10, but fixture supplies level=40.
-        bad_own = toy_behaviour_table()
-        bad_own['operations']['set_level']['rows'][1]['replies']['parameters'] = {'level': 40}
-        res_own = behaviour_check(model, bad_own)
-        self.assertFalse(res_own['ok'], res_own)
-        self.assertTrue(any('set_level.low' in d['where'] for d in res_own['defects']), res_own)
-        # Case 2: set_level.ok uses level=5, which is shadowed by earlier input-only row set_level.low (level < 10).
-        shadowed = toy_behaviour_table()
-        shadowed['operations']['set_level']['rows'][2]['replies']['parameters'] = {'level': 5}
-        res_shadow = behaviour_check(model, shadowed)
-        self.assertFalse(res_shadow['ok'], res_shadow)
-        self.assertTrue(any('set_level.ok' in d['where'] for d in res_shadow['defects']), res_shadow)
+    def test_pilot02_C4_a_row_id_used_twice_is_a_defect(self):
+        table = behaviour()
+        table['operations']['sleep']['rows'][1]['id'] = 'set_level.ok'
+        result = check(dimmer(), table)
+        self.assertFalse(result['ok'])
+        self.assertEqual([defect['where'] for defect in result['defects']], ['operations.sleep.rows.1.id'])
 
-    def test_02_C_uart_boot_wait_passes_offline_replay_and_clock_stays_local(self):
+    def test_pilot02_C5_a_condition_on_a_write_or_a_guarded_read_is_a_defect(self):
+        guarded = {**query('SPEED?', 'SPEED='),
+                   'preconditions': [{'id': 'idle', 'description': 'Only when idle.', 'operator': 'eq',
+                                      'observation': observe('read_mode', 'mode'), 'expected': 0}]}
+        # `bump` writes and reports the level it set, so only its effect keeps it from being an observation.
+        bump = {**query('BUMP', 'LEVEL='), 'effect': 'write'}
+        for name, observation in (('a write', observe('bump', 'level')),
+                                  ('a guarded read', observe('read_speed', 'speed'))):
+            with self.subTest(observation=name):
+                model = dimmer(read_speed=guarded, bump=bump)
+                table = behaviour(read_speed={'rows': [row('read_speed.ok', 'accepts', [['SPEED=2', 'OK']])]},
+                                  bump={'rows': [row('bump.ok', 'accepts', [['LEVEL=41', 'OK']])]})
+                table['operations']['set_level']['rows'][0]['when']['state'][0]['observation'] = observation
+                result = check(model, table)
+                self.assertEqual([defect['where'] for defect in result['defects']],
+                                 ['operations.set_level.rows.0.when.state.0.observation'], result)
+
+    def test_pilot02_C6_an_input_test_or_an_effect_on_a_parameter_the_operation_lacks_is_a_defect(self):
+        table = behaviour()
+        rows = table['operations']['set_level']['rows']
+        rows[1]['when']['input'][0]['parameter'] = 'speed'
+        rows[2]['effect'][0]['becomes'] = {'parameter': 'speed'}
+        result = check(dimmer(), table)
+        self.assertEqual([defect['where'] for defect in result['defects']],
+                         ['operations.set_level.rows.1.when.input.0', 'operations.set_level.rows.2.effect.0.becomes'])
+
+    def test_pilot02_C18_a_silent_row_that_replies_to_every_exchange_is_a_defect(self):
+        table = behaviour()
+        table['operations']['sleep']['rows'][0]['replies']['steps'] = [['SLEEP DONE']]
+        result = check(dimmer(), table)
+        self.assertEqual([(defect['row'], defect['where']) for defect in result['defects']],
+                         [('sleep.running', 'operations.sleep.rows.0.replies.steps')], result)
+
+    def test_pilot02_C19_replies_whose_parameters_miss_the_rows_own_input_tests_are_a_defect(self):
+        table = behaviour()
+        table['operations']['set_level']['rows'][1]['replies']['parameters'] = {'level': 40}
+        result = check(dimmer(), table)
+        self.assertEqual([(defect['row'], defect['where']) for defect in result['defects']],
+                         [('set_level.low', 'operations.set_level.rows.1.replies.parameters')], result)
+
+    def test_pilot02_C21_a_field_of_the_wrong_type_is_a_defect_of_its_row_and_the_check_goes_on(self):
+        def operator(key):
+            def change(rows):
+                rows[0 if key == 'state' else 1]['when'][key][0]['operator'] = []
+            return change
+        def answer(rows):
+            rows[0]['answer'] = []
+        def value(rows):
+            rows[1]['replies']['parameters'] = {'level': '9'}
+        rows = 'operations.set_level.rows.'
+        for name, change, where in (('a state operator', operator('state'), rows + '0.when.state.0'),
+                                    ('an input operator', operator('input'), rows + '1.when.input.0'),
+                                    ('an answer', answer, rows + '0.answer'),
+                                    ('a text for a number', value, rows + '1.replies.parameters')):
+            with self.subTest(field=name):
+                table = behaviour()
+                change(table['operations']['set_level']['rows'])
+                result = check(dimmer(), table)
+                self.assertIn(where, [defect['where'] for defect in result['defects']], result)
+                self.assertIn('sleep.ok', [entry['id'] for entry in result['rows']])
+
+    def test_pilot02_C22_a_row_that_an_earlier_row_always_takes_first_is_a_defect(self):
+        # The firmware stops at the first row that holds. A row whose every test an earlier row shares never applies.
+        again = row('set_level.again', 'accepts', [['SET DONE']], when=RUNNING, parameters={'level': 40})
+        for name, change, never in (
+                ('the same condition twice', lambda rows: rows.insert(1, again), ['set_level.again']),
+                ('rows after one without a condition', lambda rows: rows.insert(0, rows.pop()),
+                 ['set_level.running', 'set_level.low'])):
+            with self.subTest(table=name):
+                table = behaviour()
+                change(table['operations']['set_level']['rows'])
+                result = check(dimmer(), table)
+                self.assertEqual([defect['row'] for defect in result['defects']], never, result)
+                self.assertIn('never applies', result['defects'][0]['what'])
+
+    def test_pilot02_C30_a_row_that_a_differently_written_earlier_test_always_takes_first_is_a_defect(self):
+        # `mode != 4` holds whenever `mode == 3` does, and `level < 50` whenever `level < 10` does. The later row never
+        # applies, though no test is written twice. A test that only overlaps the later one leaves it reachable.
+        mode = lambda operator, expected: {'state': [{'observation': observe('read_mode', 'mode'),
+                                                      'operator': operator, 'expected': expected}]}
+        level = lambda operator, value: {'input': [{'parameter': 'level', 'operator': operator, 'value': value}]}
+        for name, earlier, sent, never in (
+                ('a state the earlier test includes', mode('ne', 4), 40, ['set_level.running']),
+                ('an input range the earlier test includes', level('lt', 50), 40, ['set_level.low']),
+                ('a state the earlier test excludes', mode('ne', 3), 40, []),
+                ('an input range the earlier test only overlaps', level('lt', 5), 4, [])):
+            with self.subTest(table=name):
+                table = behaviour()
+                table['operations']['set_level']['rows'].insert(
+                    0, row('set_level.first', 'rejects', [['SET FAIL']], when=earlier, parameters={'level': sent}))
+                result = check(dimmer(), table)
+                self.assertEqual([defect['row'] for defect in result['defects']], never, result)
+                for defect in result['defects']:
+                    self.assertIn("row 'set_level.first' before it", defect['what'])
+
+    def test_pilot02_C7_a_table_that_is_not_the_schema_is_one_defect_and_lists_no_row(self):
+        for table in (None, [], {'schema': 'interface-behaviour/0', 'operations': {}},
+                      {'schema': 'interface-behaviour/1', 'operations': []}):
+            with self.subTest(table=table):
+                result = check(dimmer(), table)
+                self.assertEqual((result['ok'], len(result['defects']), result['rows']), (False, 1, []), result)
+
+
+class ImplementedTests(unittest.TestCase):
+    def test_pilot02_C8_an_accepting_a_rejecting_and_a_silent_row_each_replay_to_their_answer(self):
+        rows = {entry['id']: entry for entry in check(dimmer(), behaviour())['rows']}
+        self.assertEqual(rows['set_level.ok'],
+                         {'id': 'set_level.ok', 'operation': 'set_level', 'answer': 'accepts', 'implemented': True})
+        self.assertEqual(rows['set_level.running'], {'id': 'set_level.running', 'operation': 'set_level',
+                                                     'answer': 'rejects', 'implemented': True})
+        self.assertEqual(rows['sleep.running'],
+                         {'id': 'sleep.running', 'operation': 'sleep', 'answer': 'silent', 'implemented': True})
+
+    def test_pilot02_C9_a_rejection_the_models_reject_list_does_not_name_is_not_implemented(self):
+        table = behaviour()
+        table['operations']['set_level']['rows'][0]['replies']['steps'] = [['SET BUSY']]
+        result = check(dimmer(), table)
+        self.assertFalse(result['ok'])
+        self.assertEqual([(defect['row'], defect['where']) for defect in result['defects']],
+                         [('set_level.running', 'operations.set_level.rows.0')])
+        self.assertIn('rejects', result['defects'][0]['what'])
+        entry = next(entry for entry in result['rows'] if entry['id'] == 'set_level.running')
+        self.assertIs(entry['implemented'], False)
+
+    def test_pilot02_C10_a_row_whose_reply_the_driver_answers_otherwise_is_not_implemented(self):
+        for identifier, steps, given in (('set_level.ok', [['SET FAIL']], 'rejects'),
+                                         ('set_level.running', [['SET DONE']], 'accepts')):
+            with self.subTest(row=identifier):
+                table = behaviour()
+                operation = identifier.split('.')[0]
+                index = [entry['id'] for entry in table['operations'][operation]['rows']].index(identifier)
+                table['operations'][operation]['rows'][index]['replies']['steps'] = steps
+                result = check(dimmer(), table)
+                self.assertEqual([defect['row'] for defect in result['defects']], [identifier], result)
+                self.assertIn('the driver ' + given, result['defects'][0]['what'])
+
+    def test_pilot01_B10_a_row_whose_reply_the_model_leaves_partly_unread_is_not_implemented(self):
+        # The model reads one line; the row says the firmware follows its refusal with a completion line. The line
+        # left behind would be read as the next request's reply.
+        table = behaviour()
+        table['operations']['set_level']['rows'][0]['replies']['steps'] = [['SET FAIL', 'SET DONE']]
+        result = check(dimmer(), table)
+        self.assertEqual([defect['row'] for defect in result['defects']], ['set_level.running'], result)
+        self.assertIn('unread', result['defects'][0]['what'])
+        entry = next(entry for entry in result['rows'] if entry['id'] == 'set_level.running')
+        self.assertIs(entry['implemented'], False)
+
+    def test_pilot02_C23_a_row_with_a_reply_the_driver_never_asks_for_is_not_implemented(self):
+        # The row says the second command is the one refused, but the driver stops at the first: the row's second
+        # reply was never used, so the replay did not test what the row says.
+        value = {'value': {'type': 'integer', 'minimum': 0, 'maximum': 9}}
+        store = {'effect': 'write', 'parameters': value, 'outputs': {}, 'steps': [
+            {**command('ARM')['steps'][0], 'capture': 'armed'},
+            {**command('LOAD', parameters=value)['steps'][0], 'capture': 'loaded'},
+            command('COMMIT')['steps'][0]]}
+        rows = [row('store.busy', 'rejects', [['ARM FAIL'], ['LOAD DONE']], when=RUNNING, parameters={'value': 4}),
+                row('store.ok', 'accepts', [['ARM DONE'], ['LOAD DONE'], ['COMMIT DONE']], parameters={'value': 4})]
+        result = check(dimmer(store=store), behaviour(store={'rows': rows}))
+        self.assertEqual([defect['row'] for defect in result['defects']], ['store.busy'], result)
+        self.assertIn('unread', result['defects'][0]['what'])
+        self.assertEqual([entry['implemented'] for entry in result['rows'] if entry['operation'] == 'store'],
+                         [False, True])
+
+    def test_pilot02_C32_a_reply_given_as_lines_is_scripted_with_the_newline_its_step_declares(self):
+        # A row's lines carry no terminators. A step that declares CRLF is answered with CRLF.
+        model = dimmer()
+        for operation in model['operations'].values():
+            for step in operation['steps']:
+                step['rx']['newline'] = 'crlf'
+        result = check(model, behaviour())
+        self.assertEqual((result['ok'], result['defects']), (True, []), result)
+
+    def test_pilot02_C26_a_model_whose_channel_resets_when_opened_is_checked_like_any_other(self):
+        # The scripted device is no device: nothing is reset, so the check needs no reset grant.
+        model = dimmer()
+        model['channel'] = {'type': 'uart', 'baudrate': 115200, 'resets_on_open': True}
+        result = check(model, behaviour())
+        self.assertEqual((result['ok'], result['defects']), (True, []), result)
+        self.assertTrue(all(entry['implemented'] for entry in result['rows']), result['rows'])
+
+    def test_pilot02_C29_a_model_whose_channel_waits_for_a_boot_line_is_checked_like_any_other(self):
+        # The scripted device prints the boot line the model declares, as a device does when its port opens.
+        model = dimmer()
+        model['channel'] = {'type': 'uart', 'baudrate': 115200, 'boot': {'line_prefix': 'READY', 'timeout_ms': 3000}}
+        result = check(model, behaviour())
+        self.assertEqual((result['ok'], result['defects']), (True, []), result)
+        self.assertTrue(all(entry['implemented'] for entry in result['rows']), result['rows'])
+
+    def test_pilot02_C11_a_refusal_row_for_a_value_the_model_does_not_take_is_listed_without_a_defect(self):
+        # The model declares the range it sends. A value outside it is refused before contact, so no reply can be
+        # replayed: the row is listed, not implemented, and says why. Whether to send it is the model's choice.
+        model = dimmer()
+        model['operations']['set_level']['parameters']['level']['minimum'] = 10
+        result = check(model, behaviour())
+        self.assertEqual((result['ok'], result['defects']), (True, []), result)
+        entry = next(entry for entry in result['rows'] if entry['id'] == 'set_level.low')
+        self.assertIs(entry['implemented'], False)
+        self.assertIn('before the device is contacted', entry['reason'])
+
+    def test_pilot02_C12_an_accepting_row_for_a_value_the_model_does_not_take_is_a_defect(self):
+        table = behaviour()
+        table['operations']['set_level']['rows'][2]['replies']['parameters'] = {'level': 140}
+        result = check(dimmer(), table)
+        self.assertEqual([defect['row'] for defect in result['defects']], ['set_level.ok'], result)
+
+    def test_pilot02_C13_a_binary_rejection_replays_to_its_answer(self):
+        reply = {'op': 'exchange', 'tx': [{'hex': 'a501'}], 'timeout_ms': 1000, 'capture': 'reply',
+                 'rx': {'mode': 'exact', 'length': 2}, 'expect': {'prefix_hex': '06', 'reject_prefix_hex': ['15']}}
+        model = dimmer(arm={'effect': 'write', 'parameters': {}, 'outputs': {}, 'steps': [reply]})
+        table = behaviour(arm={'rows': [row('arm.running', 'rejects', [{'hex': '1500'}], when=RUNNING),
+                                        row('arm.ok', 'accepts', [{'hex': '0600'}])]})
+        result = check(model, table)
+        self.assertEqual((result['ok'], result['defects']), (True, []), result)
+        self.assertEqual([entry['implemented'] for entry in result['rows'] if entry['operation'] == 'arm'],
+                         [True, True])
+
+
+class OtherTaskTests(unittest.TestCase):
+    """An operation's steps before its last must not send what another operation's last step can send."""
+
+    def forced(self, first):
+        """`set_level` with another request put in front of it."""
+        model = dimmer(set_mode=command('MODE', parameters={'mode': {'type': 'integer', 'minimum': 0, 'maximum': 3}}))
+        step = copy.deepcopy(model['operations']['set_level']['steps'][0])
+        step.update(tx=first, capture='first')
+        word = first[0]['text'].split()[0]
+        step['rx']['end'] = {'line_token': word}
+        step['expect'] = {'final_line_equals': word + ' DONE', 'reject_line_prefix': [word + ' FAIL']}
+        model['operations']['set_level']['steps'].insert(0, step)
+        table = behaviour(set_mode={'rows': [row('set_mode.ok', 'accepts', [['MODE DONE']], parameters={'mode': 0})]})
+        for entry in table['operations']['set_level']['rows']:
+            entry['replies']['steps'].insert(0, [word + ' DONE'])
+        return model, table
+
+    def test_pilot02_C14_a_first_step_that_is_another_operations_literal_command_is_a_defect(self):
+        result = check(*self.forced([{'text': 'SLEEP\n'}]))
+        self.assertFalse(result['ok'])
+        self.assertEqual([defect['where'] for defect in result['defects']], ['operations.set_level.steps.0'])
+        self.assertIn("'sleep'", result['defects'][0]['what'])
+
+    def test_pilot02_C15_a_literal_first_step_that_another_operations_request_can_produce_is_a_defect(self):
+        result = check(*self.forced([{'text': 'MODE 0\n'}]))
+        self.assertEqual([defect['where'] for defect in result['defects']], ['operations.set_level.steps.0'], result)
+        self.assertIn("'set_mode'", result['defects'][0]['what'])
+
+    def test_pilot02_C16_a_literal_first_step_outside_what_the_other_parameter_allows_is_no_defect(self):
+        result = check(*self.forced([{'text': 'MODE 9\n'}]))
+        self.assertEqual((result['ok'], result['defects']), (True, []), result)
+
+    def test_pilot02_C24_a_first_step_whose_argument_range_meets_another_operations_is_a_defect(self):
+        # The step sends `MODE 0` to `MODE 100`; `set_mode` takes 30 to 50. Neither end of the step's range is a
+        # request of `set_mode`, but `MODE 40` is.
+        model, table = self.forced([{'text': 'MODE '}, {'arg': 'level', 'format': 'ascii'}, {'text': '\n'}])
+        model['operations']['set_mode']['parameters']['mode'].update(minimum=30, maximum=50)
+        table['operations']['set_mode']['rows'][0]['replies']['parameters'] = {'mode': 30}
+        result = check(model, table)
+        self.assertEqual([defect['where'] for defect in result['defects']], ['operations.set_level.steps.0'], result)
+        self.assertIn("'set_mode'", result['defects'][0]['what'])
+
+    def test_pilot02_C25_adjacent_number_fields_are_matched_within_their_ranges(self):
+        # Eight digits side by side, each 0 to 9, cannot send 32 digits. Trying every way to cut the digits into
+        # eight numbers of any size took minutes; a field holds only a value its parameter allows.
+        import time
+        digits = {f'd{index}': {'type': 'integer', 'minimum': 0, 'maximum': 9} for index in range(8)}
+        burst = command('X', parameters=digits)
+        burst['steps'][0]['tx'] = [*({'arg': name, 'format': 'ascii'} for name in digits), {'text': '\n'}]
+        model, table = self.forced([{'text': '1' * 32 + '\n'}])
+        model['operations']['burst'] = burst
+        model['provenance'].append({'item': 'operations.burst', 'source': 'made-up protocol fixture'})
+        table['operations']['burst'] = {'rows': [row('burst.ok', 'accepts', [['X DONE']])]}
+        started = time.monotonic()
+        result = check(model, table)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual((result['ok'], result['defects']), (True, []), result)
+
+    def spaced(self, word, names):
+        """The request `<word> <a> <b> ...`, one number for each of `names`."""
+        tx = [{'text': word}]
+        for name in names:
+            tx += [{'text': ' '}, {'arg': name, 'format': 'ascii'}]
+        return [*tx, {'text': '\n'}]
+
+    def test_pilot02_C27_a_first_step_that_meets_another_operation_in_two_fields_at_once_is_a_defect(self):
+        # The step sends `MODE a b` with both 0 to 100; `set_mode` takes both 30 to 50. They share `MODE 30 30`, which
+        # no change of one argument alone reaches.
+        model, table = self.forced(self.spaced('MODE', ['level', 'gain']))
+        model['operations']['set_level']['parameters']['gain'] = {'type': 'integer', 'minimum': 0, 'maximum': 100}
+        for entry in table['operations']['set_level']['rows']:
+            entry['replies']['parameters']['gain'] = 0
+        within = {'type': 'integer', 'minimum': 30, 'maximum': 50}
+        model['operations']['set_mode']['parameters'] = {'mode': dict(within), 'depth': dict(within)}
+        model['operations']['set_mode']['steps'][0]['tx'] = self.spaced('MODE', ['mode', 'depth'])
+        table['operations']['set_mode']['rows'][0]['replies']['parameters'] = {'mode': 30, 'depth': 30}
+        result = check(model, table)
+        self.assertEqual([defect['where'] for defect in result['defects']], ['operations.set_level.steps.0'], result)
+        self.assertIn("'set_mode'", result['defects'][0]['what'])
+        self.assertNotIn('inconclusive', result)
+
+    def test_pilot02_C28_a_step_with_more_argument_combinations_than_the_check_tries_is_named_inconclusive(self):
+        names = [f'p{index}' for index in range(9)]
+        digit = {'type': 'integer', 'minimum': 0, 'maximum': 9}
+        first = {**command('MIX')['steps'][0], 'tx': self.spaced('MIX', names), 'capture': 'mixed'}
+        mix = {'effect': 'write', 'parameters': {name: dict(digit) for name in names}, 'outputs': {},
+               'steps': [first, command('GO')['steps'][0]]}
+        table = behaviour(mix={'rows': [row('mix.ok', 'accepts', [['MIX DONE'], ['GO DONE']])]})
+        result = check(dimmer(mix=mix), table)
+        self.assertEqual((result['ok'], result['defects']), (True, []), result)
+        self.assertEqual([entry['where'] for entry in result['inconclusive']], ['operations.mix.steps.0'])
+        self.assertIn('512', result['inconclusive'][0]['what'])
+
+    def test_pilot02_C31_every_combination_is_tried_when_there_are_exactly_as_many_as_the_check_tries(self):
+        # Eight arguments of 0 or 1 make 256 combinations, the number the check tries. `MIX 1 1 1 1 1 1 1 0`, the last
+        # but one, is the request of `burst`: trying a combination twice would leave it out and report nothing.
+        names = [f'p{index}' for index in range(8)]
+        first = {**command('MIX')['steps'][0], 'tx': self.spaced('MIX', names), 'capture': 'mixed'}
+        mix = {'effect': 'write', 'parameters': {name: {'type': 'integer', 'minimum': 0, 'maximum': 1}
+                                                 for name in names}, 'outputs': {},
+               'steps': [first, command('GO')['steps'][0]]}
+        burst = command('MIX')
+        burst['steps'][0]['tx'] = [{'text': 'MIX 1 1 1 1 1 1 1 0\n'}]
+        table = behaviour(mix={'rows': [row('mix.ok', 'accepts', [['MIX DONE'], ['GO DONE']])]},
+                          burst={'rows': [row('burst.ok', 'accepts', [['MIX DONE']])]})
+        result = check(dimmer(mix=mix, burst=burst), table)
+        self.assertEqual([defect['where'] for defect in result['defects']], ['operations.mix.steps.0'], result)
+        self.assertIn("'burst'", result['defects'][0]['what'])
+        self.assertNotIn('inconclusive', result)
+
+    def test_pilot02_C33_a_request_another_operation_sends_through_a_long_bytes_field_is_a_defect(self):
+        # `load` sends `W ` and 1 to 100 bytes. The step put in front of `set_level` sends `W ` and 70 bytes.
+        model, table = self.forced([{'text': 'W ' + 'a' * 70 + '\n'}])
+        load = command('W', parameters={'data': {'type': 'bytes', 'min_length': 1, 'max_length': 100}})
+        load['steps'][0]['tx'][1]['format'] = 'raw'
+        model['operations']['load'] = load
+        model['provenance'].append({'item': 'operations.load', 'source': 'made-up protocol fixture'})
+        table['operations']['load'] = {'rows': [row('load.ok', 'accepts', [['W DONE']], parameters={'data': '00'})]}
+        result = check(model, table)
+        self.assertEqual([defect['where'] for defect in result['defects']], ['operations.set_level.steps.0'], result)
+        self.assertIn("'load'", result['defects'][0]['what'])
+
+    def test_pilot02_C17_a_task_the_firmware_splits_into_commands_is_no_defect(self):
+        value = {'value': {'type': 'integer', 'minimum': 0, 'maximum': 9}}
+        store = {'effect': 'write', 'parameters': value, 'outputs': {}, 'steps': [
+            {**command('ARM')['steps'][0], 'capture': 'armed'},
+            {**command('LOAD', parameters=value)['steps'][0], 'capture': 'loaded'},
+            command('COMMIT')['steps'][0]]}
+        table = behaviour(store={'rows': [row('store.ok', 'accepts', [['ARM DONE'], ['LOAD DONE'], ['COMMIT DONE']],
+                                              parameters={'value': 4}),
+                                          row('store.busy', 'rejects', [['ARM DONE'], ['LOAD FAIL']], when=RUNNING,
+                                              parameters={'value': 4})]})
+        table['operations']['store']['rows'].reverse()
+        result = check(dimmer(store=store), table)
+        self.assertEqual((result['ok'], result['defects']), (True, []), result)
+        self.assertEqual([entry['implemented'] for entry in result['rows'] if entry['operation'] == 'store'],
+                         [True, True])
+
+
+class ShippedCheckTests(unittest.TestCase):
+    """The check as an interpret worker runs it and as the configurator calls it."""
+
+    def folder(self, root, table=None):
+        folder = root / 'model'
+        folder.mkdir()
+        (folder / 'model.json').write_text(json.dumps(dimmer()), encoding='utf-8')
+        if table is not None:
+            (folder / 'behaviour.json').write_text(json.dumps(table), encoding='utf-8')
+        return folder
+
+    def test_pilot02_B1_an_interpret_workspace_ships_the_check_and_it_reports_the_table_beside_the_model(self):
+        from generative_driver.toolkit import call_tool
+        defective = behaviour()
+        defective['operations']['set_level']['rows'][0]['replies']['steps'] = [['SET DONE']]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            prepared = call_tool('interpret_run', {'run_dir': str(root / 'gd-run-0'), 'inputs': {},
+                                                   'front_end': 'interpret-interface',
+                                                   'workspace_root': str(root / 'neutral')})
+            workspace = Path(prepared['workspace'])
+            self.assertIn('behaviour_check.py', prepared['sealed_inputs'])
+            (workspace / 'model.json').write_text(json.dumps(dimmer()), encoding='utf-8')
+            for name, table, code in (('no table', None, 1), ('a defective table', defective, 1),
+                                      ('a table that passes', behaviour(), 0)):
+                with self.subTest(table=name):
+                    if table is not None:
+                        (workspace / 'behaviour.json').write_text(json.dumps(table), encoding='utf-8')
+                    ran = subprocess.run([sys.executable, '-I', '-S', 'behaviour_check.py', '.'], cwd=workspace,
+                                         capture_output=True, text=True, timeout=60)
+                    self.assertEqual(ran.returncode, code, ran.stdout + ran.stderr)
+                    result = json.loads(ran.stdout)
+                    self.assertEqual(result, json.loads((workspace / 'behaviour_check/result.json').read_text()))
+                    named = {'no table': ['behaviour.json'], 'a defective table': ['set_level.running'],
+                             'a table that passes': []}[name]
+                    self.assertEqual([defect.get('row', defect['where']) for defect in result['defects']], named)
+                    self.assertIs(result['ok'], code == 0)
+
+    def test_pilot02_B14_a_table_nested_too_deep_to_read_is_one_defect_at_its_file(self):
+        from generative_driver.toolkit import call_tool
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            folder = self.folder(root)
+            (folder / 'behaviour.json').write_text('[' * 100000 + ']' * 100000, encoding='utf-8')
+            checked = call_tool('behaviour_check', {'run_dir': str(root / 'run'), 'model_dir': str(folder)})
+            self.assertEqual((checked['ok'], [defect['where'] for defect in checked['defects']], checked['rows']),
+                             (False, ['behaviour.json'], []), checked)
+
+    def test_pilot02_B2_the_kit_tool_checks_the_table_in_a_model_folder_and_names_what_it_read(self):
+        import hashlib
+        from generative_driver.toolkit import call_tool
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            folder = self.folder(root, behaviour())
+            checked = call_tool('behaviour_check', {'run_dir': str(root / 'run'), 'model_dir': str(folder)})
+            self.assertEqual((checked['ok'], checked['defects'], checked['_exit'], len(checked['rows'])),
+                             (True, [], 0, 8), checked)
+            digests = {name: hashlib.sha256((folder / name).read_bytes()).hexdigest()
+                       for name in ('model.json', 'behaviour.json')}
+            self.assertEqual((checked['table'], checked['model_sha256']),
+                             ({'name': 'behaviour.json', 'sha256': digests['behaviour.json']}, digests['model.json']))
+            self.assertEqual(sorted(path.name for path in folder.iterdir()), ['behaviour.json', 'model.json'])
+
+    def test_pilot02_B3_the_kit_tool_reports_a_missing_or_unreadable_table_as_one_defect(self):
+        from generative_driver.toolkit import call_tool
+        for name, text in (('missing', None), ('not JSON', '{')):
+            with self.subTest(table=name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                folder = self.folder(root)
+                if text is not None:
+                    (folder / 'behaviour.json').write_text(text, encoding='utf-8')
+                checked = call_tool('behaviour_check', {'run_dir': str(root / 'run'), 'model_dir': str(folder)})
+                self.assertEqual((checked['ok'], checked['_exit'], checked['rows'], checked.get('missing', False)),
+                                 (False, 1, [], name == 'missing'), checked)
+                self.assertEqual([defect['where'] for defect in checked['defects']], ['behaviour.json'])
+
+    def test_pilot02_B7_every_text_that_asks_for_a_model_asks_for_its_table_and_names_the_check(self):
+        from generative_driver.toolkit import call_tool, resources_root
+        texts = {'toolchain/skills/interpret-interface/SKILL.md': ('`behaviour.json`', 'python3 behaviour_check.py .'),
+                 'toolchain/skills/interpret-selfdescribing/SKILL.md': ('`behaviour.json`',
+                                                                        'python3 behaviour_check.py .'),
+                 'docs/INTERFACE_MODEL.md': ('## Behaviour table', 'interface-behaviour/1', 'behaviour_check.py'),
+                 'interpret_tasks/HANDLER.md': ('`rows`', '`unobservable`', 'python3 behaviour_check.py check'),
+                 'interpret_tasks/CROSS_CHECK.md': ('`behaviour.json`', 'python3 behaviour_check.py .'),
+                 'device_first/DEVICE_FIRST.md': ('`behaviour.json`', 'python3 behaviour_check.py .')}
+        for name, phrases in texts.items():
+            text = ' '.join((resources_root() / name).read_text(encoding='utf-8').split())
+            for phrase in phrases:
+                with self.subTest(text=name, phrase=phrase):
+                    self.assertIn(phrase, text)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            prepared = call_tool('interpret_run', {'run_dir': str(root / 'gd-run-0'), 'inputs': {},
+                                                   'front_end': 'interpret-interface',
+                                                   'workspace_root': str(root / 'neutral')})
+        self.assertIn('behaviour_check.py .', prepared['prompt_for_agent'])
+
+    def test_pilot02_B8_the_table_the_model_document_shows_passes_the_check_for_the_model_it_describes(self):
+        # The document's example is what workers copy, so it is checked like any table.
+        from generative_driver.toolkit import resources_root
+        text = (resources_root() / 'docs/INTERFACE_MODEL.md').read_text(encoding='utf-8')
+        section = text[text.index('## Behaviour table'):]
+        table = json.loads(section[section.index('```json') + 7:section.index('```', section.index('```json') + 7)])
+        model = dimmer()
+        table['operations'].update({name: entry for name, entry in behaviour()['operations'].items()
+                                    if name not in table['operations']})
+        result = check(model, table)
+        self.assertEqual((result['ok'], result['defects']), (True, []), result)
+        self.assertEqual({entry['answer'] for entry in result['rows'] if entry['operation'] == 'set_level'},
+                         {'accepts', 'rejects'})
+
+
+class Firmware:
+    """The made-up dimmer's firmware, as far as its lines show it: it refuses a level while running or below 10,
+    answers a level query with an error while running, and ignores `SLEEP` while running. `faults` name what a
+    faulty build does otherwise."""
+
+    def __init__(self, mode=0, level=20, faults=()):
+        self.mode, self.level, self.faults = mode, level, faults
+
+    def get(self, line):
+        text = line.decode('ascii')
+        if text == 'ID':
+            return b'DIMMER 1\nOK\n'
+        if text == 'MODE?':
+            return f'MODE={self.mode}\nOK\n'.encode()
+        if text == 'LEVEL?':
+            busy = (self.mode == 3 and 'answers while running' not in self.faults) or 'level query fails' in self.faults
+            return b'ERR busy\nOK\n' if busy else f'LEVEL={self.level}\nOK\n'.encode()
+        if text.startswith('SET '):
+            if self.mode == 3 or int(text[4:]) < 10 or 'locked' in self.faults:
+                return b'SET FAIL\n'
+            self.level = int(text[4:]) + ('stores one more' in self.faults)
+            return b'SET DONE\n'
+        return None if text != 'SLEEP' or self.mode == 3 else b'SLEEP DONE\n'
+
+
+def live_behaviour():
+    """The table with the level query's answer while running, as the firmware above gives it."""
+    table = behaviour()
+    table['operations']['read_level']['rows'].insert(0, row('read_level.running', 'rejects', [['ERR busy', 'OK']],
+                                                            when=RUNNING))
+    return table
+
+
+MODE, LEVEL = observe('read_mode', 'mode'), observe('read_level', 'level')
+
+
+class RowCallTests(unittest.TestCase):
+    """A device call that names a row: the tool reads the row's condition, does not send when another row applies,
+    and says whether the device answered as the row predicts (part D)."""
+
+    def call(self, firmware, operation, name, *, tool='interface_execute', table=None, parameters=None, model=None,
+             **more):
+        from generative_driver.toolkit import call_tool
+        from line_device import line_device
+        self.seen = []
+        with tempfile.TemporaryDirectory() as temporary, line_device(firmware, self.seen) as binding:
+            root = Path(temporary).resolve()
+            folder = root / 'model'
+            folder.mkdir()
+            (folder / 'model.json').write_text(json.dumps(model or dimmer()), encoding='utf-8')
+            if table is not False:
+                (folder / 'behaviour.json').write_text(json.dumps(table or live_behaviour()), encoding='utf-8')
+            result = call_tool(tool, {'run_dir': str(root / 'run'), 'model_dir': str(folder), 'operation': operation,
+                                      'parameters': parameters or {}, 'binding': binding, 'allow_effects': ['write'],
+                                      'row': name, **more})
+            self.records = sorted(path.name for path in (root / 'run').rglob('interface-*.json'))
+        return result
+
+    def test_pilot02_D1_a_call_naming_the_row_that_applies_is_sent_and_its_effect_is_read_back(self):
+        result = self.call(Firmware(), 'set_level', 'set_level.ok', parameters={'level': 40})
+        self.assertTrue(result['ok'], result)
+        self.assertEqual(result['row'], {
+            'id': 'set_level.ok', 'condition': 'met', 'answer': 'accepts', 'mark': 'agreed',
+            'readings': [{'observation': MODE, 'value': 0}],
+            'effects': [{'observation': LEVEL, 'expected': 40, 'observed': 40, 'agreed': True}]})
+        self.assertEqual(self.seen, [b'ID', b'MODE?', b'ID', b'SET 40', b'ID', b'LEVEL?'])
+
+    def test_pilot02_D2_an_effect_that_reads_back_otherwise_marks_the_row_differed(self):
+        result = self.call(Firmware(faults=('stores one more',)), 'set_level', 'set_level.ok', parameters={'level': 40})
+        self.assertTrue(result['ok'], result)
+        self.assertEqual((result['row']['mark'], result['row']['effects']),
+                         ('differed', [{'observation': LEVEL, 'expected': 40, 'observed': 41, 'agreed': False}]))
+
+    def test_pilot02_D16_an_effect_that_could_not_be_read_back_leaves_the_row_unmarked(self):
+        firmware = Firmware(faults=('level query fails',))
+        result = self.call(firmware, 'set_level', 'set_level.ok', parameters={'level': 40})
+        self.assertTrue(result['ok'], result)
+        self.assertIsNone(result['row']['mark'])
+        self.assertEqual([sorted(effect) for effect in result['row']['effects']],
+                         [['error', 'expected', 'observation']])
+
+    def test_pilot02_D17_a_row_on_a_channel_that_resets_when_opened_is_tested_on_one_connection(self):
+        # Every open restarts such a device, and a restart forgets the level: read the condition, send the request and
+        # read the effect on one connection. The request's record still holds the request alone.
+        import socket
         from unittest.mock import patch
-        from interface_runtime import transports as transport_module
-        from interface_runtime.behaviour import behaviour_check
-        model = toy_behaviour_model()
-        model['channel'] = {'type': 'uart', 'baudrate': 115200, 'boot': {'line_prefix': 'BOOT:', 'timeout_ms': 1000}}
-        table = toy_behaviour_table()
-        seen_time = []
-        real_monotonic = transport_module.time.monotonic
-        res = behaviour_check(model, table)
-        self.assertTrue(res['ok'], res)
-        # Also verify transport_module.time was never globally monkeypatched during replay.
-        orig_execute = __import__('interface_runtime.behaviour', fromlist=['execute']).execute
-        def spy_execute(*args, **kwargs):
-            seen_time.append(transport_module.time.monotonic is real_monotonic)
-            return orig_execute(*args, **kwargs)
-        with patch('interface_runtime.behaviour.execute', side_effect=spy_execute):
-            res2 = behaviour_check(model, table)
-        self.assertTrue(res2['ok'], res2)
-        self.assertTrue(seen_time and all(seen_time), 'replay globally patched transport_module.time')
+        from interface_runtime import evidence, transports
+        firmware, opened = Firmware(), []
+        def restart_and_open(channel, binding):
+            opened.append(channel['type'])
+            firmware.level = 20
+            return transports._Stream(socket.create_connection((binding['host'], binding['port']), timeout=5), 'tcp')
+        model = dimmer()
+        model['channel'] = {'type': 'uart', 'baudrate': 115200, 'resets_on_open': True}
+        for tool in ('interface_execute', 'probe_run'):
+            with self.subTest(tool=tool), patch.object(transports, 'open_transport', restart_and_open), \
+                    patch.object(evidence, 'open_transport', restart_and_open):
+                del opened[:]
+                result = self.call(firmware, 'set_level', 'set_level.ok', parameters={'level': 40}, model=model,
+                                   allow_effects=['write', 'reset'], tool=tool)
+                self.assertTrue(result['ok'], result)
+                self.assertEqual((result['row']['mark'], result['row']['effects'][0]['observed'], opened),
+                                 ('agreed', 40, ['uart']))
+                self.assertEqual(self.seen, [b'ID', b'MODE?', b'ID', b'SET 40', b'ID', b'LEVEL?'])
+                if tool == 'interface_execute':
+                    self.assertEqual([bytes.fromhex(sent['tx_hex']) for sent in result['transactions']],
+                                     [b'ID\n', b'SET 40\n'])
 
-    def test_02_C3_interior_enum_overlap_across_split_literal_prefixes_is_detected(self):
-        from interface_runtime.behaviour import behaviour_check
-        model = toy_behaviour_model()
-        model['operations']['cmd_a'] = {
-            'effect': 'write',
-            'parameters': {'arg': {'type': 'string', 'enum': ['A', 'X', 'Z']}},
-            'outputs': {},
-            'steps': [_line_step([{'text': 'SET M'}, {'arg': 'arg', 'format': 'ascii'}, {'text': '\n'}],
-                                 'reply', max_lines=1, end='OK')],
-        }
-        model['operations']['cmd_b'] = {
-            'effect': 'write',
-            'parameters': {'arg': {'type': 'string', 'enum': ['A', 'MX', 'Z']}},
-            'outputs': {},
-            'steps': [
-                _line_step([{'text': 'SET '}, {'arg': 'arg', 'format': 'ascii'}, {'text': '\n'}],
-                           'r1', max_lines=1, end='OK'),
-                _line_step([{'text': 'GO\n'}], 'r2', max_lines=1, end='OK'),
-            ],
-        }
-        model['provenance'].extend([
-            {'item': 'operations.cmd_a', 'source': 'toy'},
-            {'item': 'operations.cmd_b', 'source': 'toy'},
-        ])
-        table = toy_behaviour_table()
-        table['operations']['cmd_a'] = {'rows': [{
-            'id': 'cmd_a.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-            'replies': {'parameters': {'arg': 'A'}, 'steps': [{'lines': ['OK']}]},
-            'evidence_refs': ['0x1'], 'description': 'A.',
-        }]}
-        table['operations']['cmd_b'] = {'rows': [{
-            'id': 'cmd_b.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-            'replies': {'parameters': {'arg': 'A'}, 'steps': [{'lines': ['OK']}, {'lines': ['OK']}]},
-            'evidence_refs': ['0x2'], 'description': 'B.',
-        }]}
-        res = behaviour_check(model, table)
-        self.assertFalse(res['ok'], res)
-        self.assertTrue(any('cmd_b' in d['where'] and 'cmd_a' in d['what'] for d in res['defects']), res)
+    def test_pilot02_D3_a_row_that_does_not_apply_is_not_sent_and_the_result_names_the_row_that_holds(self):
+        from generative_driver import dispatch_outcome
+        for name, firmware, level, holds, readings in (
+                ('a state test', Firmware(mode=3), 40, 'set_level.running', [{'observation': MODE, 'value': 3}]),
+                ('an input test', Firmware(), 5, 'set_level.low', [{'observation': MODE, 'value': 0}])):
+            with self.subTest(condition=name):
+                result = self.call(firmware, 'set_level', 'set_level.ok', parameters={'level': level})
+                self.assertEqual(result['row'], {'id': 'set_level.ok', 'condition': 'not_met', 'holds': holds,
+                                                 'readings': readings})
+                self.assertEqual((result['ok'], result['error']['code'], result['transport_open_attempted']),
+                                 (False, 'condition_not_met', False), result)
+                self.assertNotIn(b'SET ' + str(level).encode(), self.seen)
+                reading = dispatch_outcome.read('interface_execute', result)
+                self.assertEqual((reading.leaves_uncertain, reading.outcome), (False, 'refused'))
 
-    def test_02_E_diff_tables_tolerates_malformed_non_list_rows(self):
-        import copy
-        from interface_runtime.behaviour import diff_tables
-        prev = toy_behaviour_table()
-        cur = copy.deepcopy(prev)
-        cur['operations']['set_level'] = {'rows': 42}
-        diff = diff_tables(prev, cur)
-        self.assertEqual(diff['removed'], ['set_level.low', 'set_level.ok', 'set_level.running'])
-        self.assertEqual(diff['added'], [])
+    def test_pilot02_D4_a_refusal_row_of_a_write_is_refused_before_the_device_is_contacted(self):
+        for name, operation in (('set_level.running', 'set_level'), ('sleep.running', 'sleep')):
+            with self.subTest(row=name):
+                result = self.call(Firmware(mode=3), operation, name,
+                                   parameters={'level': 40} if operation == 'set_level' else {})
+                self.assertEqual((result['ok'], result['transport_open_attempted'], self.seen), (False, False, []))
+                self.assertEqual(result['row'], {'id': name, 'refused': 'would leave a write uncertain'})
 
-    def test_02_C3_two_simultaneous_interior_enum_arguments_overlap_is_detected(self):
-        from interface_runtime.behaviour import behaviour_check
-        model = toy_behaviour_model()
-        model['operations']['cmd_a'] = {
-            'effect': 'write',
-            'parameters': {
-                'p': {'type': 'string', 'enum': ['a', 'b', 'c']},
-                'q': {'type': 'string', 'enum': ['a', 'b', 'c']},
-            },
-            'outputs': {},
-            'steps': [_line_step([{'text': 'SET X'}, {'arg': 'p', 'format': 'ascii'},
-                                  {'text': ' Y'}, {'arg': 'q', 'format': 'ascii'}, {'text': '\n'}],
-                                 'reply', max_lines=1, end='OK')],
-        }
-        model['operations']['cmd_b'] = {
-            'effect': 'write',
-            'parameters': {
-                'p': {'type': 'string', 'enum': ['u', 'Xb', 'w']},
-                'q': {'type': 'string', 'enum': ['u', 'Yb', 'w']},
-            },
-            'outputs': {},
-            'steps': [
-                _line_step([{'text': 'SET '}, {'arg': 'p', 'format': 'ascii'},
-                            {'text': ' '}, {'arg': 'q', 'format': 'ascii'}, {'text': '\n'}],
-                           'r1', max_lines=1, end='OK'),
-                _line_step([{'text': 'GO\n'}], 'r2', max_lines=1, end='OK'),
-            ],
-        }
-        model['provenance'].extend([
-            {'item': 'operations.cmd_a', 'source': 'toy'},
-            {'item': 'operations.cmd_b', 'source': 'toy'},
-        ])
-        table = toy_behaviour_table()
-        table['operations']['cmd_a'] = {'rows': [{
-            'id': 'cmd_a.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-            'replies': {'parameters': {'p': 'a', 'q': 'a'}, 'steps': [{'lines': ['OK']}]},
-            'evidence_refs': ['0x1'], 'description': 'A.',
-        }]}
-        table['operations']['cmd_b'] = {'rows': [{
-            'id': 'cmd_b.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-            'replies': {'parameters': {'p': 'u', 'q': 'u'}, 'steps': [{'lines': ['OK']}, {'lines': ['OK']}]},
-            'evidence_refs': ['0x2'], 'description': 'B.',
-        }]}
-        res = behaviour_check(model, table)
-        self.assertFalse(res['ok'], res)
-        self.assertTrue(any('cmd_b' in d['where'] and 'cmd_a' in d['what'] for d in res['defects']), res)
+    def test_pilot02_D5_a_row_the_table_does_not_hold_for_the_operation_is_refused_before_contact(self):
+        cases = (('no such row', 'set_level', 'set_level.none', None, {}),
+                 ('a row of another operation', 'set_level', 'sleep.ok', None, {}),
+                 ('no table', 'set_level', 'set_level.ok', False, {}))
+        for name, operation, identifier, table, more in cases:
+            with self.subTest(case=name):
+                result = self.call(Firmware(), operation, identifier, table=table, parameters={'level': 40}, **more)
+                self.assertEqual((result['ok'], result['transport_open_attempted'], self.seen), (False, False, []),
+                                 result)
+                self.assertEqual(result['row']['id'], identifier)
+                self.assertIn('refused', result['row'])
+
+    def test_pilot02_D6_a_refusal_row_of_a_read_is_tested_and_the_devices_no_agrees_with_it(self):
+        result = self.call(Firmware(mode=3), 'read_level', 'read_level.running')
+        self.assertFalse(result['ok'], result)
+        self.assertEqual({key: result['row'][key] for key in ('id', 'condition', 'answer', 'mark')},
+                         {'id': 'read_level.running', 'condition': 'met', 'answer': 'rejects', 'mark': 'agreed'})
+        self.assertTrue(result['transcript'][-1]['device_rejected'])
+
+    def test_pilot02_D7_a_read_that_succeeds_where_its_row_says_rejects_marks_the_row_differed(self):
+        result = self.call(Firmware(mode=3, faults=('answers while running',)), 'read_level', 'read_level.running')
+        self.assertTrue(result['ok'], result)
+        self.assertEqual((result['row']['answer'], result['row']['mark']), ('accepts', 'differed'))
+
+    def test_pilot02_D8_a_row_behind_an_unobservable_one_is_sent_and_the_other_rows_answer_is_not_held_against_it(self):
+        table = live_behaviour()
+        table['operations']['set_level']['rows'].insert(0, row(
+            'set_level.locked', 'rejects', [['SET FAIL']], when={'unobservable': 'the lock flag at 0x20000010'},
+            parameters={'level': 40}))
+        for name, faults, answer, mark, predicted in (('unlocked', (), 'accepts', 'agreed', None),
+                                                      ('locked', ('locked',), 'rejects', None, ['set_level.locked'])):
+            with self.subTest(device=name):
+                result = self.call(Firmware(faults=faults), 'set_level', 'set_level.ok', table=table,
+                                   parameters={'level': 40})
+                report = result['row']
+                self.assertEqual((report['condition'], report['answer'], report['mark'], report.get('predicted_by')),
+                                 ('not_observed', answer, mark, predicted), result)
+
+    def test_pilot02_D9_a_probe_run_naming_a_row_runs_one_sample_and_writes_its_record_only_when_sent(self):
+        sent = self.call(Firmware(), 'set_level', 'set_level.ok', tool='probe_run', parameters={'level': 40}, n=3)
+        self.assertEqual((sent['ok'], len(sent['results']), sent['row']['mark'], self.records),
+                         (True, 1, 'agreed', ['interface-1.json']), sent)
+        held = self.call(Firmware(mode=3), 'set_level', 'set_level.ok', tool='probe_run', parameters={'level': 40})
+        self.assertEqual((held['ok'], held['results'], held['transport_open_attempted'], self.records),
+                         (False, [], False, []), held)
+        self.assertEqual((held['error_code'], held['row']['holds']), ('condition_not_met', 'set_level.running'))
+
+    def test_pilot02_D19_a_row_behind_one_that_is_not_valid_is_not_sent(self):
+        # The firmware stops at the first row that holds. A row that is not valid cannot be tested for that, so a row
+        # after it is not sent; rows before it are tested as ever.
+        table = live_behaviour()
+        del table['operations']['set_level']['rows'][0]['description']    # `set_level.running`, in front of the rest.
+        del table['operations']['read_level']['rows'][1]['description']   # `read_level.ok`, behind `.running`.
+        result = self.call(Firmware(mode=3), 'set_level', 'set_level.ok', table=table, parameters={'level': 40})
+        self.assertEqual(result['row']['id'], 'set_level.ok')
+        self.assertIn('operations.set_level.rows.0', result['row']['refused'])
+        self.assertEqual(self.seen, [])
+        before = self.call(Firmware(mode=3), 'read_level', 'read_level.running', table=table)
+        self.assertEqual((before['row']['condition'], before['row']['mark']), ('met', 'agreed'), before)
+
+    def test_pilot02_D10_a_row_is_tested_on_a_live_call_never_on_a_replay(self):
+        from generative_driver.toolkit import call_tool
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            folder = root / 'model'
+            folder.mkdir()
+            (folder / 'model.json').write_text(json.dumps(dimmer()), encoding='utf-8')
+            (folder / 'behaviour.json').write_text(json.dumps(live_behaviour()), encoding='utf-8')
+            (root / 'replay.json').write_text('{}', encoding='utf-8')
+            result = call_tool('interface_execute', {'run_dir': str(root / 'run'), 'model_dir': str(folder),
+                                                     'operation': 'read_level', 'row': 'read_level.ok',
+                                                     'replay': str(root / 'replay.json')})
+        self.assertEqual((result['ok'], result['transport_open_attempted']), (False, False), result)
+        self.assertIn('replay', result['row']['refused'])
+
+    def test_pilot02_D11_the_device_tools_advertise_the_row_argument(self):
+        from generative_driver.toolkit import list_tools
+        tools = {tool['name']: tool for tool in list_tools()}
+        for name in ('interface_execute', 'probe_run'):
+            with self.subTest(tool=name):
+                self.assertIn('row', tools[name]['inputSchema']['properties'])
+                self.assertIn('behaviour.json', tools[name]['description'])
+
+
+class UnnamedCallTests(unittest.TestCase):
+    """A device call that names no row: when the device rejects the request or stays silent, the tool says which rows
+    of the table predict that answer for the call's parameters (part F)."""
+
+    call = RowCallTests.call
+
+    def test_pilot02_F1_a_rejection_or_silence_a_row_behind_a_state_test_predicts_is_named_with_its_rows(self):
+        for tool in ('interface_execute', 'probe_run'):
+            for operation, parameters, predicted in (
+                    ('set_level', {'level': 40}, {'answer': 'rejects', 'rows': ['set_level.running']}),
+                    ('sleep', {}, {'answer': 'silent', 'rows': ['sleep.running']})):
+                with self.subTest(tool=tool, operation=operation):
+                    result = self.call(Firmware(mode=3), operation, None, tool=tool, parameters=parameters)
+                    self.assertFalse(result['ok'], result)
+                    self.assertEqual(result.get('predicted'), predicted, result)
+                    self.assertNotIn(b'MODE?', self.seen)    # No row was named, so no condition is read.
+
+    def test_pilot02_F2_a_rejection_no_row_gives_for_the_calls_parameters_is_not_predicted(self):
+        table = live_behaviour()
+        del table['operations']['set_level']['rows'][0]    # Only a level below 10 is refused now.
+        result = self.call(Firmware(faults=('locked',)), 'set_level', None, table=table, parameters={'level': 40})
+        self.assertFalse(result['ok'], result)
+        self.assertNotIn('predicted', result)
+        low = self.call(Firmware(), 'set_level', None, table=table, parameters={'level': 5})
+        self.assertEqual(low.get('predicted'), {'answer': 'rejects', 'rows': ['set_level.low']}, low)
+
+    def test_pilot02_F3_a_row_that_surely_holds_ends_the_search_as_the_firmware_would_stop_there(self):
+        table = live_behaviour()
+        rows = table['operations']['set_level']['rows']
+        rows[1] = row('set_level.small', 'accepts', [['SET DONE']], parameters={'level': 9},
+                      when={'input': [{'parameter': 'level', 'operator': 'lt', 'value': 10}]})
+        rows.insert(2, row('set_level.locked', 'rejects', [['SET FAIL']], parameters={'level': 40},
+                           when={'unobservable': 'the lock flag at 0x20000010'}))
+        del rows[0]
+        small = self.call(Firmware(), 'set_level', None, table=table, parameters={'level': 5})
+        self.assertFalse(small['ok'], small)
+        self.assertNotIn('predicted', small)    # The table says a small level is accepted before the lock is tested.
+        locked = self.call(Firmware(faults=('locked',)), 'set_level', None, table=table, parameters={'level': 40})
+        self.assertEqual(locked.get('predicted'), {'answer': 'rejects', 'rows': ['set_level.locked']}, locked)
+
+    def test_pilot02_F13_a_rejection_only_a_row_that_never_applies_gives_is_not_predicted(self):
+        # The table accepts any mode but 4 before it tests for mode 3, so the row that rejects in mode 3 never applies:
+        # the device's rejection is not an answer the table gives.
+        table = live_behaviour()
+        table['operations']['set_level']['rows'].insert(0, row(
+            'set_level.first', 'accepts', [['SET DONE']], parameters={'level': 40},
+            when={'state': [{'observation': MODE, 'operator': 'ne', 'expected': 4}]}))
+        result = self.call(Firmware(mode=3), 'set_level', None, table=table, parameters={'level': 40})
+        self.assertFalse(result['ok'], result)
+        self.assertNotIn('predicted', result)
+
+    def test_pilot02_F14_a_rejection_a_row_gives_only_for_other_parameters_is_not_predicted(self):
+        # At level 40 the table accepts in mode 3 before it reaches the row that rejects in mode 3, so that row cannot
+        # be the one that answered this call. At another level it can.
+        table = live_behaviour()
+        table['operations']['set_level']['rows'].insert(0, row(
+            'set_level.held', 'accepts', [['SET DONE']], parameters={'level': 40},
+            when={'input': [{'parameter': 'level', 'operator': 'eq', 'value': 40}],
+                  'state': [{'observation': MODE, 'operator': 'eq', 'expected': 3}]}))
+        held = self.call(Firmware(mode=3), 'set_level', None, table=table, parameters={'level': 40})
+        self.assertFalse(held['ok'], held)
+        self.assertNotIn('predicted', held)
+        other = self.call(Firmware(mode=3), 'set_level', None, table=table, parameters={'level': 50})
+        self.assertEqual(other.get('predicted'), {'answer': 'rejects', 'rows': ['set_level.running']}, other)
+
+    def test_pilot02_F4_a_call_without_a_table_or_one_the_device_accepts_predicts_nothing(self):
+        refused = self.call(Firmware(mode=3), 'set_level', None, table=False, parameters={'level': 40})
+        self.assertFalse(refused['ok'], refused)
+        self.assertNotIn('predicted', refused)
+        accepted = self.call(Firmware(), 'set_level', None, parameters={'level': 40})
+        self.assertTrue(accepted['ok'], accepted)
+        self.assertNotIn('predicted', accepted)
 
 
 if __name__ == '__main__':

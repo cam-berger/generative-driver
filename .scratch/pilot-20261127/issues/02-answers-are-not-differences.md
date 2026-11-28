@@ -1,6 +1,6 @@
 # The driver reproduces the firmware's answers, tracked row by row
 
-Status: ready-for-agent
+Status: claimed
 
 Seams: configurator/workers (interpret output, gateway, difference rule, briefs); runtime/package (one pure check).
 Model format, package format and `preconditions` do not change.
@@ -248,3 +248,98 @@ A, then B with C (format and pure check), then E and F over recorded events, the
 The red tests pass and the engine, configurator and supplied-stage suites pass. A run whose probe meets a rejection
 the table predicts advances without a repair, and a model that prepends another task's command is sent back to
 interpret once.
+
+## Comments
+
+- 2026-11-28, implementing agent: parts A to G are implemented with their tests in the working tree of
+  `mdk/pilot-fixes`. Nothing is committed: the commit was declined in the session, so the "commit each" step is open.
+  No model run and no device run was made.
+  - Where it is: the table and its offline check, `row_call` and `predicted_answer` in
+    `src/interface_runtime/behaviour.py`; the shipped `behaviour_check.py`, the kit tools `behaviour_check` and
+    `behaviour_status` and the `row` argument in `_toolchain/`; the ledger in
+    `src/generative_driver/behaviour_ledger.py`; the difference rule, the ledger in the notes and the gateway's
+    `behaviour_status` in `configurator.py`; the brief texts in `device_answers.py`.
+  - Choices where the ticket left room, or differs from what was built:
+    1. A row's `replies` has the shape of a `replies.json` entry (`{"steps": [["SET FAIL"]]}`). The ticket's example
+       wrote `[{"lines": [...]}]`, which no other file uses.
+    2. A `rejects` or `silent` row for a value the model's declared range refuses before contact is listed as not
+       implemented and is no defect, so a model keeps its ranges. An `accepts` row like that is a defect.
+    3. The check runs when probe and ground are observed, where `model_validate` runs, not when probe is prepared:
+       its defects go back to interpret together with that stage's device differences, in one repair. The interpret
+       handoff's notes hold no ledger; `behaviour_changes` is in the notes of the first probe of the repaired model.
+    4. The device tools read the table: a result holds `row` when the call named one and `predicted` when it named
+       none and rows give the device's rejection or silence. The configurator takes both from its own record of the
+       result. A refused row is a finished call with `transport_open_attempted: false`, not a `tool.refused` event.
+    5. A condition that was not met never replaces `agreed` or `differed`. The ticket said the newest result wins.
+    6. `counts.not_tested` counts every row no call agreed or differed on, `condition_not_met` included.
+    7. A `device_answers` entry also has `source` and, when its probe record is handed on, `probe`. A named row that
+       agreed with a rejection or silence is listed too. A `probe_diff` over such a record is not a difference; the
+       ticket kept every `probe_diff` defect a difference, which would have repaired a predicted answer.
+    8. In task mode a handler writes a condition on device state as `unobservable`, and the cross-check turns it into
+       a `state` test where a read operation reports it.
+    9. Run status shows the counts for each stage as `stage_notes[].behaviour`.
+    10. The smoke's stand-in model ships a table (`resources/smoke/behaviour.json`), and the self-describing skill
+        asks for one, since a model handed on without a table spends one repair.
+  - Cost to know: every interpretation that writes no table spends one repair on it, then goes on with an open
+    question. Test fixtures that hand on a model now write its table.
+  - Not verified: whether a model writes a correct table from firmware (no model run); task mode with real workers;
+    a row call on a binary or USB device (the offline check has a binary case, the live calls are line devices);
+    the pilot rerun, which is the user's to start.
+- 2026-11-28, implementing agent: review of PR 50 (CodeRabbit), 14 findings; 13 fixed, each with a test.
+  - A row is tested on one connection where the channel resets the device when opened (`D17`): the condition
+    reads, the request and the effect reads no longer restart the device between them.
+  - An effect that could not be read back leaves the row unmarked (`D16`).
+  - The check reports, and no longer stops on, a test operator, an answer or a reply value of the wrong type
+    (`C21`); a row that an earlier row always takes first (`C22`); a reply the driver never asks for (`C23`); a
+    request two operations can both send inside their ranges, by sampling the ends of every range (`C24`). Matching
+    adjacent number fields stays within their ranges (`C25`).
+  - The emit handoff carries the ledger of the model and table emit was given (`E12`).
+  - Not changed: a repair that hands back the same model and table bytes keeps its marks. Marks belong to the two
+    digests, and the same bytes are the same model; a model with other bytes starts `not_tested` (`E11`).
+- 2026-11-28, user: keep the marks when a repair hands back the same model and table bytes. Pinned by
+  `test_pilot02_E13`.
+- 2026-11-28, implementing agent: second review of PR 50, three findings, all fixed with tests.
+  - The offline check and qualification refused every row of a model whose channel resets when opened: scripted
+    execution asked for no reset grant. It grants it now; no device is behind a script (`C26`).
+  - The other-task check tries every combination of the range ends, not one argument at a time (`C27`), and lists
+    an exchange with more combinations than it tries under `inconclusive` (`C28`).
+- 2026-11-28, implementing agent: `main` took PR 49, a second implementation of tickets 01 to 03 from the same base.
+  PR 50 merges `main` and keeps this implementation for every file both changed; each side's tests fail on the
+  other's code. Kept from PR 49: ADR 0012 (Proposed; ticket 04, step 1) and three findings of its review that held
+  here too, fixed with tests: the boot wait in scripted runs (`C29`), the bytes a USB exchange received before a
+  timeout (`test_pilot01_B14`), and the brief for a model without a table (`G1`).
+- 2026-11-28, implementing agent: third review of PR 50, two findings, both fixed with tests.
+  - A row is also found never to apply when an earlier row's tests are written differently but hold whenever its
+    own do, such as `mode != 4` before `mode == 3` (`C30`); a rejection only such a row gives is not predicted
+    (`F13`). Tests are compared one with one: what only several tests together give is not found.
+  - The other-task check tries each combination once, so none is left out when there are exactly as many as it
+    tries (`C31`).
+- 2026-11-28, implementing agent: fourth review of PR 50, sixteen findings on this ticket; twelve fixed with tests.
+  - A named row that stands after a row that is not valid is not sent: the table cannot say which applies first
+    (`D19`). Rows before the invalid one are tested as ever.
+  - The offline check sends a reply given as lines with the newline its step declares (`C32`), and matches a
+    request sent through a bytes field up to the parameter's `max_length`, not 64 bytes (`C33`).
+  - A table nested too deep to parse is one defect at its file (`B14`), and a task-mode repair takes such an
+    earlier table as absent (`B15`).
+  - `behaviour_changes` also lists the rows a repair `moved` among those it kept (`E14`).
+  - `behaviour_status` is refused while the model in the workspace is not the bytes assigned (`D20`).
+  - The repair brief no longer says to keep answered rows as they are: a predicted answer alone is no reason to
+    change a row, and a difference listed for the same row still is (`G3`).
+  - On a supplied device, probe gets the table bytes that were checked against their hash (`B12`), and emit gets
+    the table beside the model, so its handoff keeps the ledger (`B13`).
+  - Wording: a named call is not sent when another row applies; a condition the device cannot show does not hold
+    it back. `C25` now requires the check to pass, so it cannot pass without reaching the matcher.
+  - Not changed, with the reason on each review thread: each new table defect still starts a repair (part C: "each
+    defect is raised once per run"); a row's reply parameters are checked against its own input tests only; the
+    scripted worker's interpret handoff already carries `behaviour.json` beside `model.json`, and probe and ground
+    of a smoke run keep its ledger with no repair; `run_samples` is given the session's own model by its only
+    callers.
+- 2026-11-28, implementing agent: follow-up to the third review. A call that names no row is not read as answered by
+  a row that, for the call's own parameters, an earlier row always takes first, such as `mode == 3` behind
+  `level == 40 and mode == 3` at level 40 (`F14`). The table keeps the row: it applies at other levels.
+- 2026-11-28, implementing agent: follow-up to the fourth review. `behaviour_status` reads the configurator's own
+  copy of the assigned model, checked against the assignment, as a device call does: a table rewritten in the
+  workspace between that check and the tool's read is never reported (`D21`).
+- 2026-11-28, implementing agent: second follow-up to the fourth review. A task-mode repair reads the earlier table
+  within 1 MiB and takes one nested more than 64 levels deep as absent: such a table can parse and still be more
+  than a copy can follow, which stopped the repair (`B15`, second case).

@@ -2,13 +2,14 @@
 
 You are the last task of an interpretation that runs as tasks, each a fresh worker with small inputs. An inventory
 task listed the firmware's commands, one handler task per command wrote that command's operation, and the
-configurator assembled them into `model.json` and `replies.json`. Each handler saw only its own command. Check what
+configurator assembled them into `model.json`, `replies.json` and `behaviour.json`. Each handler saw only its own
+command. Check what
 spans commands and the consistency of the whole, and correct it.
 
 ## Inputs
 
-`model.json`, `replies.json` and `behaviour.json` are yours to change. Every other file here is a sealed input: read
-it and leave it unchanged. Changing one stops the run.
+`model.json`, `replies.json` and `behaviour.json` are yours to change; write `behaviour.json` when no handler listed
+a row. Every other file here is a sealed input: read it and leave it unchanged. Changing one stops the run.
 
 - `TASK.json`: this task and what it writes.
 - `VALIDATION.json`: the configurator's validation of the assembled model as a whole.
@@ -29,24 +30,27 @@ it and leave it unchanged. Changing one stops the run.
 
 ## Check
 
-- Behaviour that spans commands: a mode or state the firmware requires is a row of the behaviour table, never a command
-  to prepend (several exchanges belong in one operation only where the firmware itself splits the task into commands, as
-  arm, load, commit; never send another task's command so that a request succeeds). Also check settings that take effect
-  only after a commit, state one command leaves for the next, and replies that differ by mode; say in each operation's
-  `description` when the firmware rejects or ignores it.
+- Behaviour that spans commands: a mode the firmware requires before it accepts a command, a setting that takes effect
+  only after a commit, state one command leaves for the next, replies that differ by mode. Each is a row of
+  `behaviour.json`, as `INTERFACE_MODEL.md` describes them under "Behaviour table"; never prepend a command for it.
+  An operation sends the commands the firmware requires for its task and nothing else, and where the firmware rejects
+  or ignores the request the device's answer is the result. Never send a command that belongs to another task so that
+  a request succeeds: the caller owns that step.
 - Preconditions: no handler wrote one, because each saw one command, and the assembly left out any it found. Where the
   code or a handler's notes show that the device refuses an operation unless a read operation reports a given value,
   write the operation's `preconditions` as `INTERFACE_MODEL.md` describes them, and only there. In a repair,
   `previous-model/` shows the ones written before; a re-run operation keeps them.
+- The behaviour table: every operation has its rows, in the order its handler checks its conditions. A handler wrote
+  a condition on device state as `unobservable`, because it saw one command. Where a read operation of the model
+  reports that state, write it as a `state` test; leave it `unobservable` where none does.
 - Consistency: one framing, one line ending and one rejection reply across operations; the identity operation pins
   the firmware's name; the channel matches the evidence; every operation, parameter and output says what it means,
   with one wording and one unit for the same quantity across operations.
 - `VALIDATION.json`'s defects, and the notes' open questions.
 
-Change only what the code, the strings or the differences show. Review `behaviour.json` for conditions and effects
-that span commands. Then run `python3 validate.py .`, `python3 qualify.py . replies.json` and
-`python3 behaviour_check.py . behaviour.json`, and fix what they report. The validator's `advice` lists what is still
-undocumented.
+Change only what the code, the strings or the differences show. Then run `python3 validate.py .`,
+`python3 qualify.py . replies.json` and `python3 behaviour_check.py .`, and fix what they report. The validator's
+`advice` lists what is still undocumented.
 
 ## Write
 

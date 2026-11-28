@@ -34,9 +34,14 @@ FOLDER = 'interpret-tasks'
 MAX_COMMANDS = 64
 # What the configurator observed in acquisition, which the single worker gets and the inventory gets too.
 EVIDENCE = ('serial-listen.json', 'BINDING_CONTEXT.json')
-# What a handler task and the cross-check get of the single worker's kit: the model document, and the validator and
-# qualifier with the runtime they import.
+# What a handler task and the cross-check get of the single worker's kit: the model document, and the validator,
+# qualifier and behaviour-table check with the runtime they import.
 KIT = ('INTERFACE_MODEL.md', 'validate.py', 'qualify.py', 'behaviour_check.py', '_toolkit')
+# The behaviour table, which the configurator joins from the rows each fragment carries.
+BEHAVIOUR = 'behaviour.json'
+BEHAVIOUR_SCHEMA = 'interface-behaviour/1'
+# A table is read within the size its other readers allow. Its rows nest some ten levels; nothing valid nests 64.
+_TABLE_BYTES, _TABLE_DEPTH = 1048576, 64
 FRAGMENT_SCHEMA = 'interpret-fragment/1'
 RECORD_SCHEMA = 'interpret-task-record/1'
 
@@ -219,7 +224,8 @@ class _Attempt:
         """model.json and replies.json assembled from the inventory and the fragments, by name, and the whole model's
         validation (06-B8). Each kept fragment's operation is taken with its meanings and without preconditions. A
         fragment that does not validate on its own, or whose operation name is taken, is left out; the identity
-        command's sends the attempt to the single worker."""
+        command's sends the attempt to the single worker. The rows the kept fragments carry are joined into
+        behaviour.json; an operation whose fragment carries none is left out of it, for the cross-check to write."""
         identity = fragments[inventory['identity']]
         frame = {'schema': _schema(), 'device': inventory['device'], 'channel': inventory['channel'],
                  'identity': {'operation': identity['operation']}}
@@ -242,14 +248,9 @@ class _Attempt:
         model = _model(frame, kept)
         replies = {'schema': 'interface-replies/1',
                    'operations': {fragment['operation']: fragment['replies'] for fragment in kept}}
-        out = {'model.json': model, 'replies.json': _replies_schema(replies)}
-        if any(isinstance(fragment.get('behaviour'), list) for fragment in kept):
-            out['behaviour.json'] = {
-                'schema': 'interface-behaviour/1',
-                'operations': {fragment['operation']: {'rows': fragment['behaviour']}
-                               for fragment in kept if isinstance(fragment.get('behaviour'), list)},
-            }
-        return out, _validation(model)
+        table = {fragment['operation']: {'rows': fragment['rows']} for fragment in kept if _has_rows(fragment)}
+        return {'model.json': model, 'replies.json': _replies_schema(replies),
+                **({BEHAVIOUR: {'schema': BEHAVIOUR_SCHEMA, 'operations': table}} if table else {})}, _validation(model)
 
     def repair(self):
         """A repair from the previous attempt's final, cross-checked model: the handler task of each operation a
@@ -269,13 +270,13 @@ class _Attempt:
                 files['replies.json'] = json.loads((final / 'replies.json').read_text(encoding='utf-8'))
             else:
                 self.notes.append('The previous attempt\'s replies.json could not be read; it is treated as absent.')
-        if (final / 'behaviour.json').is_file():
-            try:
-                loaded_beh = json.loads((final / 'behaviour.json').read_text(encoding='utf-8'))
-                if isinstance(loaded_beh, dict) and isinstance(loaded_beh.get('operations'), dict):
-                    files['behaviour.json'] = loaded_beh
-            except (OSError, ValueError):
-                pass
+        if (final / BEHAVIOUR).is_file():
+            table = _previous_table(final / BEHAVIOUR)
+            if table is not None:
+                files[BEHAVIOUR] = table
+            else:
+                self.notes.append('The previous attempt\'s ' + BEHAVIOUR + ' could not be read; it is treated as '
+                                  'absent.')
         model, differences = files['model.json'], self.plan.get('differences') or []
         named = _named_operations(differences)
         frame = {'schema': _schema(), 'device': model.get('device'), 'channel': model.get('channel'),
@@ -344,7 +345,7 @@ class _Attempt:
             **{'notes/' + name + '.md': text for name, text in self.task_notes.items()},
             'TASKS.json': self.tasks_json, **self.kit(), **(repair or {}), **documents,
             'TASK.json': {'schema': 'interpret-task/1', 'kind': 'cross-check', 'repair': bool(repair),
-                          'writes': ['model.json', 'replies.json', 'behaviour.json', 'NOTES.md'], **entry}},
+                          'writes': ['model.json', 'replies.json', BEHAVIOUR, 'NOTES.md'], **entry}},
             editable=assembled, with_seal=True)
         try:
             defects = _validation(json.loads((workspace / 'model.json').read_text(encoding='utf-8')))['defects']
@@ -505,7 +506,8 @@ def _read_inventory(path):
 
 def _read_fragment(path):
     """A handler task's fragment.json and None, or None and why it cannot be used. A fragment holds its operation, the
-    operation as it stands in the model, its provenance and its replies; anything else a worker writes is ignored."""
+    operation as it stands in the model, its provenance and its replies, and the `rows` of its operation's behaviour
+    when it lists them; anything else a worker writes is ignored."""
     try:
         fragment = json.loads(Path(path).read_text(encoding='utf-8'))
     except FileNotFoundError:
@@ -521,6 +523,12 @@ def _read_fragment(path):
     if not isinstance(fragment['replies'].get('steps'), list):
         return None, 'fragment.json replies lacks a steps list'
     return fragment, None
+
+
+def _has_rows(fragment):
+    """Whether a fragment carries rows of its operation's behaviour. The table's check judges them; this only tells a
+    list from its absence."""
+    return isinstance(fragment.get('rows'), list)
 
 
 def _identity_first(inventory):
@@ -551,8 +559,9 @@ def _about(entry, name):
 
 
 def _replaced(files, fragments):
-    """The previous final files with each re-run operation's model entry, provenance and replies in place of its own.
-    The operation comes with its meanings, under the preconditions the previous final model has for it."""
+    """The previous final files with each re-run operation's model entry, provenance, replies and behaviour rows in
+    place of its own. The operation comes with its meanings, under the preconditions the previous final model has for
+    it. A re-run fragment without rows leaves the operation's previous rows."""
     files = copy.deepcopy(files)
     model = files['model.json']
     for name, fragment in fragments.items():
@@ -564,13 +573,36 @@ def _replaced(files, fragments):
                                + fragment['provenance'])
         if isinstance((files.get('replies.json') or {}).get('operations'), dict):
             files['replies.json']['operations'][name] = fragment['replies']
-        if isinstance(fragment.get('behaviour'), list):
-            if not isinstance((files.get('behaviour.json') or {}).get('operations'), dict):
-                files['behaviour.json'] = {'schema': 'interface-behaviour/1', 'operations': {}}
-            files['behaviour.json']['operations'][name] = {'rows': fragment['behaviour']}
+        if _has_rows(fragment):
+            files.setdefault(BEHAVIOUR, {'schema': BEHAVIOUR_SCHEMA, 'operations': {}})
+            files[BEHAVIOUR]['operations'][name] = {'rows': fragment['rows']}
     if 'replies.json' in files:
         files['replies.json'] = _replies_schema(files['replies.json'])
     return files
+
+
+def _deeper(value, limit):
+    """Whether the JSON `value` nests objects and lists more than `limit` deep. Each level is walked in turn, so the
+    depth of the value never becomes a depth of calls."""
+    level = [value]
+    for _ in range(limit):
+        level = [inner for item in level if isinstance(item, (dict, list))
+                 for inner in (item.values() if isinstance(item, dict) else item)]
+    return any(isinstance(item, (dict, list)) for item in level)
+
+
+def _previous_table(path):
+    """The behaviour table an earlier attempt handed on, or None when it cannot be used: it cannot be read, exceeds
+    the size every reader of a table allows, is no table by its outline, or nests deeper than any table does. A table
+    nested that deep may parse and still be more than a copy of it can follow."""
+    try:
+        with open(path, 'rb') as stream:
+            raw = stream.read(_TABLE_BYTES + 1)
+        table = json.loads(raw) if len(raw) <= _TABLE_BYTES else None
+    except (OSError, ValueError, RecursionError):    # RecursionError: nested too deep to parse.
+        return None
+    usable = isinstance(table, dict) and isinstance(table.get('operations'), dict) and not _deeper(table, _TABLE_DEPTH)
+    return table if usable else None
 
 
 def _replies_problem(path):
@@ -598,9 +630,9 @@ def _replies_schema(replies):
 
 def _validation(model):
     """The model's validation as the workers' validate.py gives it; a fragment's malformed JSON is a defect too."""
-    from interface_runtime.qualify import validate_candidate
+    from interface_runtime.engine import validate_model
     try:
-        return validate_candidate(model)
+        return validate_model(model)
     except Exception as error:  # A worker wrote the model: whatever it trips over is a defect of the model.
         return {'ok': False, 'defects': [{'where': 'model', 'what': type(error).__name__ + ': ' + str(error)[:200]}]}
 

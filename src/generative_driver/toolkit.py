@@ -18,7 +18,7 @@ _MODULE_TOOLS = {
                 "acquire_bus_scan", "acquire_register_sweep", "acquire_stm32_flash"),
     "documents": ("acquire_document",),
     "bench": ("bus_prepare",),
-    "interpret": ("interpret_run", "interpret_collect", "model_validate"),
+    "interpret": ("interpret_run", "interpret_collect", "model_validate", "behaviour_check", "behaviour_status"),
     "probe": ("probe_run", "probe_diff"),
     "emit": ("emit_package", "emit_check", "emit_test_live"),
     "interface": ("interface_describe", "interface_execute", "model_qualify"),

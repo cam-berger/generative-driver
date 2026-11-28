@@ -34,7 +34,9 @@ def _parameter_value(value, parameter):
         return value
     if kind in ('integer', 'number'):
         numeric_value(value)
-        if kind == 'integer':
+        if kind == 'integer' and type(value) is not int:
+            # A whole-valued float is that integer, as `affine_value` converts one: a client may send its numbers
+            # as floats (.scratch/pilot-20261127/issues/03-number-inputs.md).
             if value != int(value):
                 raise ValueError('Integer parameter requires exact conversion')
             value = int(value)

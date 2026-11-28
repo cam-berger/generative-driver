@@ -116,7 +116,7 @@ The verdict is accepted once, for a `completed` run with nothing uncertain that 
 
 `events` and `result` each take `run_id`. `status` takes a `run_id` or a `request_id`: the `request_id` of a `start` finds the run that `start` made, and asking starts nothing. With both, the `run_id` is used. A `run_id` the service does not know is refused, and a `request_id` that started no run is refused with `Unknown request_id`.
 
-- `status` gives the run's `status`, `stage`, `reason` and `outcome_category`, whether an effect is uncertain (`uncertain_effect`), whether a worker is still stopping (`stopping`), the final verdict as `equivalence`, null until one is recorded, and the latest notes of each stage (`stage_notes`).
+- `status` gives the run's `status`, `stage`, `reason` and `outcome_category`, whether an effect is uncertain (`uncertain_effect`), whether a worker is still stopping (`stopping`), the final verdict as `equivalence`, null until one is recorded, and the latest notes of each stage (`stage_notes`); a stage whose notes hold a behaviour ledger shows its counts as `behaviour` (`listed`, `implemented`, `agreed`, `differed`, `not_tested`).
 - `events` gives up to 500 events after the cursor `after`, each with `id`, `kind`, `data` and `time`, and the next `cursor`.
 - `result` gives what `status` gives, the run's records, which are `worker_reports`, `accepted_handoffs`, `evaluator_verdicts` and `progress`, the `client_record` of the `start`, as it was sent, and `request`, the params of the `start` as the service received them. A run that an earlier version stored without its request has no `request`.
 

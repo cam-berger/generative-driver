@@ -99,6 +99,20 @@ class OneFormatTests(unittest.TestCase):
             handed = next(Path(a) for a in checked['artifacts'] if Path(a).name == 'model.json')
             self.assertEqual(json.loads(handed.read_text(encoding='utf-8')), model)
 
+    def test_pilot02_B9_the_interpret_handoff_of_a_run_on_a_supplied_device_carries_the_behaviour_table(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prepared = prepare_stage('interpret', root / 'run', root / 'worker')
+            self.addCleanup(__import__('shutil').rmtree, Path(prepared['work_dir']).parent, True)
+            workspace = Path(prepared['work_dir'])
+            (workspace / 'model.json').write_text(json.dumps(example_model()), encoding='utf-8')
+            table = json.dumps({'schema': 'interface-behaviour/1', 'operations': {}})
+            (workspace / 'behaviour.json').write_text(table, encoding='utf-8')
+            checked = observe_stage('interpret', root / 'run', workspace, {'status': 'completed'})
+            handed = {Path(a).name: Path(a) for a in checked['artifacts']}
+            self.assertEqual(sorted(handed), ['behaviour.json', 'model.json'])
+            self.assertEqual(handed['behaviour.json'].read_text(encoding='utf-8'), table)
+
 
 if __name__ == '__main__':
     unittest.main()
@@ -162,50 +176,3 @@ class QualificationNoteTests(unittest.TestCase):
             self.assertEqual((checks['sealed_inputs'], checks['predicted_reply_qualification']), (True, False))
             for key in ('ok', 'stop', 'route', 'fault', 'feedback', 'evaluator'):
                 self.assertNotIn(key, checked)
-
-
-class ReproduceFirmwareBriefTests(unittest.TestCase):
-    def test_02_A_interpret_and_repair_briefs_reproduce_firmware_answers(self):
-        from generative_driver.toolkit import resources_root
-        from generative_driver.supplied import candidate_context
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            first = prepare_stage('interpret', root / 'run', root / 'first')
-            repaired = prepare_stage('interpret', root / 'run', root / 'repair',
-                                     options={'revision': 1, 'feedback': {'defects': []}})
-            for prepared in (first, repaired):
-                self.addCleanup(__import__('shutil').rmtree, Path(prepared['work_dir']).parent, True)
-            brief = (Path(first['work_dir']) / 'BRIEF.md').read_text(encoding='utf-8')
-            self.assertIn('never send a command that belongs to another task', brief.lower())
-            self.assertIn('description', brief)
-            self.assertNotIn('including multiple exchanges when needed', brief)
-            repair_ctx = json.loads((Path(repaired['work_dir']) / 'REPAIR_CONTEXT.json').read_text(encoding='utf-8'))
-            self.assertIn('table predicts', repair_ctx['evidence_policy'].lower())
-            self.assertIn('keep the operation', repair_ctx['evidence_policy'].lower())
-        handler = (resources_root() / 'interpret_tasks' / 'HANDLER.md').read_text(encoding='utf-8')
-        cross = (resources_root() / 'interpret_tasks' / 'CROSS_CHECK.md').read_text(encoding='utf-8')
-        for text in (handler, cross):
-            self.assertIn('behaviour table', text.lower())
-            self.assertIn('never', text.lower())
-        self.assertNotIn('modes the firmware must be put in first', cross.lower())
-        # Also verify the generic configurator repair context text directly via a prepared repair workspace.
-        from generative_driver.configurator import Controller
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            source = root / 'image.bin'
-            source.write_bytes(b'toy firmware')
-            cfg = Controller(root / 'home')
-            run_dir = root / 'run'
-            ws = root / 'ws'
-            ws.mkdir()
-            spec = {'goal': 'Recover interface', 'effects': ['read'], '_revision': 1,
-                    '_feedback': [{'source': 'probe_run', 'operation': 'op', 'error': {'code': 'execution_error'}}],
-                    'inputs': {'image.bin': str(source)}}
-            accepted = [{'stage': 'acquire', 'revision': 0,
-                         'artifacts': [{'path': str(source), 'sha256': hashlib.sha256(source.read_bytes()).hexdigest()}]}]
-            prep = cfg._prepare(spec, 'interpret', run_dir, ws, accepted)
-            self.addCleanup(__import__('shutil').rmtree, Path(prep['work_dir']).parent, True)
-            generic_ctx = json.loads((Path(prep['work_dir']) / 'REPAIR_CONTEXT.json').read_text(encoding='utf-8'))
-            combined = (generic_ctx.get('feedback_meaning', '') + ' ' + generic_ctx.get('instructions', '')).lower()
-            self.assertIn('table predicts', combined)
-            self.assertIn('keep the operation', combined)

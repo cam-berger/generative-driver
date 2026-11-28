@@ -48,8 +48,16 @@ def _require(condition, message):
         raise QualifyError(message)
 
 
-def _rejection_lines(step, prefix):
-    """Smallest declared error prefix/completion witness within `max_lines` and `max_bytes`."""
+def _rejection_lines(step, prefix, newline=b'\n'):
+    """Smallest declared error prefix/completion witness, without invented message text, within the step's
+    `max_lines` and, ended with `newline`, its `max_bytes`: where a bound leaves no room for a separate completion
+    line, the rejection line is the reply."""
+    lines = _rejection_witness(step, prefix)[:step['rx'].get('max_lines', 4096)]
+    size = lambda lines: sum(len(line.encode('utf-8')) + len(newline) for line in lines)
+    return lines[:1] if size(lines) > step['rx']['max_bytes'] >= size(lines[:1]) else lines
+
+
+def _rejection_witness(step, prefix):
     form, completion = next(iter(step['rx']['end'].items()))
     if form == 'line_equals':
         if completion.startswith(prefix):
@@ -65,36 +73,7 @@ def _rejection_lines(step, prefix):
             return [prefix[:len(prefix) - len(token)] + completion]
         if token.split(None, 1)[0] == completion:
             return [prefix]
-    if step['rx'].get('max_lines', 4096) < 2:
-        return [prefix]
-    nl = 1 if step['rx'].get('newline') == 'lf' else 2
-    if len(prefix.encode('ascii')) + len(completion.encode('ascii')) + 2 * nl > step['rx']['max_bytes']:
-        return [prefix]
     return [prefix, completion]
-
-
-def validate_candidate(model):
-    """Candidate response fitness, beyond structural validity; never opens a device.
-
-    Raw execution keeps structural validation so a deliberately wrong, bounded model
-    can still be measured. Generation and managed dispatch reject contradictory replies.
-    """
-    checked = validate_model(model)
-    if not checked['ok']:
-        return checked
-    defects = []
-    for name, operation in model['operations'].items():
-        for index, step in enumerate(operation['steps']):
-            if step['op'] != 'exchange' or step['rx']['mode'] != 'lines':
-                continue
-            newline_bytes = 2 if step['rx'].get('newline') == 'crlf' else 1
-            for prefix in step.get('expect', {}).get('reject_line_prefix', []):
-                if len(prefix.encode('ascii')) + newline_bytes > step['rx']['max_bytes']:
-                    defects.append({'where': f'operations.{name}.steps.{index}.rx.max_bytes',
-                        'what': 'max_bytes cannot capture the declared rejection line; '
-                                'allow at least the longest reject_line_prefix plus its newline'})
-                    break
-    return {**checked, 'ok': not defects, 'defects': defects}
 
 
 def _exchange_steps(operation):
@@ -200,8 +179,8 @@ def _reject_prefix(step):
     return (rejects[0], True) if rejects else ('Error:', False)
 
 
-def fault_reply(lines, fault, step, decoders, capture):
-    """Return (lines, applicable, note) for one fault against one positive reply."""
+def fault_reply(lines, fault, step, decoders, capture, newline=b'\n'):
+    """Return (lines, applicable, note) for one fault against one positive reply; `newline` ends each line sent."""
     completion = _completion(lines)
     if fault == 'unrelated':
         return ['UNRELATED_DEVICE', completion], True, ''
@@ -227,7 +206,7 @@ def fault_reply(lines, fault, step, decoders, capture):
         return [''], True, 'the only line emptied'
     if fault == 'error':
         prefix, declared = _reject_prefix(step)
-        lines = (_rejection_lines(step, prefix) if step['rx']['mode'] == 'lines'
+        lines = (_rejection_lines(step, prefix, newline) if step['rx']['mode'] == 'lines'
                  else [prefix + ' synthetic rejected request', completion])
         return lines, True, ('' if declared else 'model declares no reject_line_prefix; generic Error: used')
     if fault == 'malformed':
@@ -498,11 +477,11 @@ class ScriptedUSBTransport(_USB):
     bound as capacity and ScriptedUSB splits delivery at the requested chunk size;
     the physical packet-size rule is exercised by transport tests and live opens.
     """
-    def exchange(self, tx, rx, timeout_ms, reject_line_prefix=()):
+    def exchange(self, tx, rx, timeout_ms, rejects=()):
         self.device.frame_exhausted = False
         if self.in_endpoint is not None:
             self.packet_size[self.in_endpoint] = rx['max_bytes'] if rx['mode'] == 'frame' else 1
-        return super().exchange(tx, rx, timeout_ms, reject_line_prefix)
+        return super().exchange(tx, rx, timeout_ms, rejects)
 
 
 class ScriptedSerial:
@@ -586,6 +565,11 @@ class ScriptedStream:
         serial = ScriptedSerial(self)
         stream = _Stream(serial, 'uart')
         serial.stream = stream
+        boot = channel.get('boot')
+        if boot:
+            # A device prints its boot line when its port opens; the script does so too, or every run would wait
+            # out the boot timeout before its first request.
+            stream.buffer.extend((boot['line_prefix'] + '\n').encode('utf-8'))
         self.serials.append(serial)
         self.streams.append(stream)
         return stream
@@ -601,8 +585,9 @@ class ScriptedStream:
                 'attempted_tx': self.attempted_tx, 'fault_applied': self.fault_applied}
 
 
-def _script(model, replies, operation, parameters, newline, fault=None, fault_phase=None):
-    """(raw bytes, fault) per exchange, identity first; the fault lands on the phase's first exchange.
+def _script(model, replies, operation, parameters, newline, fault=None, fault_phase=None, declared=False):
+    """(raw bytes, fault) per exchange, identity first; the fault lands on the phase's first exchange. Lines end with
+    `newline`, or with CRLF at a step that declares it when `declared` is set.
     On a usb channel each entry also says whether the step receives, and a `padded` diagnostic pads every
     up_to reply to its bound."""
     identity = model['identity']['operation']
@@ -643,18 +628,21 @@ def _script(model, replies, operation, parameters, newline, fault=None, fault_ph
                 script.append((raw, applied))
                 continue
             if applied is not None:
-                lines, applicable, _ = fault_reply(lines, applied, step, op['outputs'], step.get('capture'))
+                lines, applicable, _ = fault_reply(lines, applied, step, op['outputs'], step.get('capture'), newline)
                 if not applicable:
                     return None, expected_tx
-            raw = b'' if applied in ('timeout', 'disconnect') else newline.join(s.encode('ascii') for s in lines) + newline
+            end = b'\r\n' if declared and step['rx'].get('newline') == 'crlf' else newline
+            raw = b'' if applied in ('timeout', 'disconnect') else end.join(s.encode('ascii') for s in lines) + end
             script.append((raw, applied))
     return script, expected_tx
 
 
 def _execute(model, operation, parameters, factory):
+    """One execution over a scripted transport `factory`. Every effect is granted, the reset a channel that resets
+    when opened asks for included: no device is behind the script, so nothing is written, moved or restarted."""
     with patch.object(transport_module, 'time', SimpleNamespace(monotonic=lambda: 0.0)):
         return execute(model, operation, parameters, transport_factory=factory, delay_fn=lambda _: None,
-                       allow_effects=('write', 'actuate'))
+                       allow_effects=('write', 'actuate', 'reset'))
 
 
 def run_case(model, replies, operation, parameters, framing, chunk_bytes, fault=None, fault_phase=None):
@@ -693,7 +681,7 @@ def run_case(model, replies, operation, parameters, framing, chunk_bytes, fault=
             faulted = identity if fault_phase == 'identity' else operation
             exchanges = _exchange_steps(model['operations'][faulted])
             if exchanges and exchanges[0]['rx']['mode'] == 'lines':
-                # A declared device rejection must be received as a completed rejection reply.
+                # A declared device rejection must be received whole, as the device's reply.
                 # Hitting a receive limit rejects bytes too, but does not handle the error reply.
                 entry = result['transcript'][-1] if result['transcript'] else {}
                 supplied = script[0 if fault_phase == 'identity' else identity_count][0]
@@ -793,7 +781,7 @@ def operation_suite(model, replies, name):
 
 def qualify(model, replies):
     """Full suite. Raises QualifyError for an invalid model or fixture; never opens hardware."""
-    checked = validate_candidate(model)
+    checked = validate_model(model)
     _require(checked['ok'], 'candidate model is not valid: ' + json.dumps(checked['defects']))
     model = copy.deepcopy(model)
     validate_replies(model, replies)

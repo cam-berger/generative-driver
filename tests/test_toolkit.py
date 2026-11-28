@@ -810,9 +810,9 @@ print(json.dumps(call_tool('usage_record',json.loads(sys.argv[1]))))
             self.assertEqual((Path(prepared["workspace"]) / "image.bin").read_bytes(), bytes(range(64)))
 
     def test_01_B4_no_stage_names_a_tool_the_tool_list_does_not_hold(self):
-        from generative_driver.configurator import MANAGED_TOOLS, STAGE_TOOLS
+        from generative_driver.configurator import STAGE_TOOLS
         from generative_driver.toolkit import list_tools
-        listed = {tool["name"] for tool in list_tools()} | set(MANAGED_TOOLS)
+        listed = {tool["name"] for tool in list_tools()}
         unlisted = {stage: [name for name in tools if name not in listed] for stage, tools in STAGE_TOOLS.items()}
         self.assertEqual(unlisted, {stage: [] for stage in STAGE_TOOLS})
         self.assertEqual(STAGE_TOOLS["interpret"], ["model_validate", "ghidra_run", "image_map_check"])

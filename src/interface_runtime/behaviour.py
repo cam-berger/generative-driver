@@ -1,912 +1,636 @@
-"""Behaviour table format and offline verification for interface models.
+"""The behaviour table of an interface model (`interface-behaviour/1`) and its offline check.
 
-Tracks each operation's firmware answers (`accepts`, `rejects`, `silent`) row by row under
-`interface-behaviour/1` (`.scratch/pilot-20261127/spec.md`, ticket 02). Pure and offline: needs no
-device and reads no truth.
-"""
-import copy
+Decision of the user, 2026-11-28 (`.scratch/pilot-20261127/spec.md`): what the firmware does when it says no is
+tracked formally, not in notes. The table lists, for each operation, every answer the firmware's code can give: one
+row for each condition, in the order the handler checks them, so the first row whose `when` holds applies. An answer
+is `accepts`, `rejects` (a reply the model declares as an error) or `silent` (nothing before the deadline).
+
+`behaviour_check` needs no device and reads no truth. It says whether the table is listed (valid against its model),
+whether each row is implemented (the model's own engine, given the row's replies, reports the row's answer) and
+whether an operation sends another task's command. `answer_of` reads the answer out of one execution result, the same
+way wherever a row is checked. `row_call` is one device call that names a row: it reads the conditions of the row
+and of those before it on the device, does not send the request when another row applies, and says whether the
+device answered as the row predicts.
+`predicted_answer` reads a call that named no row: which rows give the answer the device gave."""
 import itertools
+import json
 import math
 import struct
 
 from . import checks, meanings
-from .engine import (
-    _FORMATS,
-    _LENGTH_FORMATS,
-    ModelError,
-    _arguments,
-    _encode,
-    execute,
-    validate_model,
-)
-from .qualify import (
-    STREAM_CHANNELS,
-    ScriptedStream,
-    _exchange_steps,
-    _receive_bound,
-    default_parameters,
-)
-from .transports import TransportError
+from .engine import ModelError, _FORMATS, _LENGTH_FORMATS, _arguments, _encode, validate_model
+from .qualify import ScriptedStream, _exchange_steps, _execute, _receive_bound, _script, default_parameters
 
 SCHEMA = 'interface-behaviour/1'
 ANSWERS = ('accepts', 'rejects', 'silent')
-STATE_OPS = ('eq', 'ne')
-INPUT_OPS = ('lt', 'le', 'gt', 'ge', 'eq', 'ne')
-ROW_FIELDS = frozenset({'id', 'when', 'answer', 'effect', 'replies', 'evidence_refs', 'description'})
-MAX_ROWS_PER_OP = 64
-MAX_TESTS = 32
-MAX_EFFECTS = 32
-MAX_EVIDENCE_REFS = 128
+_STATE_OPERATORS = {'eq': lambda seen, wanted: seen == wanted, 'ne': lambda seen, wanted: seen != wanted}
+_INPUT_OPERATORS = {**_STATE_OPERATORS,
+                    'lt': lambda value, bound: value < bound, 'le': lambda value, bound: value <= bound,
+                    'gt': lambda value, bound: value > bound, 'ge': lambda value, bound: value >= bound}
+_ROW = ('id', 'when', 'answer', 'effect', 'replies', 'evidence_refs', 'description')
+_SAID = {'accepts': 'accepts', 'rejects': 'rejects', 'silent': 'reports silence'}
+_LIMIT = 64
 
 
-def _is_nonblank_str(value, limit=8192):
-    return type(value) is str and bool(value.strip()) and len(value) <= limit
+class _Defect(ValueError):
+    def __init__(self, where, what):
+        super().__init__(what)
+        self.where = where
 
 
-def _is_row_id(value):
-    return (type(value) is str and 1 <= len(value) <= 128 and value.isascii()
-            and all(33 <= ord(c) < 127 for c in value))
+def _need(condition, where, what):
+    if not condition:
+        raise _Defect(where, what)
 
 
-def _is_finite_number(value):
-    try:
-        return type(value) in (int, float) and math.isfinite(value)
-    except OverflowError:
-        return False
+def _text(value):
+    return type(value) is str and bool(value.strip())
 
 
-def _is_even_hex(value):
-    return (type(value) is str and len(value) % 2 == 0
-            and all(c in '0123456789abcdefABCDEF' for c in value))
+def _number(value):
+    return type(value) in (int, float) and value == value and abs(value) != float('inf')
 
 
-def _is_silent_step(entry):
-    return entry is None or (type(entry) is dict and entry == {'silent': True})
-
-
-def _check_observation(model, obs, where, defects):
-    """Validate an observation `{operation, parameters, output}` and return its output decoder or None."""
-    if type(obs) is not dict or set(obs) != {'operation', 'parameters', 'output'}:
-        defects.append({'where': where, 'what': 'observation must have exact keys operation, parameters, output'})
-        return None
-    op_name = obs['operation']
-    op = model['operations'].get(op_name) if type(op_name) is str else None
-    if op is None:
-        defects.append({'where': where + '.operation', 'what': f'unknown observation operation: {op_name!r}'})
-        return None
-    if op['effect'] != 'read' or op.get('preconditions'):
-        defects.append({'where': where + '.operation',
-                        'what': f'observation operation must be a read without preconditions: {op_name}'})
-        return None
-    params = obs['parameters']
-    if type(params) is not dict:
-        defects.append({'where': where + '.parameters', 'what': 'observation parameters must be an object'})
-        return None
-    try:
-        _arguments(op['parameters'], params)
-    except ModelError as exc:
-        defects.append({'where': where + '.parameters', 'what': f'invalid observation parameters: {exc}'})
-        return None
-    output = obs['output']
-    if type(output) is not str or output not in op['outputs']:
-        defects.append({'where': where + '.output',
-                        'what': f'unknown observation output for {op_name}: {output!r}'})
-        return None
-    return op['outputs'][output]
-
-
-def _check_step_reply(entry, step, usb, where, defects):
-    """Validate one non-silent reply entry in `row['replies']['steps']`."""
-    if usb:
-        if type(entry) is not dict or set(entry) != {'hex'} or not _is_even_hex(entry['hex']):
-            defects.append({'where': where, 'what': 'USB reply must be {"hex": "<even hex>"}'})
-            return
-        bound = _receive_bound(step['rx'])
-        if bool(entry['hex']) != (bound > 0):
-            defects.append({'where': where, 'what': 'USB reply hex must be nonempty iff receive bound > 0'})
-            return
-        if len(entry['hex']) // 2 > bound:
-            defects.append({'where': where, 'what': f'USB reply exceeds receive bound {bound}'})
-        return
-    if type(entry) is dict and set(entry) == {'hex'}:
-        if not entry['hex'] or not _is_even_hex(entry['hex']):
-            defects.append({'where': where, 'what': 'hex reply must be nonempty even hexadecimal'})
-        return
-    if step['rx']['mode'] == 'frame':
-        defects.append({'where': where, 'what': 'frame receive step requires a {"hex": ...} reply'})
-        return
-    lines = entry['lines'] if type(entry) is dict and set(entry) == {'lines'} else entry
-    if type(lines) is not list or not 1 <= len(lines) <= 4096:
-        defects.append({'where': where, 'what': 'reply must be {"lines": [...]}, a line list, or {"hex": ...}'})
-        return
-    for line in lines:
-        if type(line) is not str or not line.isascii() or '\n' in line or '\r' in line:
-            defects.append({'where': where, 'what': 'reply lines must be ASCII text without terminators'})
-            return
-
-
-def validate_behaviour(model, table):
-    """Check `table` against `interface-behaviour/1` and `model`; return `(defects, valid_rows)`."""
-    checked = validate_model(model)
-    if not checked['ok']:
-        return list(checked['defects']), []
-    defects = []
-    if type(table) is not dict or set(table) != {'schema', 'operations'}:
-        return [{'where': 'behaviour', 'what': f'table must be an object with schema and operations only'}], []
-    if table['schema'] != SCHEMA:
-        return [{'where': 'behaviour.schema', 'what': f'expected {SCHEMA}, got: {table["schema"]!r}'}], []
-    operations = table['operations']
-    if type(operations) is not dict:
-        return [{'where': 'behaviour.operations', 'what': 'operations must be an object'}], []
-
-    model_ops = model['operations']
-    usb = model['channel']['type'] == 'usb'
-    for name in model_ops:
-        if name not in operations:
-            defects.append({'where': f'operations.{name}', 'what': f'operation missing from behaviour table: {name}'})
-    for name in operations:
-        if name not in model_ops:
-            defects.append({'where': f'operations.{name}', 'what': f'unknown operation in behaviour table: {name}'})
-
-    seen_ids = set()
-    valid_rows = []
-    identity = model['identity']['operation']
-    identity_has_accepts = False
-
-    for op_name in model_ops:
-        if op_name not in operations:
-            continue
-        op = model_ops[op_name]
-        entry = operations[op_name]
-        op_where = f'operations.{op_name}'
-        if type(entry) is not dict or set(entry) != {'rows'}:
-            defects.append({'where': op_where, 'what': 'operation entry must hold only rows'})
-            continue
-        rows = entry['rows']
-        if type(rows) is not list or not 1 <= len(rows) <= MAX_ROWS_PER_OP:
-            defects.append({'where': op_where + '.rows',
-                            'what': f'operation must declare 1..{MAX_ROWS_PER_OP} rows'})
-            continue
-        exchanges = _exchange_steps(op)
-        for index, row in enumerate(rows):
-            rwhere = f'{op_where}.rows.{index}'
-            before = len(defects)
-            if type(row) is not dict or set(row) != ROW_FIELDS:
-                defects.append({'where': rwhere, 'what': 'row must hold id, when, answer, effect, replies, evidence_refs, description'})
-                continue
-            row_id = row['id']
-            if not _is_row_id(row_id):
-                defects.append({'where': rwhere + '.id', 'what': f'invalid row id: {row_id!r}'})
-            elif row_id in seen_ids:
-                defects.append({'where': rwhere + '.id', 'what': f'duplicate row id: {row_id}'})
-            else:
-                seen_ids.add(row_id)
-                rwhere = f'{op_where}.behaviour.{row_id}'
-            answer = row['answer']
-            if answer not in ANSWERS:
-                defects.append({'where': rwhere + '.answer', 'what': f'answer must be accepts, rejects or silent: {answer!r}'})
-            if not _is_nonblank_str(row['description']):
-                defects.append({'where': rwhere + '.description', 'what': 'description must be non-blank text'})
-            refs = row['evidence_refs']
-            if (type(refs) is not list or not 1 <= len(refs) <= MAX_EVIDENCE_REFS
-                    or not all(_is_nonblank_str(r, 2048) for r in refs)):
-                defects.append({'where': rwhere + '.evidence_refs',
-                                'what': 'evidence_refs must be a nonempty list of non-blank strings'})
-            # Validate `when`.
-            when = row['when']
-            if type(when) is not dict or set(when) - {'state', 'input', 'unobservable'}:
-                defects.append({'where': rwhere + '.when', 'what': 'when allows only state, input, unobservable'})
-            else:
-                if 'state' in when:
-                    tests = when['state']
-                    if type(tests) is not list or len(tests) > MAX_TESTS:
-                        defects.append({'where': rwhere + '.when.state', 'what': f'state must be a list of at most {MAX_TESTS} tests'})
-                    else:
-                        for t_idx, test in enumerate(tests):
-                            twhere = f'{rwhere}.when.state.{t_idx}'
-                            if type(test) is not dict or set(test) != {'observation', 'operator', 'expected'}:
-                                defects.append({'where': twhere, 'what': 'state test needs observation, operator, expected'})
-                                continue
-                            if test['operator'] not in STATE_OPS:
-                                defects.append({'where': twhere + '.operator', 'what': f'invalid state operator: {test["operator"]!r}'})
-                            decoder = _check_observation(model, test['observation'], twhere + '.observation', defects)
-                            if decoder is not None:
-                                try:
-                                    meanings.check_value(test['expected'],
-                                                         decoder.get('value', meanings.default_value(decoder['kind'])),
-                                                         'expected')
-                                except ValueError as exc:
-                                    defects.append({'where': twhere + '.expected', 'what': str(exc)})
-                if 'input' in when:
-                    tests = when['input']
-                    if type(tests) is not list or len(tests) > MAX_TESTS:
-                        defects.append({'where': rwhere + '.when.input', 'what': f'input must be a list of at most {MAX_TESTS} tests'})
-                    else:
-                        for t_idx, test in enumerate(tests):
-                            twhere = f'{rwhere}.when.input.{t_idx}'
-                            if type(test) is not dict or set(test) != {'parameter', 'operator', 'value'}:
-                                defects.append({'where': twhere, 'what': 'input test needs parameter, operator, value'})
-                                continue
-                            pname = test['parameter']
-                            if type(pname) is not str or pname not in op['parameters']:
-                                defects.append({'where': twhere + '.parameter', 'what': f'unknown parameter: {pname!r}'})
-                                continue
-                            pspec = op['parameters'][pname]
-                            op_code = test['operator']
-                            if op_code not in INPUT_OPS:
-                                defects.append({'where': twhere + '.operator', 'what': f'invalid input operator: {op_code!r}'})
-                            elif pspec['type'] in ('integer', 'number'):
-                                if not _is_finite_number(test['value']):
-                                    defects.append({'where': twhere + '.value', 'what': 'numeric parameter test requires finite number'})
-                            else:
-                                if op_code not in ('eq', 'ne'):
-                                    defects.append({'where': twhere + '.operator', 'what': f'operator requires numeric parameter: {op_code}'})
-                                if type(test['value']) is not str:
-                                    defects.append({'where': twhere + '.value', 'what': 'string/bytes parameter test requires string'})
-                if 'unobservable' in when and not _is_nonblank_str(when['unobservable'], 2048):
-                    defects.append({'where': rwhere + '.when.unobservable', 'what': 'unobservable must be non-blank text'})
-            # Validate `effect`.
-            effects = row['effect']
-            if type(effects) is not list or len(effects) > MAX_EFFECTS:
-                defects.append({'where': rwhere + '.effect', 'what': f'effect must be a list of at most {MAX_EFFECTS} items'})
-            else:
-                for e_idx, eff in enumerate(effects):
-                    ewhere = f'{rwhere}.effect.{e_idx}'
-                    if type(eff) is not dict or set(eff) != {'observation', 'becomes'}:
-                        defects.append({'where': ewhere, 'what': 'effect entry needs observation and becomes'})
-                        continue
-                    decoder = _check_observation(model, eff['observation'], ewhere + '.observation', defects)
-                    becomes = eff['becomes']
-                    if type(becomes) is not dict or set(becomes) not in ({'value'}, {'parameter'}):
-                        defects.append({'where': ewhere + '.becomes', 'what': 'becomes must be {"value": ...} or {"parameter": ...}'})
-                    elif 'parameter' in becomes:
-                        pname = becomes['parameter']
-                        if type(pname) is not str or pname not in op['parameters']:
-                            defects.append({'where': ewhere + '.becomes.parameter', 'what': f'unknown parameter: {pname!r}'})
-                    elif decoder is not None:
-                        try:
-                            meanings.check_value(becomes['value'],
-                                                 decoder.get('value', meanings.default_value(decoder['kind'])),
-                                                 'value')
-                        except ValueError as exc:
-                            defects.append({'where': ewhere + '.becomes.value', 'what': str(exc)})
-            # Validate `replies`.
-            replies = row['replies']
-            if type(replies) is not dict or 'steps' not in replies or set(replies) - {'steps', 'parameters'}:
-                defects.append({'where': rwhere + '.replies', 'what': 'replies must hold steps and optional parameters'})
-            else:
-                if 'parameters' in replies:
-                    if type(replies['parameters']) is not dict:
-                        defects.append({'where': rwhere + '.replies.parameters', 'what': 'parameters must be an object'})
-                    else:
-                        try:
-                            _arguments(op['parameters'], replies['parameters'])
-                        except ModelError as exc:
-                            defects.append({'where': rwhere + '.replies.parameters', 'what': str(exc)})
-                steps = replies['steps']
-                if type(steps) is not list:
-                    defects.append({'where': rwhere + '.replies.steps', 'what': 'steps must be a list'})
-                elif not exchanges:
-                    defects.append({'where': rwhere + '.replies.steps', 'what': 'operation has no transfer steps'})
-                elif answer == 'accepts':
-                    if len(steps) != len(exchanges):
-                        defects.append({'where': rwhere + '.replies.steps',
-                                        'what': f'accepts row needs {len(exchanges)} step replies, got: {len(steps)}'})
-                    else:
-                        for s_idx, (step, rep) in enumerate(zip(exchanges, steps)):
-                            _check_step_reply(rep, step, usb, f'{rwhere}.replies.steps.{s_idx}', defects)
-                elif answer == 'rejects':
-                    if not 1 <= len(steps) <= len(exchanges):
-                        defects.append({'where': rwhere + '.replies.steps',
-                                        'what': f'rejects row needs 1..{len(exchanges)} step replies, got: {len(steps)}'})
-                    else:
-                        for s_idx, (step, rep) in enumerate(zip(exchanges, steps)):
-                            _check_step_reply(rep, step, usb, f'{rwhere}.replies.steps.{s_idx}', defects)
-                elif answer == 'silent':
-                    if len(steps) > len(exchanges):
-                        defects.append({'where': rwhere + '.replies.steps',
-                                        'what': f'silent row has too many step replies: {len(steps)}'})
-                    elif len(steps) == len(exchanges) and not _is_silent_step(steps[-1]):
-                        defects.append({'where': rwhere + '.replies.steps',
-                                        'what': 'silent row must omit or mark silent the requested command reply'})
-                    else:
-                        for s_idx, rep in enumerate(steps):
-                            if _is_silent_step(rep):
-                                if s_idx != len(steps) - 1:
-                                    defects.append({'where': f'{rwhere}.replies.steps.{s_idx}',
-                                                    'what': 'silent step must be the last supplied step'})
-                                break
-                            _check_step_reply(rep, exchanges[s_idx], usb, f'{rwhere}.replies.steps.{s_idx}', defects)
-            if len(defects) == before:
-                valid_rows.append((op_name, row))
-                if op_name == identity and answer == 'accepts':
-                    identity_has_accepts = True
-
-    if identity in operations and not identity_has_accepts:
-        defects.append({'where': f'operations.{identity}', 'what': 'identity operation needs at least one valid accepts row'})
-    return defects, valid_rows
-
-
-def read_answer(operation, result):
-    """Classify a runtime result for `operation` as `accepts`, `rejects`, `silent`, or None."""
-    if type(result) is not dict:
-        return None
+def answer_of(result):
+    """`accepts`, `rejects` or `silent` as one execution result (`interface-result/1`) shows the device answered the
+    requested operation, else None. A rejection is that operation's last exchange, completed, with a reply the model
+    declares as an error. Silence is that exchange timing out with nothing received, after the identity verified."""
     if result.get('ok') is True:
         return 'accepts'
     transcript = result.get('transcript')
-    if not isinstance(transcript, list):
+    last = transcript[-1] if type(transcript) is list and transcript and type(transcript[-1]) is dict else {}
+    if result.get('ok') is not False or last.get('operation') != result.get('operation'):
         return None
-    entries = [e for e in transcript if isinstance(e, dict) and e.get('operation') == operation and e.get('op') != 'delay']
-    if not entries:
-        return None
-    last = entries[-1]
     if last.get('status') == 'completed' and last.get('device_rejected') is True:
         return 'rejects'
-    error = result.get('error') if isinstance(result.get('error'), dict) else {}
-    if error.get('code') == 'timeout' and last.get('status') == 'attempted' and last.get('rx_hex') == '':
-        return 'silent'
-    return None
-
-
-def _step_bytes(entry, step):
-    if type(entry) is dict and 'hex' in entry:
-        return bytes.fromhex(entry['hex'])
-    lines = entry['lines'] if type(entry) is dict else entry
-    newline = b'\r\n' if step['rx'].get('newline') == 'crlf' else b'\n'
-    return newline.join(line.encode('ascii') for line in lines) + newline
-
-
-class _ExactScriptedTransport:
-    """Minimal scripted transport for non-stream exact channels (i2c, spi)."""
-
-    def __init__(self, script):
-        self.script = list(script)
-        self.cursor = 0
-
-    def __call__(self, channel, binding):
-        return self
-
-    def exchange(self, tx, rx, timeout_ms, reject_line_prefix=()):
-        if self.cursor >= len(self.script):
-            raise TransportError('unscripted_request', 'request beyond scripted replies')
-        raw, fault = self.script[self.cursor]
-        self.cursor += 1
-        if fault == 'timeout':
-            raise TransportError('timeout', 'simulated exact-channel timeout')
-        return raw
-
-    def close(self):
-        return None
-
-    def state(self):
-        return {'script_exhausted': self.cursor == len(self.script)}
-
-
-def _build_phase_script(op, row, parameters, usb):
-    """Return scripted replies for one operation phase `(raw, fault[, receives, framed])`."""
-    exchanges = _exchange_steps(op)
-    supplied = row['replies']['steps']
-    script = []
-    answer = row['answer']
-    for index, step in enumerate(exchanges):
-        if usb:
-            tx = _encode(step['tx'], parameters)
-            receives = _receive_bound(step['rx']) > 0
-            if step['op'] == 'exchange' and not tx and not receives:
-                continue
-        if index < len(supplied) and not _is_silent_step(supplied[index]):
-            raw = _step_bytes(supplied[index], step)
-            script.append((raw, None, receives, step['rx']['mode'] == 'frame') if usb else (raw, None))
-            continue
-        if answer == 'silent':
-            script.append((b'', 'timeout', receives, step['rx']['mode'] == 'frame') if usb else (b'', 'timeout'))
-            break
-        break
-    return script
-
-
-class _BehaviourStream(ScriptedStream):
-    """Scripted stream with a transport-local monotonic clock and optional UART boot line."""
-
-    def __call__(self, channel, binding):
-        handle = super().__call__(channel, binding)
-        handle.monotonic = lambda: 0.0
-        boot = channel.get('boot') if channel.get('type') == 'uart' else None
-        if isinstance(boot, dict) and isinstance(boot.get('line_prefix'), str):
-            handle.buffer.extend((boot['line_prefix'] + '\n').encode('utf-8'))
-        return handle
-
-
-def _replay_row(model, op_name, row, identity_row, earlier_rows=()):
-    """Run `row`'s predicted replies through the real engine over qualification's scripted transport."""
-    identity = model['identity']['operation']
-    usb = model['channel']['type'] == 'usb'
-    op = model['operations'][op_name]
-    parameters = row['replies'].get('parameters')
-    if parameters is None:
-        parameters = {} if not op['parameters'] else default_parameters(op['parameters'])
-    if not input_holds(row, parameters):
-        return False, f'row {row["id"]} replay parameters do not satisfy its own input condition'
-    for earlier in earlier_rows:
-        ewhen = earlier.get('when') or {}
-        if not ewhen.get('state') and not ewhen.get('unobservable') and input_holds(earlier, parameters):
-            return False, f'row {row["id"]} replay parameters are shadowed by earlier row {earlier["id"]}'
-    script = []
-    if op_name != identity:
-        script.extend(_build_phase_script(model['operations'][identity], identity_row, {}, usb))
-    script.extend(_build_phase_script(op, row, parameters, usb))
-    if model['channel']['type'] in STREAM_CHANNELS or usb:
-        source = _BehaviourStream(script, 0)
-    else:
-        source = _ExactScriptedTransport(script)
-    result = execute(model, op_name, parameters, transport_factory=source, delay_fn=lambda _: None,
-                     allow_effects=('write', 'actuate', 'reset'))
-    actual = read_answer(op_name, result)
-    id_ok = True if op_name == identity else result.get('identity_verified') is True
-    expected = row['answer']
-    if expected == 'accepts':
-        ok = bool(actual == 'accepts' and id_ok and source.state()['script_exhausted'])
-    else:
-        ok = bool(actual == expected and id_ok)
-    if ok:
-        return True, None
-    err = result.get('error') if isinstance(result.get('error'), dict) else {}
-    got = actual or err.get('code') or 'error'
-    detail = f' ({err["message"]})' if err.get('message') and actual is None else ''
-    return False, f'row {row["id"]} expected {expected}, replay gave {got}{detail}'
-
-
-def _matches_tx_template(raw, parts, params):
-    """True when concrete bytes `raw` can be encoded by `parts` for some valid values of `params`."""
-    budget = [10000]
-
-    def walk(idx, pos, slices, bindings):
-        budget[0] -= 1
-        if budget[0] <= 0:
-            return False
-        if idx == len(parts):
-            return pos == len(raw)
-        part = parts[idx]
-        if 'hex' in part:
-            lit = bytes.fromhex(part['hex'])
-            if raw[pos:pos + len(lit)] != lit:
-                return False
-            return walk(idx + 1, pos + len(lit), [*slices, lit], bindings)
-        if 'text' in part:
-            lit = part['text'].encode('utf-8')
-            if raw[pos:pos + len(lit)] != lit:
-                return False
-            return walk(idx + 1, pos + len(lit), [*slices, lit], bindings)
-        if 'check' in part:
-            first, end = part['over_parts']
-            body = b''.join(slices[first:end])
-            expected = checks.encode(part['check'], body, part['byteorder'])
-            if raw[pos:pos + len(expected)] != expected:
-                return False
-            return walk(idx + 1, pos + len(expected), [*slices, expected], bindings)
-        pname, fmt = part['arg'], part['format']
-        pspec = params[pname]
-        if fmt in _FORMATS:
-            fmt_spec, _, _ = _FORMATS[fmt]
-            size = struct.calcsize(fmt_spec)
-            if pos + size > len(raw):
-                return False
-            chunk = raw[pos:pos + size]
-            val = struct.unpack(fmt_spec, chunk)[0]
-            if not _is_finite_number(val) or not pspec['minimum'] <= val <= pspec['maximum']:
-                return False
-            if pname in bindings and bindings[pname] != val:
-                return False
-            return walk(idx + 1, pos + size, [*slices, chunk], {**bindings, pname: val})
-        if fmt in _LENGTH_FORMATS:
-            fmt_spec, _ = _LENGTH_FORMATS[fmt]
-            size = struct.calcsize(fmt_spec)
-            if pos + size > len(raw):
-                return False
-            chunk = raw[pos:pos + size]
-            count = struct.unpack(fmt_spec, chunk)[0]
-            if not pspec['min_length'] <= count <= pspec['max_length']:
-                return False
-            if pname in bindings and len(bindings[pname]) != count:
-                return False
-            len_key = ('_len', pname)
-            if len_key in bindings and bindings[len_key] != count:
-                return False
-            return walk(idx + 1, pos + size, [*slices, chunk], {**bindings, len_key: count})
-        if fmt == 'raw':
-            if pname in bindings:
-                expected = bindings[pname]
-                if raw[pos:pos + len(expected)] != expected:
-                    return False
-                return walk(idx + 1, pos + len(expected), [*slices, expected], bindings)
-            len_key = ('_len', pname)
-            if len_key in bindings:
-                count = bindings[len_key]
-                if pos + count > len(raw):
-                    return False
-                chunk = raw[pos:pos + count]
-                return walk(idx + 1, pos + count, [*slices, chunk], {**bindings, pname: chunk})
-            hi = min(pspec['max_length'], len(raw) - pos)
-            for count in range(pspec['min_length'], hi + 1):
-                chunk = raw[pos:pos + count]
-                if walk(idx + 1, pos + count, [*slices, chunk], {**bindings, pname: chunk}):
-                    return True
-            return False
-        # ASCII format
-        if pspec['type'] == 'string':
-            for choice in pspec['enum']:
-                enc = choice.encode('ascii')
-                if raw[pos:pos + len(enc)] == enc and (pname not in bindings or bindings[pname] == choice):
-                    if walk(idx + 1, pos + len(enc), [*slices, enc], {**bindings, pname: choice}):
-                        return True
-            return False
-        if pspec['type'] == 'integer':
-            end = pos
-            if end < len(raw) and raw[end:end + 1] == b'-':
-                end += 1
-            while end < len(raw) and 48 <= raw[end] <= 57:
-                end += 1
-            for stop in range(end, pos, -1):
-                chunk = raw[pos:stop]
-                try:
-                    text = chunk.decode('ascii')
-                    val = int(text)
-                except ValueError:
-                    continue
-                if str(val) != text or not pspec['minimum'] <= val <= pspec['maximum']:
-                    continue
-                if pname in bindings and bindings[pname] != val:
-                    continue
-                if walk(idx + 1, stop, [*slices, chunk], {**bindings, pname: val}):
-                    return True
-            return False
-        # ASCII number (float)
-        allowed = b'+-0123456789.eE'
-        end = pos
-        while end < len(raw) and raw[end] in allowed:
-            end += 1
-        for stop in range(end, pos, -1):
-            chunk = raw[pos:stop]
-            try:
-                text = chunk.decode('ascii')
-                val = float(text)
-            except ValueError:
-                continue
-            if not math.isfinite(val) or not pspec['minimum'] <= val <= pspec['maximum']:
-                continue
-            if pname in bindings and bindings[pname] != val:
-                continue
-            if walk(idx + 1, stop, [*slices, chunk], {**bindings, pname: val}):
-                return True
-        return False
-
-    return walk(0, 0, [], {})
-
-
-def _setup_compatible(setup_a, params_a, setup_b, params_b):
-    """True when two USB control setups can produce identical fields."""
-    for key in ('request_type', 'request', 'value', 'index'):
-        def span(val, params):
-            if type(val) is dict:
-                p = params[val['arg']]
-                return p['minimum'], p['maximum']
-            return val, val
-        lo_a, hi_a = span(setup_a[key], params_a)
-        lo_b, hi_b = span(setup_b[key], params_b)
-        if max(lo_a, lo_b) > min(hi_a, hi_b):
-            return False
-    return True
-
-
-def _sample_arg_sets(params, limit=128):
-    """Valid parameter assignments (bounds, all enum values up to `limit`, and interior numbers) for overlap checks."""
-    if not params:
-        return [{}]
-    choices = {}
-    for name, spec in params.items():
-        if spec['type'] == 'bytes':
-            vals = ['00' * spec['min_length']]
-            if spec['max_length'] != spec['min_length']:
-                vals.append('00' * spec['max_length'])
-        elif spec['type'] == 'string':
-            vals = list(spec['enum'][:limit])
-        elif spec['type'] == 'integer':
-            lo, hi = spec['minimum'], spec['maximum']
-            vals = [lo]
-            for cand in (lo + 1, 0, (lo + hi) // 2, hi - 1, hi):
-                if lo <= cand <= hi and cand not in vals:
-                    vals.append(cand)
-        else:
-            lo, hi = spec['minimum'], spec['maximum']
-            vals = [lo]
-            for cand in (0.0, (lo + hi) / 2.0, hi):
-                if lo <= cand <= hi and cand not in vals:
-                    vals.append(cand)
-        choices[name] = vals
-    low = {name: vals[0] for name, vals in choices.items()}
-    high = {name: vals[-1] for name, vals in choices.items()}
-    out = [low]
-    if high != low:
-        out.append(high)
-    # Single-parameter sweeps across both base assignments catch every interior enum/number choice.
-    for base in (low, high):
-        for name, vals in choices.items():
-            for val in vals:
-                if len(out) >= limit:
-                    return out
-                cand = {**base, name: val}
-                if cand not in out:
-                    out.append(cand)
-    # Bounded Cartesian product covers multi-parameter combinations of interior choices.
-    if len(choices) > 1 and len(out) < limit:
-        names = list(choices)
-        for combo in itertools.product(*(choices[name] for name in names)):
-            if len(out) >= limit:
-                break
-            cand = dict(zip(names, combo))
-            if cand not in out:
-                out.append(cand)
-    return out
-
-
-def _leading_literal(parts):
-    """Return `(literal_bytes, next_part_index)` for the literal prefix of `parts`."""
-    chunks = []
-    idx = 0
-    while idx < len(parts):
-        part = parts[idx]
-        if 'hex' in part:
-            chunks.append(bytes.fromhex(part['hex']))
-        elif 'text' in part:
-            chunks.append(part['text'].encode('utf-8'))
-        else:
-            break
-        idx += 1
-    return b''.join(chunks), idx
-
-
-def _guided_prefix_samples(tx_short, params_short, tx_long):
-    """Generate samples of `params_short` whose leading argument begins with the extra literal suffix of `tx_long`."""
-    lit_short, idx_short = _leading_literal(tx_short)
-    lit_long, _ = _leading_literal(tx_long)
-    if not lit_long.startswith(lit_short) or len(lit_long) == len(lit_short) or idx_short >= len(tx_short):
-        return []
-    part = tx_short[idx_short]
-    if 'arg' not in part or part.get('format') != 'ascii':
-        return []
-    suffix = lit_long[len(lit_short):]
-    try:
-        suffix_text = suffix.decode('ascii')
-    except UnicodeDecodeError:
-        return []
-    pname = part['arg']
-    pspec = params_short[pname]
-    base = default_parameters(params_short)
-    candidates = []
-    if pspec['type'] == 'string':
-        for choice in pspec['enum']:
-            if choice.startswith(suffix_text):
-                candidates.append({**base, pname: choice})
-    elif pspec['type'] == 'integer':
-        lo, hi = pspec['minimum'], pspec['maximum']
-        for pad in ('', '0', '1', '00'):
-            try:
-                val = int(suffix_text + pad)
-            except ValueError:
-                continue
-            if lo <= val <= hi and str(val).startswith(suffix_text):
-                candidates.append({**base, pname: val})
-    return candidates[:32]
-
-
-def _steps_can_send_same_request(step_a, params_a, step_b, params_b):
-    """True when `step_a` can send a request that `step_b` can also send."""
-    if step_a['op'] != step_b['op']:
-        return False
-    if step_a['op'] == 'usb_control' and not _setup_compatible(step_a['setup'], params_a, step_b['setup'], params_b):
-        return False
-    tx_a, tx_b = step_a['tx'], step_b['tx']
-    if step_a['op'] == 'exchange' and not tx_a and not tx_b:
-        return False
-    has_arg_a = any('arg' in p for p in tx_a)
-    has_arg_b = any('arg' in p for p in tx_b)
-    if not has_arg_a and not has_arg_b:
-        return _encode(tx_a, {}) == _encode(tx_b, {})
-    if not has_arg_a:
-        return _matches_tx_template(_encode(tx_a, {}), tx_b, params_b)
-    if not has_arg_b:
-        return _matches_tx_template(_encode(tx_b, {}), tx_a, params_a)
-    for args in (*_sample_arg_sets(params_a), *_guided_prefix_samples(tx_a, params_a, tx_b)):
-        if _matches_tx_template(_encode(tx_a, args), tx_b, params_b):
-            return True
-    for args in (*_sample_arg_sets(params_b), *_guided_prefix_samples(tx_b, params_b, tx_a)):
-        if _matches_tx_template(_encode(tx_b, args), tx_a, params_a):
-            return True
-    # Structural domain-intersection witness when both steps have aligned parts.
-    if len(tx_a) == len(tx_b):
-        args_a, args_b = {}, {}
-        for pa, pb in zip(tx_a, tx_b):
-            if ('hex' in pa or 'text' in pa) and ('hex' in pb or 'text' in pb):
-                ba = bytes.fromhex(pa['hex']) if 'hex' in pa else pa['text'].encode('utf-8')
-                bb = bytes.fromhex(pb['hex']) if 'hex' in pb else pb['text'].encode('utf-8')
-                if ba != bb:
-                    return False
-            elif 'arg' in pa and 'arg' in pb and pa['format'] == pb['format']:
-                na, nb = pa['arg'], pb['arg']
-                sa, sb = params_a[na], params_b[nb]
-                if sa['type'] != sb['type']:
-                    return False
-                if sa['type'] == 'string':
-                    common = [v for v in sa['enum'] if v in sb['enum']]
-                    if not common:
-                        return False
-                    val = common[0]
-                elif sa['type'] == 'bytes':
-                    lo, hi = max(sa['min_length'], sb['min_length']), min(sa['max_length'], sb['max_length'])
-                    if lo > hi:
-                        return False
-                    val = '00' * lo
-                else:
-                    lo, hi = max(sa['minimum'], sb['minimum']), min(sa['maximum'], sb['maximum'])
-                    if lo > hi:
-                        return False
-                    val = lo
-                args_a[na] = args_b[nb] = val
-            elif 'check' in pa and 'check' in pb:
-                if pa != pb:
-                    return False
-            else:
-                return False
-        for name, spec in params_a.items():
-            args_a.setdefault(name, default_parameters({name: spec})[name])
-        for name, spec in params_b.items():
-            args_b.setdefault(name, default_parameters({name: spec})[name])
-        return _encode(tx_a, args_a) == _encode(tx_b, args_b)
-    return False
-
-
-def _check_no_other_task_command(model):
-    """Detect any step before an operation's last transfer step that can send another operation's last step."""
-    defects = []
-    ops = model['operations']
-    last_steps = {}
-    for name, op in ops.items():
-        exchanges = _exchange_steps(op)
-        if exchanges:
-            last_steps[name] = (exchanges[-1], op['parameters'])
-    for name_a, op_a in ops.items():
-        indexed = [(i, step) for i, step in enumerate(op_a['steps']) if step['op'] in ('exchange', 'usb_control')]
-        if len(indexed) < 2:
-            continue
-        for step_index, step_a in indexed[:-1]:
-            for name_b, (step_b, params_b) in last_steps.items():
-                if name_b == name_a:
-                    continue
-                if _steps_can_send_same_request(step_a, op_a['parameters'], step_b, params_b):
-                    defects.append({
-                        'where': f'operations.{name_a}.steps.{step_index}',
-                        'what': (f'operation {name_a} step {step_index} sends a request that '
-                                 f'operation {name_b} already sends; do not prepend another task\'s command'),
-                    })
-    return defects
-
-
-def behaviour_check(model, table):
-    """Pure offline check of `table` against `model`: returns `{ok, defects, rows}`."""
-    defects, valid_rows = validate_behaviour(model, table)
-    checked_model = validate_model(model)
-    if not checked_model['ok']:
-        return {'ok': False, 'defects': defects, 'rows': []}
-    identity = model['identity']['operation']
-    identity_row = next((row for op_name, row in valid_rows if op_name == identity and row['answer'] == 'accepts'), None)
-    rows_out = []
-    seen_by_op = {}
-    for op_name, row in valid_rows:
-        earlier = seen_by_op.setdefault(op_name, [])
-        if op_name != identity and identity_row is None:
-            rows_out.append({'id': row['id'], 'operation': op_name, 'answer': row['answer'],
-                             'implemented': False, 'reason': 'identity has no valid accepts row'})
-            earlier.append(row)
-            continue
-        implemented, reason = _replay_row(model, op_name, row, identity_row, earlier_rows=earlier)
-        earlier.append(row)
-        entry = {'id': row['id'], 'operation': op_name, 'answer': row['answer'], 'implemented': implemented}
-        if not implemented:
-            entry['reason'] = reason
-            defects.append({'where': f'operations.{op_name}.behaviour.{row["id"]}', 'what': reason})
-        rows_out.append(entry)
-    defects.extend(_check_no_other_task_command(model))
-    return {'ok': not defects, 'defects': defects, 'rows': rows_out}
-
-
-def find_row(table, row_id):
-    """Return `(operation, row)` for `row_id` in `table`, or `(None, None)`."""
-    ops = table.get('operations') if isinstance(table, dict) else None
-    if not isinstance(ops, dict):
-        return None, None
-    for op_name, entry in ops.items():
-        rows = entry.get('rows') if isinstance(entry, dict) else None
-        if not isinstance(rows, list):
-            continue
-        for row in rows:
-            if isinstance(row, dict) and row.get('id') == row_id:
-                return op_name, row
-    return None, None
-
-
-def values_equal(actual, expected):
-    """Compare two JSON values without conflating booleans with integers."""
-    if type(actual) is bool or type(expected) is bool:
-        return actual is expected
-    return actual == expected
+    error = result.get('error') if type(result.get('error')) is dict else {}
+    silent = error.get('code') == 'timeout' and last.get('status') == 'attempted' and last.get('rx_hex') == ''
+    return 'silent' if silent and result.get('identity_verified') is True else None
 
 
 def input_holds(row, parameters):
-    """True when all `when.input` tests of `row` hold for `parameters`."""
-    params = parameters if isinstance(parameters, dict) else {}
-    when = row.get('when') if isinstance(row, dict) else None
-    if when is None:
-        return True
-    if not isinstance(when, dict):
+    """Whether the call's `parameters` meet every `input` test of a listed row. A value that is no number meets no
+    test against a number."""
+    def meets(test):
+        value = parameters.get(test['parameter'])
+        return (test['parameter'] in parameters and (_number(value) or not _number(test['value']))
+                and _INPUT_OPERATORS[test['operator']](value, test['value']))
+    return all(meets(test) for test in row['when'].get('input', ()))
+
+
+UNCERTAIN_WRITE = 'would leave a write uncertain'
+
+
+def _status(row, parameters, reading):
+    """Whether a listed row holds for a call: True, False, or None when the device cannot show it (an `unobservable`
+    condition, or a state read that failed) and no test is false."""
+    if not input_holds(row, parameters):
         return False
-    tests = when.get('input')
-    if tests is None:
-        return True
-    if not isinstance(tests, list):
-        return False
-    for test in tests:
-        if not isinstance(test, dict) or 'parameter' not in test or 'operator' not in test or 'value' not in test:
+    unknown = 'unobservable' in row['when']
+    for test in row['when'].get('state', ()):
+        seen = reading(test['observation'])
+        if 'value' not in seen:
+            unknown = True
+        elif not _STATE_OPERATORS[test['operator']](seen['value'], test['expected']):
             return False
-        pname = test['parameter']
-        if not isinstance(pname, str) or pname not in params:
-            return False
-        actual = params[pname]
-        expected = test['value']
-        op = test['operator']
-        if op == 'eq':
-            if not values_equal(actual, expected):
-                return False
-        elif op == 'ne':
-            if values_equal(actual, expected):
-                return False
-        elif op in ('lt', 'le', 'gt', 'ge'):
-            if not _is_finite_number(actual) or not _is_finite_number(expected):
-                return False
-            if op == 'lt' and not (actual < expected):
-                return False
-            if op == 'le' and not (actual <= expected):
-                return False
-            if op == 'gt' and not (actual > expected):
-                return False
-            if op == 'ge' and not (actual >= expected):
-                return False
+    return None if unknown else True
+
+
+def row_call(model, table, operation, parameters, identifier, read, send):
+    """One device call of `operation` that names the row `identifier` of the valid `model`'s `table`:
+    `(result, report)`.
+
+    `read(operation, parameters)` runs one read observation on the device and returns its execution result;
+    `send()` runs the request and returns its execution result. The rows of the operation are taken in order, as the
+    firmware checks them, with input tests from `parameters` and state tests read afresh.
+
+    - Refused, nothing read or sent: `result` is None and `report` is `{id, refused}`. An id the table does not hold
+      for this operation, a row that is not valid or that stands after one, and a `rejects` or `silent` row of a
+      write or actuate operation, whose request would leave an uncertain effect
+      (docs/adr/0011-what-leaves-an-effect-uncertain.md).
+    - The row does not apply, nothing sent: `result` is None and `report` is
+      `{id, condition: 'not_met', holds, readings}`, where `holds` is the row that does apply, or None.
+    - Sent: `report` is `{id, condition, answer, mark, readings, effects}`. `condition` is `met`, or `not_observed`
+      when the row or one before it has a condition the device cannot show. `answer` is what `answer_of` reads from
+      the result. `mark` is `agreed` when the device gave the row's answer and every effect of an `accepts` row read
+      back as listed, `differed` when it gave another answer or an effect read back otherwise, and None when the
+      result shows no answer, when an effect could not be read back, or when the answer is that of a row passed over
+      as not observed, whose ids are then `predicted_by`. Each reading is `{observation, value}` or
+      `{observation, error}`; each effect is `{observation, expected, observed, agreed}` or
+      `{observation, expected, error}`."""
+    listed, defects = listed_rows(model, table)
+    refused = lambda reason: (None, {'id': identifier, 'refused': reason})
+    owner = next((name for name, rows in listed.items() if any(row['id'] == identifier for row in rows)), None)
+    if owner is None:
+        found = next((defect['what'] for defect in defects if defect.get('row') == identifier), None)
+        return refused('the row is not valid: ' + found if found else 'the behaviour table holds no row with this id')
+    if owner != operation:
+        return refused(f"the row belongs to operation '{owner}'")
+    rows = listed[operation]
+    row = next(row for row in rows if row['id'] == identifier)
+    if model['operations'][operation]['effect'] != 'read' and row['answer'] != 'accepts':
+        return refused(UNCERTAIN_WRITE)
+    if '_after' in row:
+        return refused(f"the row at {row['_after']}, before this one, is not valid, so the table cannot say whether it "
+                       'applies first')
+    readings = []
+
+    def reading(observation):
+        for seen in readings:
+            if seen['observation'] == observation:
+                return seen
+        try:
+            result = read(observation['operation'], observation['parameters'])
+            seen = ({'observation': observation, 'value': result['outputs'][observation['output']]}
+                    if result.get('ok') is True else
+                    {'observation': observation, 'error': str((result.get('error') or {}).get('message'))})
+        except Exception as exc:    # A read that cannot run shows nothing; it is no reason to stop the call.
+            seen = {'observation': observation, 'error': type(exc).__name__ + ': ' + str(exc)}
+        readings.append(seen)
+        return seen
+
+    passed, condition = [], None
+    for index, candidate in enumerate(rows):
+        status = _status(candidate, parameters, reading)
+        if candidate is row:
+            if status is False:
+                holds = next((later['id'] for later in rows[index + 1:]
+                              if _status(later, parameters, reading) is True), None)
+                return None, {'id': identifier, 'condition': 'not_met', 'holds': holds, 'readings': readings}
+            condition = 'met' if status is True and not passed else 'not_observed'
+            break
+        if status is True:
+            return None, {'id': identifier, 'condition': 'not_met', 'holds': candidate['id'], 'readings': readings}
+        if status is None:
+            passed.append(candidate['id'])
+    result = send()
+    given = answer_of(result)
+    effects = []
+    if given == 'accepts' and row['answer'] == 'accepts':
+        for effect in row['effect']:
+            becomes = effect['becomes']
+            expected = becomes['value'] if 'value' in becomes else parameters.get(becomes['parameter'])
+            try:
+                after = read(effect['observation']['operation'], effect['observation']['parameters'])
+            except Exception as exc:
+                after = {'ok': False, 'error': {'message': type(exc).__name__ + ': ' + str(exc)}}
+            if after.get('ok') is True:
+                observed = after['outputs'][effect['observation']['output']]
+                effects.append({'observation': effect['observation'], 'expected': expected, 'observed': observed,
+                                'agreed': observed == expected})
+            else:
+                effects.append({'observation': effect['observation'], 'expected': expected,
+                                'error': str((after.get('error') or {}).get('message'))})
+    report = {'id': identifier, 'condition': condition, 'answer': given, 'mark': None, 'readings': readings,
+              'effects': effects}
+    if given == row['answer']:
+        if any(effect.get('agreed') is False for effect in effects):
+            report['mark'] = 'differed'
+        elif all(effect.get('agreed') is True for effect in effects):
+            report['mark'] = 'agreed'
+    elif given is not None:
+        predicted = [other['id'] for other in rows if other['id'] in passed and other['answer'] == given]
+        if predicted:
+            report['predicted_by'] = predicted
         else:
+            report['mark'] = 'differed'
+    return result, report
+
+
+def predicted_answer(model, table, operation, parameters, result):
+    """For a call of `operation` that named no row: `{answer, rows}` when `result` shows the device rejected the
+    request or stayed silent and rows of the valid `model`'s `table` give that answer for these `parameters`, else
+    None. No condition is read: the rows are taken in order with their input tests alone, a row with a condition on
+    the device may hold, and the first row that holds for certain ends the search, as the firmware stops there. A row
+    is left out when a row before it, whose input tests these `parameters` meet, holds whenever it does (`_covers`):
+    for this call the firmware would have stopped at that one."""
+    given = answer_of(result)
+    if given not in ('rejects', 'silent'):
+        return None
+    listed, _ = listed_rows(model, table)
+    unread = lambda observation: {'observation': observation}
+    rows, open_rows = [], []
+    for row in listed.get(operation, ()):
+        status = _status(row, parameters, unread)
+        if status is not False:
+            if row['answer'] == given and not any(_covers(before, row, inputs_hold=True) for before in open_rows):
+                rows.append(row['id'])
+            open_rows.append(row)
+        if status is True:
+            break
+    return {'answer': given, 'rows': rows} if rows else None
+
+
+def _observation(model, source, where):
+    _need(type(source) is dict and set(source) == {'operation', 'parameters', 'output'}, where,
+          'an observation is exactly operation, parameters and output')
+    observed = model['operations'].get(source['operation']) if type(source['operation']) is str else None
+    _need(observed is not None and observed['effect'] == 'read' and not observed.get('preconditions')
+          and type(source['output']) is str and source['output'] in observed['outputs'], where,
+          'an observation names a read operation of the model without preconditions and one of its outputs')
+    try:
+        _arguments(observed['parameters'], source['parameters'])
+    except ModelError as exc:
+        raise _Defect(where, 'observation parameters are not arguments its operation accepts: ' + str(exc)) from None
+    return observed['outputs'][source['output']]
+
+
+def _value(value, decoder, where):
+    try:
+        meanings.check_value(value, decoder.get('value', meanings.default_value(decoder['kind'])), 'value')
+    except ValueError as exc:
+        raise _Defect(where, 'not a value the observed output may have: ' + str(exc)) from None
+
+
+def _when(model, operation, when, where):
+    _need(type(when) is dict and set(when) <= {'state', 'input', 'unobservable'}, where,
+          'when holds any of state, input and unobservable')
+    for key in ('state', 'input'):
+        _need(key not in when or (type(when[key]) is list and 1 <= len(when[key]) <= 16), where + '.' + key,
+              key + ' is a list of 1 to 16 tests')
+    for index, test in enumerate(when.get('state', ())):
+        loc = where + '.state.' + str(index)
+        _need(type(test) is dict and set(test) == {'observation', 'operator', 'expected'}
+              and type(test['operator']) is str and test['operator'] in _STATE_OPERATORS, loc,
+              'a state test is exactly observation, operator (eq or ne) and expected')
+        _value(test['expected'], _observation(model, test['observation'], loc + '.observation'), loc + '.expected')
+    for index, test in enumerate(when.get('input', ())):
+        loc = where + '.input.' + str(index)
+        _need(type(test) is dict and set(test) == {'parameter', 'operator', 'value'}
+              and type(test['operator']) is str and test['operator'] in _INPUT_OPERATORS
+              and type(test['parameter']) is str
+              and test['parameter'] in operation['parameters'], loc,
+              'an input test is exactly parameter (one the operation declares), operator (lt, le, gt, ge, eq or ne) '
+              'and value')
+        numeric = operation['parameters'][test['parameter']]['type'] in ('integer', 'number')
+        _need(_number(test['value']) if numeric else type(test['value']) is str and test['operator'] in ('eq', 'ne'),
+              loc, 'a numeric parameter is compared with a finite number; a string or bytes parameter with text, '
+                   'by eq or ne')
+    _need('unobservable' not in when or _text(when['unobservable']), where + '.unobservable',
+          'unobservable is text naming a condition no read operation reports')
+
+
+def _effect(model, operation, effect, where):
+    _need(type(effect) is list and len(effect) <= 16, where, 'effect is a list of at most 16 entries')
+    for index, entry in enumerate(effect):
+        loc = where + '.' + str(index)
+        _need(type(entry) is dict and set(entry) == {'observation', 'becomes'}, loc,
+              'an effect is exactly observation and becomes')
+        decoder = _observation(model, entry['observation'], loc + '.observation')
+        becomes = entry['becomes']
+        _need(type(becomes) is dict and len(becomes) == 1 and next(iter(becomes)) in ('value', 'parameter')
+              and ('value' in becomes or (type(becomes['parameter']) is str
+                                          and becomes['parameter'] in operation['parameters'])), loc + '.becomes',
+              'becomes is {"value": v} or {"parameter": name}, a parameter the operation declares')
+        if 'value' in becomes:
+            _value(becomes['value'], decoder, loc + '.becomes')
+
+
+def _replies(model, operation, row, where, tested):
+    replies = row.get('replies', {'steps': []} if row.get('answer') == 'silent' else None)
+    _need(type(replies) is dict and 'steps' in replies and set(replies) <= {'steps', 'parameters'}
+          and type(replies['steps']) is list, where, 'replies hold steps and optional parameters, as an entry of '
+                                                     'replies.json does')
+    exchanges = _exchange_steps(operation)
+    count, answer = len(replies['steps']), row.get('answer')
+    wanted = {'accepts': count == len(exchanges), 'rejects': 1 <= count <= len(exchanges),
+              'silent': count < len(exchanges)}.get(answer if type(answer) is str else None, True)
+    _need(wanted, where + '.steps',
+          f'this operation has {len(exchanges)} exchange steps: an accepts row replies to each, a rejects row to '
+          'those up to the one rejected, and a silent row to those before the one left unanswered')
+    usb = model['channel']['type'] == 'usb'
+    for index, (step, reply) in enumerate(zip(exchanges, replies['steps'])):
+        loc = where + '.steps.' + str(index)
+        if type(reply) is dict:
+            _need(set(reply) == {'hex'} and type(reply['hex']) is str and len(reply['hex']) % 2 == 0
+                  and all(c in '0123456789abcdefABCDEF' for c in reply['hex'])
+                  and (bool(reply['hex']) == (_receive_bound(step['rx']) > 0) if usb else bool(reply['hex'])), loc,
+                  'a binary reply is {"hex": "<hexadecimal bytes>"}')
+        else:
+            _need(not usb and step['rx']['mode'] != 'frame' and type(reply) is list and 1 <= len(reply) <= 4096
+                  and all(type(line) is str and line.isascii() and '\n' not in line and '\r' not in line
+                          for line in reply), loc,
+                  'a reply is a nonempty list of ASCII lines without terminators, or {"hex": ...} for bytes')
+    parameters = replies.get('parameters', default_parameters(operation['parameters']))
+    _need(type(parameters) is dict, where + '.parameters', 'parameters must be an object')
+    # Input tests that are themselves wrong have their own defect.
+    _need(not tested or input_holds(row, parameters), where + '.parameters',
+          "these parameters do not meet the row's own input tests")
+    return {'steps': replies['steps'], 'parameters': parameters}
+
+
+def _listed(model, name, index, row, seen):
+    """The defects of one row and, when it has none, the row as listed: its replies with their parameters filled."""
+    where = f'operations.{name}.rows.{index}'
+    operation = model['operations'][name]
+    if type(row) is not dict or not set(row) <= set(_ROW):
+        return [(where, 'a row holds ' + ', '.join(_ROW) + ' and nothing else')], None
+    defects, replies = [], None
+    identifier = row.get('id')
+    if not (_text(identifier) and len(identifier) <= 128 and identifier == identifier.strip()):
+        defects.append((where + '.id', 'id is text of at most 128 characters, not blank'))
+    elif identifier in seen:
+        defects.append((where + '.id', 'row id is used twice in the table'))
+    else:
+        seen.add(identifier)
+    if row.get('answer') not in ANSWERS:
+        defects.append((where + '.answer', 'answer is accepts, rejects or silent'))
+    if not (type(row.get('evidence_refs')) is list and 1 <= len(row['evidence_refs']) <= 32
+            and all(_text(ref) for ref in row['evidence_refs'])):
+        defects.append((where + '.evidence_refs', 'evidence_refs cites the code the row was read from: 1 to 32 texts'))
+    if not _text(row.get('description')):
+        defects.append((where + '.description', 'description is text that is not blank'))
+    tested = True
+    for part in ('when', 'effect', 'replies'):
+        try:
+            if part == 'when':
+                _when(model, operation, row.get('when'), where + '.when')
+            elif part == 'effect':
+                _effect(model, operation, row.get('effect', []), where + '.effect')
+            else:
+                replies = _replies(model, operation, row, where + '.replies', tested)
+        except _Defect as defect:
+            tested = tested and part != 'when'
+            defects.append((defect.where, str(defect)))
+    return defects, None if defects else {**row, 'effect': row.get('effect', []), 'replies': replies}
+
+
+def _tests(row):
+    """The state and input tests of a listed row, each as `(subject, operator, value)`: the subject is the observation
+    or the parameter the test reads."""
+    when = row['when']
+    return ([('state' + json.dumps(test['observation'], sort_keys=True), test['operator'], test['expected'])
+             for test in when.get('state', ())]
+            + [('input' + test['parameter'], test['operator'], test['value']) for test in when.get('input', ())])
+
+
+def _entails(have, bound, want, limit):
+    """Whether every value that passes the test (`have`, `bound`) passes the test (`want`, `limit`). Bounds are
+    compared as real numbers, so `gt 3` is not taken to give `ge 4`."""
+    if have == 'eq':
+        return _INPUT_OPERATORS[want](bound, limit)
+    if have == 'ne' or want == 'eq':
+        return have == want and bound == limit
+    if want == 'ne':
+        return _INPUT_OPERATORS[{'lt': 'ge', 'le': 'gt', 'gt': 'le', 'ge': 'lt'}[have]](limit, bound)
+    if have[0] != want[0]:
+        return False
+    inside = (have, want) in (('le', 'lt'), ('ge', 'gt'))    # A closed end fits an open one only strictly within it.
+    return _INPUT_OPERATORS[have[0] + ('t' if inside else 'e')](bound, limit)
+
+
+def _covers(earlier, row, inputs_hold=False):
+    """Whether the listed row `earlier` holds whenever `row` does: it has no `unobservable` condition, and each of its
+    tests follows from one test of `row` on the same observation or parameter. With `inputs_hold`, the call at hand
+    is known to meet the input tests of `earlier`, and only its state tests are compared. Tests are compared one
+    with one: what only several tests together give is not found."""
+    mine = _tests(row)
+    return 'unobservable' not in earlier['when'] and all(
+        any(subject == about and _entails(have, bound, want, limit) for about, have, bound in mine)
+        for subject, want, limit in _tests(earlier) if not (inputs_hold and subject.startswith('input')))
+
+
+def listed_rows(model, table):
+    """`(rows, defects)`: the valid rows of `table` for each operation of the valid `model`, in the table's order,
+    and what is wrong with the rest. A table that is not the schema lists nothing. A row never applies, and is not
+    listed, when a row before it holds whenever it does (`_covers`): the firmware stops there. A listed row that
+    stands after a row that is not valid names that row's place as `_after`."""
+    if not (type(table) is dict and set(table) == {'schema', 'operations'} and table['schema'] == SCHEMA
+            and type(table['operations']) is dict):
+        return {}, [{'where': 'behaviour', 'what': 'expected {"schema": "' + SCHEMA + '", "operations": {...}}'}]
+    rows, defects, seen = {}, [], set()
+    for name in table['operations']:
+        if name not in model['operations']:
+            defects.append({'where': 'operations.' + str(name), 'what': 'not an operation of the model'})
+    for name in model['operations']:
+        entry = table['operations'].get(name)
+        if not (type(entry) is dict and set(entry) == {'rows'} and type(entry['rows']) is list
+                and 1 <= len(entry['rows']) <= _LIMIT):
+            defects.append({'where': 'operations.' + name,
+                            'what': f'every operation of the model needs {{"rows": [...]}} with 1 to {_LIMIT} rows'})
+            continue
+        rows[name], broken = [], None
+        for index, row in enumerate(entry['rows']):
+            found, listed = _listed(model, name, index, row, seen)
+            identifier = row.get('id') if type(row) is dict and type(row.get('id')) is str else None
+            defects.extend({'where': where, 'what': what, **({} if identifier is None else {'row': identifier})}
+                           for where, what in found)
+            first = None if listed is None else next(
+                (earlier['id'] for earlier in rows[name] if _covers(earlier, listed)), None)
+            if first is not None:
+                defects.append({'where': f'operations.{name}.rows.{index}.when', 'row': identifier,
+                                'what': f"the row never applies: row '{first}' before it holds whenever this one "
+                                        'would, and the firmware stops at the first row whose condition holds'})
+            elif listed is not None:
+                rows[name].append({**listed, '_where': f'operations.{name}.rows.{index}',
+                                   **({} if broken is None else {'_after': broken})})
+            else:
+                broken = broken or f'operations.{name}.rows.{index}'
+    return rows, defects
+
+
+def _replay(model, name, row, identity):
+    """The driver's answer when the scripted device replies as `row` predicts: `(answer, result, unread)`. The
+    identity operation's replies come first, as in every execution; a silent row's unanswered exchange times out.
+    `unread` says the driver did not read everything the row replies with: bytes the device sent, which the next
+    request would take for its reply, or a reply to an exchange the driver never reached."""
+    first = model['identity']['operation']
+    replies = {'operations': {first: identity, name: row['replies']}}
+    script, _ = _script(model, replies, name, row['replies']['parameters'], b'\n', declared=True)
+    declared = len(script)
+    if row['answer'] == 'silent' or len(row['replies']['steps']) < len(_exchange_steps(model['operations'][name])):
+        step = _exchange_steps(model['operations'][name])[len(row['replies']['steps'])]
+        script.append((b'', 'timeout', _receive_bound(step['rx']) > 0, step['rx']['mode'] == 'frame')
+                      if model['channel']['type'] == 'usb' else (b'', 'timeout'))
+    device = ScriptedStream(script, 0)
+    result = _execute(model, name, row['replies']['parameters'], device)
+    state = device.state()
+    unread = device.cursor < declared or not (state['serial_exhausted'] and state['stream_buffer_empty'])
+    return answer_of(result), result, unread
+
+
+def _candidates(text, spec):
+    """The values of a parameter that its text field `text` can stand for: only values the parameter allows, so a
+    search over adjacent fields follows no cut that a bound already rules out."""
+    if spec['type'] == 'string':
+        return [text] if text in spec['enum'] else []
+    values = []
+    for convert in ((int,) if spec['type'] == 'integer' else (int, float)):
+        try:
+            value = convert(text)
+        except ValueError:
+            continue
+        if str(value) == text and spec['minimum'] <= value <= spec['maximum']:
+            values.append(value)
+    return values
+
+
+def _sends(parts, specs, data, start=0, index=0, found=None):
+    """Whether the request template `parts` of an operation with parameters `specs` can encode exactly `data`: its
+    literal parts match in place and each argument field holds a value its parameter allows."""
+    found = {} if found is None else found
+    if index == len(parts):
+        if start != len(data):
             return False
-    return True
+        arguments = {**default_parameters(specs), **found}
+        try:
+            _arguments(specs, arguments)
+            return _encode(parts, arguments) == data
+        except (ModelError, struct.error, ValueError, TypeError, KeyError):
+            return False
+    part = parts[index]
+    if 'check' in part:
+        return _sends(parts, specs, data, start + len(checks.encode(part['check'], b'', part['byteorder'])), index + 1,
+                      found)
+    if 'arg' not in part:
+        literal = bytes.fromhex(part['hex']) if 'hex' in part else part['text'].encode('utf-8')
+        return data.startswith(literal, start) and _sends(parts, specs, data, start + len(literal), index + 1, found)
+    name, form = part['arg'], part['format']
+    if form in _FORMATS or form in _LENGTH_FORMATS:
+        code = (_FORMATS.get(form) or _LENGTH_FORMATS[form])[0]
+        end = start + struct.calcsize(code)
+        if end > len(data):
+            return False
+        value = {} if form in _LENGTH_FORMATS else {name: struct.unpack(code, data[start:end])[0]}
+        if form in _FORMATS and specs[name]['type'] == 'integer' and type(value[name]) is not int:
+            return False
+        return _sends(parts, specs, data, end, index + 1, {**value, **found})
+    longest = specs[name]['max_length'] if form == 'raw' else 64
+    for end in range(start + 1, min(len(data), start + longest) + 1):
+        chunk = data[start:end]
+        try:
+            values = [chunk.hex()] if form == 'raw' else _candidates(chunk.decode('ascii'), specs[name])
+        except UnicodeDecodeError:
+            break
+        if any(_sends(parts, specs, data, end, index + 1, {name: value, **found}) for value in values):
+            return True
+    return False
 
 
-def state_test_holds(operator, actual, expected):
-    """Evaluate one `when.state` operator (`eq` or `ne`)."""
-    eq = values_equal(actual, expected)
-    return eq if operator == 'eq' else not eq
+_SAMPLES = 256
 
 
-def diff_tables(previous, current):
-    """List row ids added, removed and changed between `previous` and `current` behaviour tables."""
-    def index(table):
-        found = {}
-        ops = table.get('operations') if isinstance(table, dict) else None
-        if isinstance(ops, dict):
-            for op_name, entry in ops.items():
-                rows = entry.get('rows') if isinstance(entry, dict) else None
-                if not isinstance(rows, list):
+def _samples(specs, bounds):
+    """`(samples, combinations)`: arguments to try a request template with. Each parameter takes its least and its
+    greatest value, each text it may choose, and each of `bounds`, the least and greatest numbers the model's
+    operations take, that lies in its range; every combination is a sample. Two ranges that meet share an end of one
+    of them, so a request two operations can both send through number fields is among the combinations. At most
+    `_SAMPLES` are tried, each once, each parameter's first and last choice first; `combinations` says how many
+    there are."""
+    choices = {}
+    for name, spec in specs.items():
+        if spec['type'] == 'bytes':
+            values = ['00' * spec['min_length'], '00' * spec['max_length']]
+        elif spec['type'] == 'string':
+            values = spec['enum']
+        else:
+            values = [spec['minimum'], *(bound for bound in bounds if spec['minimum'] < bound < spec['maximum']
+                                         and (spec['type'] == 'number' or type(bound) is int)), spec['maximum']]
+        choices[name] = list(dict.fromkeys(values))
+    ends = dict.fromkeys(tuple(values[end] for values in choices.values()) for end in (0, -1))
+    rest = (combination for combination in itertools.product(*choices.values()) if combination not in ends)
+    tried = itertools.islice(itertools.chain(ends, rest), _SAMPLES)
+    return [dict(zip(choices, combination)) for combination in tried], math.prod(map(len, choices.values()))
+
+
+def _other_tasks(model):
+    """`(defects, inconclusive)`: a defect for each exchange before an operation's last that sends what another
+    operation's last can send, and an entry for each such exchange with more argument combinations than were tried
+    and no defect found among them."""
+    last = {name: steps[-1] for name, operation in model['operations'].items()
+            for steps in [[step for step in operation['steps'] if step['op'] == 'exchange']] if steps}
+    defects, inconclusive = [], []
+    bounds = sorted({spec[end] for operation in model['operations'].values()
+                     for spec in operation['parameters'].values() if spec['type'] in ('integer', 'number')
+                     for end in ('minimum', 'maximum')})
+    for name, operation in model['operations'].items():
+        for index, step in enumerate(operation['steps']):
+            if step['op'] != 'exchange' or step is last.get(name):
+                continue
+            sent = set()
+            samples, combinations = _samples(operation['parameters'], bounds)
+            for arguments in samples:
+                try:
+                    sent.add(_encode(step['tx'], arguments))
+                except (struct.error, ValueError, TypeError, KeyError):
                     continue
-                for row in rows:
-                    if isinstance(row, dict) and isinstance(row.get('id'), str):
-                        found[row['id']] = (op_name, row)
-        return found
-    old, new = index(previous), index(current)
-    added = sorted(rid for rid in new if rid not in old)
-    removed = sorted(rid for rid in old if rid not in new)
-    changed = sorted(rid for rid in new if rid in old and new[rid] != old[rid])
-    return {'added': added, 'removed': removed, 'changed': changed}
+            other = next((other for other, request in last.items() if other != name and any(
+                _sends(request['tx'], model['operations'][other]['parameters'], data) for data in sent if data)), None)
+            if other is not None:
+                defects.append({'where': f'operations.{name}.steps.{index}',
+                                'what': f"sends the request of operation '{other}'. An operation sends the commands "
+                                        'the firmware requires for its own task and nothing else: where the firmware '
+                                        'rejects or ignores the request the device\'s answer is the result, and the '
+                                        'caller owns the other step'})
+            elif combinations > len(samples):
+                inconclusive.append({'where': f'operations.{name}.steps.{index}',
+                                     'what': f'tried {len(samples)} of {combinations} argument combinations and found '
+                                             'no request of another operation; one among the rest is not ruled out'})
+    return defects, inconclusive
+
+
+def behaviour_check(model, table):
+    """Check a behaviour table against its model, offline: `{ok, defects, rows}`.
+
+    - Listed: the table is valid and every operation of the model has a row. Each defect is `{where, what}`, with
+      the `row` id when it has one.
+    - Implemented: each listed row's `replies`, run through the model's own engine over the scripted device that
+      qualification uses, give the row's answer and are read whole. `rows` holds
+      `{id, operation, answer, implemented}` for each listed row, in order, with a `reason` when it is not
+      implemented. A row that is not implemented is a defect, except a
+      `rejects` or `silent` row whose parameters the model refuses before the device is contacted: which values an
+      operation sends is the model's declaration, so that row is reported and nothing more.
+    - No other task's command: an exchange before an operation's last must not send a request that another
+      operation's last exchange can send. The requests are tried at the ends of the arguments' ranges; an exchange
+      with more combinations than are tried is listed under `inconclusive`, which is left out when empty.
+
+    `ok` is true when there is no defect. A model that is not valid lists no row; its own validation says why."""
+    if not validate_model(model)['ok']:
+        return {'ok': False, 'rows': [], 'defects': [{'where': 'model', 'what': 'the model is not valid, so its '
+                                                                                    'table cannot be checked'}]}
+    listed, defects = listed_rows(model, table)
+    first = model['identity']['operation']
+    identity = next((row['replies'] for row in listed.get(first, ()) if row['answer'] == 'accepts'), None)
+    if listed and identity is None and not any(defect['where'].startswith('operations.' + first) for defect in defects):
+        defects.append({'where': 'operations.' + first, 'what': 'the identity operation needs an accepts row: its '
+                                                                'replies come first when any row is replayed'})
+    rows = []
+    for name, entries in listed.items():
+        for row in entries:
+            entry = {'id': row['id'], 'operation': name, 'answer': row['answer'], 'implemented': False}
+            rows.append(entry)
+            try:
+                _arguments(model['operations'][name]['parameters'], row['replies']['parameters'])
+            except ModelError as exc:
+                entry['reason'] = ('the model refuses these parameters before the device is contacted (' + exc.where
+                                   + ': ' + str(exc) + '), so the driver cannot report the device\'s answer')
+                if row['answer'] == 'accepts':
+                    defects.append({'where': row['_where'], 'row': row['id'],
+                                    'what': 'the row says the firmware accepts the request, but ' + entry['reason']})
+                continue
+            if identity is None:
+                entry['reason'] = 'no accepts row of the identity operation to replay before it'
+                continue
+            given, result, unread = _replay(model, name, row, identity)
+            if given == row['answer'] and not unread:
+                entry['implemented'] = True
+                continue
+            if given == row['answer']:
+                entry['reason'] = 'the driver leaves part of the row\'s replies unread'
+                defects.append({'where': row['_where'], 'row': row['id'],
+                                'what': entry['reason'] + ', and the next request would take it for its reply. A '
+                                        'reply\'s read bound covers everything the firmware sends for the request: '
+                                        'in a lines reply, max_lines is the most lines it sends'})
+                continue
+            error = result.get('error') or {}
+            entry['reason'] = ('with the row\'s replies the driver ' + (_SAID[given] if given else 'fails otherwise ('
+                               + str(error.get('code')) + ': ' + str(error.get('message')) + ')'))
+            defects.append({'where': row['_where'], 'row': row['id'],
+                            'what': 'the row says the firmware ' + _SAID[row['answer']].replace('reports silence',
+                                    'is silent') + ', but ' + entry['reason'] + '. A rejection is a reply the step\'s '
+                                    'reject_line_prefix or reject_prefix_hex names; silence is no reply before the '
+                                    'deadline'})
+    others, inconclusive = _other_tasks(model)
+    defects.extend(others)
+    return {'ok': not defects, 'defects': defects, 'rows': rows,
+            **({'inconclusive': inconclusive} if inconclusive else {})}

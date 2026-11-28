@@ -147,13 +147,14 @@ _STAGE_WORK = {'acquire': _acquire, 'probe': _probe, 'ground': _probe, 'emit': _
 
 
 def _interpret(workspace):
-    """Write the stand-in model and its behaviour table."""
+    """Write the stand-in model, which says what `measure` means and that the stand-in device states no unit for its
+    temperature, and its behaviour table: the stand-in device answers every request. The worker hands on nothing
+    else."""
     from .toolkit import resources_root
     model = workspace / 'model.json'
     shutil.copyfile(resources_root() / 'smoke/model.json', model)
-    behaviour = workspace / 'behaviour.json'
-    shutil.copyfile(resources_root() / 'smoke/behaviour.json', behaviour)
-    return 'Wrote the stand-in model', [_artifact(model, 'model'), _artifact(behaviour, 'behaviour')]
+    shutil.copyfile(resources_root() / 'smoke/behaviour.json', workspace / 'behaviour.json')
+    return 'Wrote the stand-in model and its behaviour table', [_artifact(model, 'model')]
 
 
 async def _work(stage, task, workspace, gateway, enabled, record, hang=False):

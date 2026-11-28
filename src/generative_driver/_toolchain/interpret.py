@@ -20,8 +20,8 @@ FRONT_ENDS = {"interpret-interface", "interpret-selfdescribing"}
 MODEL_DOC = "INTERFACE_MODEL.md"
 # Personal agent directories may contain caller files, instructions and other sessions' transcripts.
 SCRATCH_TREES = tuple(str(Path.home() / name) for name in (".claude", ".codex"))
-RESERVED = {"BRIEF.md", "INTERFACE_MODEL.md", "INPUT_HASHES.json", "validate.py", "qualify.py",
-            "behaviour_check.py", "image_map_check.py", "defects.json", "_toolkit"}
+RESERVED = {"BRIEF.md", "INTERFACE_MODEL.md", "INPUT_HASHES.json", "validate.py", "qualify.py", "behaviour_check.py",
+            "image_map_check.py", "defects.json", "_toolkit"}
 # defects.json is the control file the retry loop writes; a change to it is reported, never counted as tampering.
 CONTROL = {"defects.json"}
 SEAL_SCHEMA = "interpret-input-seal/1"
@@ -179,13 +179,65 @@ def model_validate(model_dir, **_):
     refusal = _engine()[0].format_refusal(model)
     if refusal is None:
         from interface_runtime.meanings import advice
-        from interface_runtime.qualify import validate_candidate
-        result = validate_candidate(model)
+        result = _engine()[0].validate_model(model)
         return {**result, "advice": advice(model) if result["ok"] else [], "_exit": 0 if result["ok"] else 1}
     if not isinstance(model, dict):
         return {"ok": False, "defects": [{"where":"model.json", "what":"model must be an object"}], "advice": [],
                 "_exit":1}
     return {"ok": False, "defects": [{"where": "schema", "what": refusal}], "advice": [], "_exit": 1}
+
+
+BEHAVIOUR = "behaviour.json"
+
+
+@core.tool("behaviour_check")
+def behaviour_check(model_dir, **_):
+    """Check the behaviour table of a model folder against its model, offline (`interface_runtime.behaviour`). No
+    device and no ground truth, and nothing is written. Beside `ok`, `defects` and `rows` the result names what it
+    read: the `table` by name and digest, and `model_sha256`. A folder without a table is one defect at
+    `behaviour.json` with `missing: true`; a table or model that cannot be read is one defect at its file."""
+    return _behaviour_checked(model_dir)
+
+
+def _behaviour_checked(model_dir):
+    from interface_runtime.behaviour import behaviour_check as check
+    from interface_runtime.evidence import read_json_hashed
+    folder = Path(model_dir if os.path.isabs(model_dir) else os.path.join(core.BENCH, model_dir))
+    def failed(name, what, **more):
+        return {"ok": False, "defects": [{"where": name, "what": what}], "rows": [], **more, "_exit": 1}
+    try:
+        model, model_sha = read_json_hashed(folder / "model.json", 1048576)
+    except (OSError, ValueError, RecursionError) as exc:
+        return failed("model.json", "missing" if isinstance(exc, FileNotFoundError) else f"not valid JSON: {exc}")
+    if not (folder / BEHAVIOUR).is_file():
+        return failed(BEHAVIOUR, "missing", missing=True, model_sha256=model_sha)
+    try:
+        table, table_sha = read_json_hashed(folder / BEHAVIOUR, 1048576)
+    except (OSError, ValueError, RecursionError) as exc:
+        return failed(BEHAVIOUR, f"not valid JSON: {exc}", model_sha256=model_sha)
+    result = check(model, table)
+    return {**result, "table": {"name": BEHAVIOUR, "sha256": table_sha}, "model_sha256": model_sha,
+            "_exit": 0 if result["ok"] else 1}
+
+
+@core.tool("behaviour_status")
+def behaviour_status(model_dir, **_):
+    """The behaviour ledger of a model folder as its offline check leaves it (`behaviour_ledger.start`): every listed
+    row, whether the model implements it, and nothing yet tested. The configurator's gateway names the assigned model
+    and adds the marks of the device calls it recorded. A folder without a table that can be checked has no ledger."""
+    from .. import behaviour_ledger
+    from interface_runtime.evidence import read_json
+    checked = _behaviour_checked(model_dir)
+    try:
+        operations = read_json(Path(model_dir) / "model.json", 1048576).get("operations") or {}
+        writes = {name for name, operation in operations.items() if operation.get("effect") != "read"}
+    except (OSError, ValueError, AttributeError):
+        writes = set()
+    ledger = behaviour_ledger.start(checked, writes)
+    if ledger is None:
+        return {"ok": False, "error": "the model has no behaviour table to list: " + json.dumps(checked["defects"]),
+                "_exit": 1}
+    return {"ok": True, "behaviour": ledger, "defects": checked["defects"]}
 
 
 def _refusal(front_end, mode):
@@ -205,9 +257,9 @@ def _prompt(ws, mode):
     check = ("Set the process working directory to this workspace and use the configured Python 3.11+ "
              "interpreter to run `validate.py .`; fix every reported defect. If BRIEF.md asks for "
              "replies.json, write it from your own analysis and run `qualify.py . replies.json` with "
-             "the same interpreter and working directory until every operation with replies qualifies. "
-             "Write `behaviour.json` (`interface-behaviour/1`) listing every firmware answer per operation "
-             "and run `behaviour_check.py . behaviour.json` until it passes.")
+             "the same interpreter and working directory until every operation with replies qualifies. If "
+             "BRIEF.md asks for behaviour.json, write it from the same analysis and run `behaviour_check.py .` "
+             "the same way; fix every reported defect.")
     return (f"Keep task evidence and generated artifacts inside {ws}. Installed Python/runtime libraries and "
             f"explicitly supplied analysis executables, including Ghidra and Java named in ANALYSIS_TOOLS.json, "
             f"may be read and executed outside this directory. Use the supplied helper and keep its project, "
@@ -314,7 +366,7 @@ def interpret_run(run_dir, front_end, inputs, attempt=1, defects=None,
     toolchain = Path(core.BENCH, "toolchain")
     shutil.copyfile(toolchain / "template/interface_validate.py", ws / "validate.py")
     shutil.copyfile(toolchain / "template/interface_qualify.py", ws / "qualify.py")
-    shutil.copyfile(toolchain / "template/interface_behaviour_check.py", ws / "behaviour_check.py")
+    shutil.copyfile(toolchain / "template/interface_behaviour.py", ws / "behaviour_check.py")
     checker = Path(core.BENCH, "tools/workspace/image_map_check.py")
     if "image.bin" in sources and checker.is_file():  # standard-library mapping checker for a raw image
         shutil.copyfile(checker, ws / "image_map_check.py")
@@ -346,7 +398,8 @@ def interpret_run(run_dir, front_end, inputs, attempt=1, defects=None,
                 "next": "keep seal_sha256 outside the agent's reach, spawn one agent with prompt_for_agent, then call "
                         "interpret_collect with this run_dir, attempt and expected_seal_sha256", "_files": files}
     allowed = ["Read", "Write", "Edit", "Glob", "Grep", "Bash(python3 validate.py:*)",
-               "Bash(python3 qualify.py:*)", "Bash(python3 behaviour_check.py:*)", "Bash(python3 image_map_check.py:*)"]
+               "Bash(python3 qualify.py:*)", "Bash(python3 behaviour_check.py:*)",
+               "Bash(python3 image_map_check.py:*)"]
     rc, events, cost, err = _agent(ws, prompt, allowed, timeout=int(budget_min) * 60, model=model)
     kept = host / f"attempt{attempt}.transcript.json"  # beside the seal, so it is not counted as agent output
     kept.write_text(json.dumps(events), encoding="utf-8")

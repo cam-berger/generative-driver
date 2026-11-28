@@ -136,16 +136,6 @@ def bus_model(directory):
                        'configure': {'effect': 'write', 'parameters': {}, 'outputs': {}, 'steps': [exchange('01')]}},
         'provenance': [{'item': 'operations.' + name, 'source': 'scripted fixture'}
                        for name in ('identify', 'configure')]}), encoding='utf-8')
-    (directory / 'behaviour.json').write_text(json.dumps({
-        'schema': 'interface-behaviour/1',
-        'operations': {
-            'identify': {'rows': [{'id': 'identify.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-                                   'replies': {'steps': [{'hex': '12'}]},
-                                   'evidence_refs': ['scripted fixture'], 'description': 'Reads device id.'}]},
-            'configure': {'rows': [{'id': 'configure.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-                                    'replies': {'steps': [{'hex': '00'}]},
-                                    'evidence_refs': ['scripted fixture'], 'description': 'Writes configuration.'}]},
-        }}), encoding='utf-8')
     return directory
 
 
@@ -653,8 +643,6 @@ class CheckTests(unittest.TestCase):
                  'elif stage == "interpret":\n'
                  '    workspace = Path(sys.argv[sys.argv.index("-C") + 1])\n'
                  '    shutil.copyfile(Path(sys.argv[1]) / "model.json", workspace / "model.json")\n'
-                 '    if (Path(sys.argv[1]) / "behaviour.json").is_file():\n'
-                 '        shutil.copyfile(Path(sys.argv[1]) / "behaviour.json", workspace / "behaviour.json")\n'
                  'elif stages.index(stage) >= stages.index(sys.argv[2]):\n'
                  '    time.sleep(120)\n')
     # Launched in place of Codex with a file name: every stage ends at once but emit, which waits for the file and

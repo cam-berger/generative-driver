@@ -434,21 +434,16 @@ def thermometer_model(name='Scripted thermometer', *, steps=True):
                            for operation in ('identify', 'read_temperature')]}
 
 
-def thermometer_behaviour(model=None):
-    """Behaviour table matching `thermometer_model` (and `writing_thermometer` when `set_rate` is present)."""
-    ops = {
-        'identify': {'rows': [{'id': 'identify.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-                               'replies': {'steps': [{'lines': ['THERMO']}]},
-                               'evidence_refs': ['scripted fixture'], 'description': 'Reports thermometer identity.'}]},
-        'read_temperature': {'rows': [{'id': 'read_temperature.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-                                       'replies': {'steps': [{'lines': ['21.5']}]},
-                                       'evidence_refs': ['scripted fixture'], 'description': 'Reports temperature.'}]},
-    }
-    if model and 'set_rate' in (model.get('operations') or ()):
-        ops['set_rate'] = {'rows': [{'id': 'set_rate.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-                                     'replies': {'steps': [{'lines': ['OK']}]},
-                                     'evidence_refs': ['scripted fixture'], 'description': 'Sets sample rate.'}]}
-    return {'schema': 'interface-behaviour/1', 'operations': ops}
+def thermometer_table(**rows):
+    """The behaviour table of `thermometer_model`: each operation answers. `rows` replaces an operation's rows."""
+    def row(identifier, answer, steps, **when):
+        return {'id': identifier, 'when': when, 'answer': answer, 'effect': [], 'replies': {'steps': steps},
+                'evidence_refs': ['scripted fixture'], 'description': 'Scripted row ' + identifier + '.'}
+    listed = {'identify': [row('identify.ok', 'accepts', [['THERMO-1']])],
+              'read_temperature': [row('read_temperature.ok', 'accepts', [['21.5']])]}
+    listed.update({name: [row(*given[:3], **(given[3] if len(given) > 3 else {})) for given in entries]
+                   for name, entries in rows.items()})
+    return {'schema': 'interface-behaviour/1', 'operations': {name: {'rows': entries} for name, entries in listed.items()}}
 
 
 class DeviceRepairTests(unittest.TestCase):
@@ -578,12 +573,13 @@ class DeviceRepairTests(unittest.TestCase):
                          max_revisions=None, binding=None):
         """A generic run in which `stage` (probe or ground, or a tuple of both) uses the real preparation, gateway and
         check and every other stage is scripted; interpret hands on `model` (the valid thermometer by default) with the
-        `extra` files (name to text, or bytes) beside it. The stage worker calls tools
+        `extra` files (name to text, or bytes; or a function of the revision that returns them) beside it: by default
+        the thermometer's behaviour table beside a thermometer model. The stage worker calls tools
         through `work(call, model, workspace)`, or `work[stage](...)` when `work` maps stages to workers.
         `respond(name, arguments)` stands in for each worker tool except those
         named in `real`, which run in the real toolkit; a stand-in probe_run writes its probe file as the real tool does
-        unless `respond` names one. The configurator's own validation of the assigned model always runs the real
-        validator. `effects` and `max_revisions` are the run's grants and repair budget, and `binding` its device binding
+        unless `respond` names one. The configurator's own validation of the assigned model and check of its behaviour
+        table always run the real tools. `effects` and `max_revisions` are the run's grants and repair budget, and `binding` its device binding
         (the TCP thermometer's by default). No device runs. Returns the
         result, the events, the prompts and each worker tool's configurator-built arguments."""
         stages = (stage,) if isinstance(stage, str) else tuple(stage)
@@ -592,8 +588,14 @@ class DeviceRepairTests(unittest.TestCase):
         from generative_driver.configurator import Controller
         real_call_tool = toolkit.call_tool
         calls = []
+        if extra is None:
+            # The thermometer's table, with its write when the model has one; any other model is handed on as given.
+            operations = set((model or self.MODEL)['operations'])
+            rate = {'set_rate': [('set_rate.ok', 'accepts', [['OK']])]} if 'set_rate' in operations else {}
+            if operations == {'identify', 'read_temperature', *rate}:
+                extra = {'behaviour.json': json.dumps(thermometer_table(**rate))}
         def fake_call_tool(name, arguments):
-            if name == 'model_validate':
+            if name in ('model_validate', 'behaviour_check'):
                 return real_call_tool(name, arguments)
             calls.append((name, dict(arguments)))
             if name in real:
@@ -612,18 +614,19 @@ class DeviceRepairTests(unittest.TestCase):
                 return real_check(spec, name, run_dir, workspace, report, accepted, assignment)
             if name == 'interpret':
                 folder = workspace / 'model'; folder.mkdir()
-                written = model or self.MODEL
-                (folder / 'model.json').write_text(json.dumps(written))
-                if set((written.get('operations') or ())) <= {'identify', 'read_temperature', 'set_rate'}:
-                    (folder / 'behaviour.json').write_text(json.dumps(thermometer_behaviour(written)))
-                for name, text in (extra or {}).items():
+                (folder / 'model.json').write_text(json.dumps(model or self.MODEL))
+                files = extra(assignment.get('revision', 0)) if callable(extra) else extra or {}
+                for name, text in files.items():
                     (folder / name).write_bytes(text) if isinstance(text, bytes) else (folder / name).write_text(text)
                 return {'ok': True, 'artifacts': [str(folder)], 'checks': []}
             if name == 'probe':
                 return {'ok': True, 'artifacts': [str(workspace / 'out.json')], 'checks': []}
             return {'ok': True, 'artifacts': [], 'checks': []}
         def prepare(original, spec, name, run_dir, workspace, accepted):
-            return original(spec, name, run_dir, workspace, accepted) if name in (*stages, 'reuse') else {'inputs': [], 'allowed_tools': []}
+            if name in (*stages, 'reuse'):
+                return original(spec, name, run_dir, workspace, accepted)
+            # Emit is given the model the configurator selects for it, as in a real run.
+            return {'inputs': Controller._emit_inputs(accepted)[0] if name == 'emit' else [], 'allowed_tools': []}
         def worker(request):
             act = (work.get(request.stage) if isinstance(work, dict) else work) if request.stage in stages else None
             if act is not None:
@@ -645,6 +648,363 @@ class DeviceRepairTests(unittest.TestCase):
             return result, controller.call('events', run)['events'], prompts, calls
         finally:
             controller.close()
+
+    def stage_notes(self, result, stage):
+        """The notes of each handoff of `stage`, in the order of its revisions."""
+        return [h['notes']['inline'] for h in result['accepted_handoffs'] if h['stage'] == stage]
+
+    def test_pilot02_C20_a_model_handed_on_without_its_table_goes_back_to_interpret_once(self):
+        idle = lambda call, assigned, workspace: None
+        with tempfile.TemporaryDirectory() as directory:
+            result, events, _, _ = self.run_device_stage(Path(directory) / 'home', idle, None, stage=('probe', 'ground'),
+                                                         extra={'NOTES.md': 'No table was written.'})
+        self.assertEqual(result['status'], 'completed', result)
+        self.assertEqual(len([e for e in events if e['kind'] == 'run.revision']), 1)
+        first, second = self.stage_notes(result, 'probe')
+        self.assertEqual(first['outcome']['kind'], 'revise')
+        [entry] = first['configurator']['device_diff']
+        self.assertEqual((entry['source'], entry['model']['name'], entry['defects']),
+                         ('behaviour', '0-0-model', [{'where': 'behaviour.json', 'what': 'missing'}]))
+        self.assertNotIn('behaviour', first['configurator'])    # No table, so no ledger.
+        # The repair was told once. The table is still missing: an open question now, and the run goes on.
+        [ground] = self.stage_notes(result, 'ground')
+        for notes in (second, ground):
+            self.assertEqual((notes['outcome']['kind'], notes['configurator']['device_diff']), ('advance', None))
+            self.assertEqual([q for q in notes['open_questions'] if 'behaviour.json' in q],
+                             ['The behaviour table still has a defect an earlier repair was given: behaviour.json: missing'])
+
+    def test_pilot02_E11_the_ledger_is_in_the_notes_carries_to_ground_and_starts_afresh_after_a_repair(self):
+        # Rev 0 lists a rejection the model cannot report (it declares no error reply): a defect of the table, so one
+        # repair. Rev 1 drops that row. The device, a scripted line thermometer, answers every read.
+        cold = ('read_temperature.cold', 'rejects', [['ERR cold']], {'unobservable': 'the warm-up flag'})
+        ok = ('read_temperature.ok', 'accepts', [['21.5']])
+        tables = [thermometer_table(read_temperature=[cold, ok]), thermometer_table()]
+        dispatches = []
+        def probe(call, assigned, workspace):
+            dispatches.append(call('probe_run', model_dir=assigned, operation='read_temperature', n=1,
+                                   row='read_temperature.ok')['row']['mark'])
+        with tempfile.TemporaryDirectory() as directory, line_device(dict(self.THERMOMETER)) as binding:
+            home = Path(directory) / 'home'
+            result, events, _, _ = self.run_device_stage(
+                home, {'probe': probe, 'ground': lambda *_: None}, None, stage=('probe', 'ground'), binding=binding,
+                real=('probe_run',), extra=lambda revision: {'behaviour.json': json.dumps(tables[min(revision, 1)])})
+            from generative_driver.configurator import Controller
+            controller = Controller(home)
+            try:
+                status = controller.call('status', {'run_id': result['run_id']})
+            finally:
+                controller.close()
+        self.assertEqual((result['status'], dispatches), ('completed', ['agreed', 'agreed']), result)
+        first, second = (notes['configurator'] for notes in self.stage_notes(result, 'probe'))
+        [ground] = (notes['configurator'] for notes in self.stage_notes(result, 'ground'))
+        # Rev 0: the row the device agreed with is marked, the defect goes back to interpret.
+        self.assertEqual(first['behaviour']['counts'], {'listed': 3, 'implemented': 2, 'agreed': 1, 'differed': 0,
+                                                        'not_tested': 2})
+        [entry] = first['device_diff']
+        self.assertEqual((entry['source'], [defect['row'] for defect in entry['defects']]),
+                         ('behaviour', ['read_temperature.cold']))
+        self.assertNotIn('behaviour_changes', first)
+        # Rev 1: another table, so every mark starts afresh, and the row that was dropped is named.
+        self.assertEqual(second['behaviour_changes'],
+                         {'added': [], 'removed': ['read_temperature.cold'], 'changed': [], 'moved': []})
+        marked = {row['id']: row for row in second['behaviour']['rows']}
+        self.assertEqual((marked['read_temperature.ok']['checked'], len(marked['read_temperature.ok']['dispatches'])),
+                         ('agreed', 1))
+        self.assertNotEqual(first['behaviour']['table'], second['behaviour']['table'])
+        self.assertEqual(second['device_diff'], None)
+        # Ground was given the same model and table: it starts from probe's marks.
+        self.assertEqual(ground['behaviour'], second['behaviour'])
+        self.assertNotIn('behaviour_changes', ground)
+        # The untested rows are an open question, the emit handoff holds the run's final ledger, and status shows
+        # its counts.
+        [probe_notes] = self.stage_notes(result, 'probe')[1:]
+        self.assertIn('Behaviour rows not tested on the device: identify.ok', probe_notes['open_questions'])
+        [emit] = self.stage_notes(result, 'emit')
+        self.assertEqual(emit['configurator']['behaviour'], ground['behaviour'])
+        counts = {'listed': 2, 'implemented': 2, 'agreed': 1, 'differed': 0, 'not_tested': 1}
+        self.assertEqual({note['stage']: note.get('behaviour') for note in status['stage_notes']
+                          if note['stage'] in ('probe', 'ground', 'emit')},
+                         {'probe': counts, 'ground': counts, 'emit': counts})
+
+    def test_pilot02_E13_a_repair_that_hands_back_the_same_model_and_table_keeps_its_marks(self):
+        # Decision of the user, 2026-11-28: marks belong to the model's and the table's bytes. The table has a defect,
+        # so one repair; it hands back the same bytes, and what the device showed of that model still holds.
+        cold = ('read_temperature.cold', 'rejects', [['ERR cold']], {'unobservable': 'the warm-up flag'})
+        table = json.dumps(thermometer_table(read_temperature=[cold, ('read_temperature.ok', 'accepts', [['21.5']])]))
+        marks = []
+        def probe(call, assigned, workspace):
+            if not marks:    # Only the first probe tests the row.
+                marks.append(call('probe_run', model_dir=assigned, operation='read_temperature', n=1,
+                                  row='read_temperature.ok')['row']['mark'])
+        with tempfile.TemporaryDirectory() as directory, line_device(dict(self.THERMOMETER)) as binding:
+            result, events, _, _ = self.run_device_stage(
+                Path(directory) / 'home', {'probe': probe, 'ground': lambda *_: None}, None, stage=('probe', 'ground'),
+                binding=binding, real=('probe_run',), extra={'behaviour.json': table})
+        self.assertEqual((result['status'], marks), ('completed', ['agreed']), result)
+        self.assertEqual(len([e for e in events if e['kind'] == 'run.revision']), 1)
+        first, second = (notes['configurator']['behaviour'] for notes in self.stage_notes(result, 'probe'))
+        self.assertEqual((first['table'], first['model_sha256']), (second['table'], second['model_sha256']))
+        kept = next(row for row in second['rows'] if row['id'] == 'read_temperature.ok')
+        self.assertEqual((kept['checked'], len(kept['dispatches'])), ('agreed', 1))
+        self.assertEqual(second['counts'], first['counts'])
+
+    def test_pilot02_E12_the_emit_ledger_is_the_one_of_the_model_and_table_emit_was_given(self):
+        # Emit may be given an earlier model, when the latest wrote no successful record. Its ledger is the latest
+        # one that names that model and that table; a model no ledger names has none.
+        import hashlib
+        from generative_driver.configurator import _emitted_ledger
+        sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
+        def handoff(model, table, agreed):
+            ledger = {'table': {'name': 'behaviour.json', 'sha256': sha(table)}, 'model_sha256': sha(model),
+                      'rows': [], 'counts': {'agreed': agreed}}
+            return {'stage': 'probe', 'notes': {'inline': {'configurator': {'behaviour': ledger}}}}
+        accepted = [handoff('{"a": 1}', '{"t": 1}', 1), handoff('{"a": 1}', '{"t": 1}', 2),
+                    handoff('{"b": 1}', '{"t": 1}', 3)]
+        with tempfile.TemporaryDirectory() as directory:
+            folders = {}
+            for name, model, table in (('first', '{"a": 1}', '{"t": 1}'), ('other-table', '{"a": 1}', '{"t": 2}'),
+                                       ('unknown', '{"c": 1}', '{"t": 1}'), ('no-table', '{"a": 1}', None)):
+                folders[name] = Path(directory) / name
+                folders[name].mkdir()
+                (folders[name] / 'model.json').write_text(model, encoding='utf-8')
+                if table is not None:
+                    (folders[name] / 'behaviour.json').write_text(table, encoding='utf-8')
+            record = Path(directory) / 'interface-1.json'
+            record.write_text('{}', encoding='utf-8')
+            given = lambda name: _emitted_ledger(accepted, [str(folders[name]), str(record)])
+            self.assertEqual(given('first')['counts'], {'agreed': 2})
+            self.assertEqual([given(name) for name in ('other-table', 'unknown', 'no-table')], [None, None, None])
+            self.assertIsNone(_emitted_ledger(accepted, [str(record)]))
+
+    def test_pilot02_F12_a_probe_that_meets_a_rejection_the_table_predicts_advances_without_a_repair(self):
+        # The real tools run the model's read on a scripted line device that answers it once, then gives the line
+        # the model declares as an error. The table says the firmware does that while a flag no read shows is set.
+        model = thermometer_model()
+        model['operations']['read_temperature']['steps'][0]['expect'] = {'contains_text': '.',
+                                                                         'reject_line_prefix': ['ERR']}
+        table = thermometer_table(read_temperature=[
+            ('read_temperature.busy', 'rejects', [['ERR busy']], {'unobservable': 'the busy flag'}),
+            ('read_temperature.ok', 'accepts', [['21.5']])])
+        replies = dict(self.THERMOMETER)
+        def probe(call, assigned, workspace):
+            call('probe_run', model_dir=assigned, operation='read_temperature', n=1)
+            replies[b'T'] = b'ERR busy\n'
+            call('probe_run', model_dir=assigned, operation='read_temperature', n=1)
+        def ground(call, assigned, workspace):
+            [record] = sorted(Path(assigned).parent.glob('*interface-2.json'))
+            call('probe_diff', model_dir=assigned, probe=str(record))
+        with tempfile.TemporaryDirectory() as directory, line_device(replies) as binding:
+            result, events, _, _ = self.run_device_stage(
+                Path(directory) / 'home', {'probe': probe, 'ground': ground}, None, stage=('probe', 'ground'),
+                model=model, extra={'behaviour.json': json.dumps(table)}, real=('probe_run', 'probe_diff'),
+                binding=binding)
+        self.assertEqual(result['status'], 'completed', result)
+        self.assertFalse([e for e in events if e['kind'] == 'run.revision'])
+        [probed], [grounded] = self.stage_notes(result, 'probe'), self.stage_notes(result, 'ground')
+        self.assertEqual((probed['outcome']['kind'], probed['configurator']['device_diff']), ('advance', None))
+        [answer] = probed['configurator']['device_answers']
+        self.assertEqual({key: answer[key] for key in ('source', 'operation', 'answer', 'rows')},
+                         {'source': 'probe_run', 'operation': 'read_temperature', 'answer': 'rejects',
+                          'rows': ['read_temperature.busy']})
+        self.assertEqual(answer['probe']['name'], 'interface-2.json')
+        # Ground is handed the record of the answer; comparing it with the model is no difference either.
+        self.assertEqual((grounded['outcome']['kind'], grounded['configurator']['device_diff']), ('advance', None))
+        self.assertNotIn('device_answers', grounded['configurator'])
+
+    def dimmer_stage(self, firmware, work, *, stage='probe', **more):
+        """A probe (or probe and ground) of the made-up dimmer of `test_behaviour_table` with its behaviour table,
+        through the real gateway and the real device tools, on a scripted line device that speaks as `firmware`.
+        Returns the result, the events and the lines the device saw."""
+        from test_behaviour_table import dimmer, live_behaviour
+        seen = []
+        with tempfile.TemporaryDirectory() as directory, line_device(firmware, seen) as binding:
+            result, events, prompts, _ = self.run_device_stage(
+                Path(directory) / 'home', work, None, stage=stage, model=dimmer(), binding=binding,
+                extra={'behaviour.json': json.dumps(live_behaviour())}, effects=['read', 'write'],
+                real=('interface_execute', 'probe_run', 'behaviour_status'), **more)
+        self.prompts = prompts
+        return result, events, seen
+
+    def test_pilot02_D12_a_row_whose_state_test_does_not_hold_dispatches_no_request_and_names_the_values_read(self):
+        from test_behaviour_table import Firmware, MODE
+        got = []
+        def work(call, assigned, workspace):
+            got.append(call('interface_execute', model_dir=assigned, operation='read_level', row='read_level.running'))
+        result, events, seen = self.dimmer_stage(Firmware(mode=0), work)
+        self.assertEqual(result['status'], 'completed', result)
+        self.assertEqual((got[0]['ok'], got[0]['error']['code'], got[0]['transport_open_attempted']),
+                         (False, 'condition_not_met', False), got)
+        self.assertEqual(got[0]['row'], {'id': 'read_level.running', 'condition': 'not_met', 'holds': 'read_level.ok',
+                                         'readings': [{'observation': MODE, 'value': 0}]})
+        self.assertEqual(seen, [b'ID', b'MODE?'])    # The condition was read; the request was never sent.
+        [notes] = self.stage_notes(result, 'probe')
+        self.assertEqual(notes['configurator']['device_diff'], None)
+        marked = {row['id']: row for row in notes['configurator']['behaviour']['rows']}
+        self.assertEqual((marked['read_level.running']['checked'], marked['read_level.running']['condition']),
+                         ('condition_not_met', 'not_met'))
+
+    def test_pilot02_D13_a_refusal_row_of_a_write_is_refused_before_contact_and_leaves_nothing_uncertain(self):
+        from test_behaviour_table import Firmware
+        got = []
+        def work(call, assigned, workspace):
+            got.append(call('probe_run', model_dir=assigned, operation='set_level', parameters={'level': 40},
+                            row='set_level.running'))
+        result, events, seen = self.dimmer_stage(Firmware(mode=3), work)
+        self.assertEqual((result['status'], result['uncertain_effect']), ('completed', False), result)
+        self.assertEqual((got[0]['ok'], got[0]['transport_open_attempted'], got[0]['row']),
+                         (False, False, {'id': 'set_level.running', 'refused': 'would leave a write uncertain'}), got)
+        self.assertEqual(seen, [])
+        [finished] = [e['data'] for e in events if e['kind'] == 'tool.finished']
+        self.assertEqual((finished['effectful'], finished['refused_before_open'], finished['effects_reconciled']),
+                         (True, True, True), finished)
+        [notes] = self.stage_notes(result, 'probe')
+        marked = {row['id']: row for row in notes['configurator']['behaviour']['rows']}
+        self.assertEqual((marked['set_level.running']['checked'], marked['set_level.running']['reason']),
+                         ('not_tested', 'would leave a write uncertain'))
+        self.assertEqual(notes['configurator']['device_diff'], None)
+
+    def test_pilot02_D14_an_accepting_row_is_sent_and_its_effect_read_back_and_a_wrong_read_back_is_a_difference(self):
+        from test_behaviour_table import Firmware, LEVEL
+        for faults, mark, observed in (((), 'agreed', 40), (('stores one more',), 'differed', 41)):
+            with self.subTest(faults=faults):
+                got = []
+                def work(call, assigned, workspace):
+                    got.append(call('interface_execute', model_dir=assigned, operation='set_level',
+                                    parameters={'level': 40}, row='set_level.ok'))
+                result, events, seen = self.dimmer_stage(Firmware(faults=faults), work, max_revisions=0)
+                self.assertEqual((result['status'], result['uncertain_effect']), ('completed', False), result)
+                self.assertEqual((got[0]['ok'], got[0]['row']['mark'], got[0]['row']['effects']), (True, mark, [
+                    {'observation': LEVEL, 'expected': 40, 'observed': observed, 'agreed': mark == 'agreed'}]), got)
+                self.assertEqual(seen, [b'ID', b'MODE?', b'ID', b'SET 40', b'ID', b'LEVEL?'])
+                [notes] = self.stage_notes(result, 'probe')
+                counts = notes['configurator']['behaviour']['counts']
+                self.assertEqual((counts['agreed'], counts['differed']), (int(mark == 'agreed'), int(mark == 'differed')))
+                diff = notes['configurator']['device_diff'] or []
+                self.assertEqual([(entry['source'], entry['row']['id']) for entry in diff],
+                                 [] if mark == 'agreed' else [('interface_execute', 'set_level.ok')])
+
+    def test_pilot02_D15_behaviour_status_returns_the_ledger_of_the_assigned_model_with_the_marks_so_far(self):
+        from test_behaviour_table import Firmware
+        got, refused = {}, []
+        def probe(call, assigned, workspace):
+            got['before'] = call('behaviour_status')
+            call('interface_execute', model_dir=assigned, operation='read_level', row='read_level.ok')
+            got['after'] = call('behaviour_status')
+            try:
+                call('behaviour_status', model_dir=str(workspace))
+            except ValueError as error:
+                refused.append(str(error))
+        def ground(call, assigned, workspace):
+            got['ground'] = call('behaviour_status')
+        result, events, seen = self.dimmer_stage(Firmware(), {'probe': probe, 'ground': ground},
+                                                 stage=('probe', 'ground'))
+        self.assertEqual(result['status'], 'completed', result)
+        assigned = {stage: task_of(prompt)['allowed_tools'] for stage, prompt in self.prompts
+                    if stage in ('probe', 'ground')}
+        self.assertEqual([stage for stage, tools in assigned.items() if 'behaviour_status' in tools], ['probe', 'ground'])
+        before, after = got['before']['behaviour'], got['after']['behaviour']
+        self.assertEqual(before['counts'], {'listed': 9, 'implemented': 9, 'agreed': 0, 'differed': 0, 'not_tested': 9})
+        self.assertEqual({row['id']: row.get('reason') for row in before['rows'] if row.get('reason')},
+                         {'set_level.running': 'would leave a write uncertain',
+                          'set_level.low': 'would leave a write uncertain', 'sleep.running': 'would leave a write uncertain'})
+        marked = {row['id']: row for row in after['rows']}
+        self.assertEqual((after['counts']['agreed'], marked['read_level.ok']['checked'],
+                          len(marked['read_level.ok']['dispatches'])), (1, 'agreed', 1))
+        self.assertEqual(refused, ['behaviour_status takes no arguments: the configurator names the assigned model'])
+        # Ground has the same model and table, so it starts from the marks probe left; the notes hold the same ledger.
+        self.assertEqual(got['ground']['behaviour'], after)
+        [notes] = self.stage_notes(result, 'probe')
+        self.assertEqual(notes['configurator']['behaviour'], after)
+
+    def test_pilot02_D20_behaviour_status_is_refused_while_the_assigned_model_is_not_the_bytes_assigned(self):
+        # The marks are of the bytes the configurator hashed. A table edited in the workspace has no ledger.
+        from test_behaviour_table import Firmware
+        got, refused = {}, []
+        def probe(call, assigned, workspace):
+            call('interface_execute', model_dir=assigned, operation='read_level', row='read_level.ok')
+            table = Path(assigned) / 'behaviour.json'
+            original = table.read_bytes()
+            table.write_bytes(original + b'\n')
+            try:
+                call('behaviour_status')
+            except ValueError as error:
+                refused.append(str(error))
+            table.write_bytes(original)
+            got['restored'] = call('behaviour_status')
+        result, events, seen = self.dimmer_stage(Firmware(), {'probe': probe})
+        self.assertEqual(result['status'], 'completed', result)
+        self.assertEqual(len(refused), 1, refused)
+        self.assertIn('is not the one assigned', refused[0])
+        self.assertEqual(got['restored']['behaviour']['counts']['agreed'], 1)
+
+    def test_pilot02_D21_behaviour_status_reads_the_configurators_own_copy_of_the_assigned_model(self):
+        # The gateway checks a copy of its own against the assignment and gives the tool that copy: a table rewritten
+        # in the workspace after the check is never the one reported.
+        from unittest.mock import patch
+        from generative_driver import configurator
+        from test_behaviour_table import Firmware
+        got, rewrite = {}, []
+        real = configurator.Controller._kit_tool
+        def racing(controller, call_tool, name, arguments, **more):
+            if name == 'behaviour_status' and rewrite:
+                rewrite.pop()()
+            return real(controller, call_tool, name, arguments, **more)
+        def probe(call, assigned, workspace):
+            call('interface_execute', model_dir=assigned, operation='read_level', row='read_level.ok')
+            table = Path(assigned) / 'behaviour.json'
+            original = table.read_bytes()
+            got['sha256'] = hashlib.sha256(original).hexdigest()
+            rewrite.append(lambda: table.write_bytes(original + b'\n'))
+            try:
+                got['status'] = call('behaviour_status')
+            finally:
+                table.write_bytes(original)
+        with patch.object(configurator.Controller, '_kit_tool', racing):
+            result, events, seen = self.dimmer_stage(Firmware(), {'probe': probe})
+        self.assertEqual(result['status'], 'completed', result)
+        self.assertEqual(rewrite, [])    # The table was rewritten between the gateway's check and the tool's read.
+        ledger = got['status']['behaviour']
+        self.assertEqual((ledger['table']['sha256'], ledger['counts']['agreed']), (got['sha256'], 1))
+
+    TESTING = ('Call behaviour_status first', 'Name the row on every device call', 'Where it reports no table',
+               'Test each row of a read operation and each accepts row of a write once; then stop',
+               'under unresolved, with the reason', 'Never send a write to provoke a rejection or silence',
+               'A condition_not_met result is information')
+
+    def test_pilot02_G1_probe_and_ground_workers_are_told_how_to_test_the_rows_of_the_table(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result, _, prompts, _ = self.run_device_stage(Path(directory) / 'home', lambda *_: None, None,
+                                                          stage=('probe', 'ground'))
+        self.assertEqual(result['status'], 'completed', result)
+        told = {stage: context_of(prompt).get('behaviour', '') for stage, prompt in prompts if stage in ('probe', 'ground')}
+        self.assertEqual(sorted(told), ['ground', 'probe'])
+        for stage, text in told.items():
+            for line in self.TESTING:
+                with self.subTest(stage=stage, line=line):
+                    self.assertIn(line, text)
+
+    def test_pilot02_G3_a_repair_is_given_the_answers_the_table_predicted_as_context(self):
+        seen = {}
+        def on_repair(workspace):
+            seen['context'] = json.loads((workspace / 'REPAIR_CONTEXT.json').read_text(encoding='utf-8'))
+        with self.repaired(on_repair, answered=True) as (controller, run, result, sealed, probes, home):
+            self.assertEqual(result['status'], 'completed', result)
+        [answer] = seen['context']['device_answers']
+        self.assertEqual({key: answer[key] for key in ('source', 'operation', 'answer', 'rows')},
+                         {'source': 'probe_run', 'operation': 'identify', 'answer': 'rejects', 'rows': ['identify.busy']})
+        self.assertIn('not a defect', seen['context']['device_answers_meaning'])
+        # A later call may still contradict the same row, and that difference is the repair's to act on.
+        self.assertIn('no reason to change', seen['context']['device_answers_meaning'])
+        self.assertNotIn('Keep those operations and rows as they are', seen['context']['device_answers_meaning'])
+        self.assertIn('device_answers', seen['context']['instructions'])
+
+    def test_pilot02_A1_interpret_texts_say_an_operation_sends_only_its_own_tasks_commands(self):
+        from generative_driver.toolkit import resources_root
+        rule = 'Never send a command that belongs to another task so that a request succeeds'
+        for text in ('toolchain/skills/interpret-interface/SKILL.md', 'interpret_tasks/HANDLER.md',
+                     'interpret_tasks/CROSS_CHECK.md'):
+            with self.subTest(text=text):
+                self.assertIn(rule, ' '.join((resources_root() / text).read_text(encoding='utf-8').split()))
 
     def test_generic_ground_runs_a_worker_that_tests_the_model_on_the_device(self):
         from generative_driver.configurator import digest
@@ -678,7 +1038,7 @@ class DeviceRepairTests(unittest.TestCase):
             self.assertEqual((notes['outcome']['kind'], notes['configurator']['device_diff']), ('advance', None))
             self.assertFalse(any(e['kind'] == 'tool.refused' for e in events))
 
-    def test_01_B5_a_generic_ground_worker_gets_three_tools_and_no_check_of_a_supplied_capture(self):
+    def test_01_B5_a_generic_ground_worker_gets_its_device_tools_and_no_check_of_a_supplied_capture(self):
         import re
         ok = {'ok': True, 'evidence_kind': 'live', '_exit': 0,
               'results': [{'ok': True, 'outputs': {'temperature_c': 21.5}}]}
@@ -1283,9 +1643,10 @@ class DeviceRepairTests(unittest.TestCase):
                 'code': 'framing', 'fault': 'model'}]
 
     @contextlib.contextmanager
-    def repaired(self, on_repair=None):
+    def repaired(self, on_repair=None, answered=False):
         """A generic run whose rev-0 probe sees the device contradict the assigned model, so interpret is prepared
-        again, for real, as a repair. `on_repair(workspace)` acts as the rev-1 interpret worker. Yields the
+        again, for real, as a repair. `on_repair(workspace)` acts as the rev-1 interpret worker. With `answered` the
+        probe also meets a rejection of `identify` that a row of the behaviour table predicts. Yields the
         controller, the run, its stopped result, the sealed interpret workspaces and the probe records, and
         removes the sealed workspaces afterwards. No model or device runs."""
         import shutil
@@ -1295,8 +1656,21 @@ class DeviceRepairTests(unittest.TestCase):
         defects = self.DEFECTS
         real_call_tool = toolkit.call_tool
         def fake_call_tool(name, arguments):
-            if name in ('interpret_run', 'model_validate'):
+            if name in ('interpret_run', 'model_validate', 'behaviour_check'):
                 return real_call_tool(name, arguments)
+            if name == 'probe_run' and arguments['operation'] == 'identify':
+                # The device rejected the request, as the tool says a row of the table predicts.
+                rejected = {'schema': 'interface-result/1', 'ok': False, 'operation': 'identify', 'identity_verified': True,
+                            'evidence_kind': 'live', 'transport_open_attempted': True,
+                            'error': {'code': 'execution_error', 'message': 'device rejected the request'},
+                            'transcript': [{'operation': 'identify', 'step': 0, 'op': 'exchange', 'tx_hex': '49440a',
+                                            'rx_hex': '4552520a', 'status': 'completed', 'device_rejected': True}]}
+                probe = Path(arguments['run_dir']) / 'probe' / 'interface-2.json'
+                probe.parent.mkdir(parents=True, exist_ok=True)
+                probe.write_text(json.dumps({'schema': 'interface-probe/1', 'ok': False, 'results': [rejected]}))
+                return {'ok': False, 'probe': str(probe), 'evidence_kind': 'live', 'results': [rejected],
+                        'error_code': 'execution_error', 'error_message': 'device rejected the request', 'fault': 'model',
+                        'predicted': {'answer': 'rejects', 'rows': ['identify.busy']}, '_exit': 1}
             if name == 'probe_run':
                 # The device answered the assigned model's read with bytes it did not predict.
                 self.assertEqual(arguments['binding'], self.BINDING)
@@ -1319,7 +1693,7 @@ class DeviceRepairTests(unittest.TestCase):
                 if stage == 'interpret':
                     model = workspace / 'model'; model.mkdir()
                     (model / 'model.json').write_text(json.dumps(thermometer_model('Scripted thermometer, revision ' + str(assignment['revision']))))
-                    (model / 'behaviour.json').write_text(json.dumps(thermometer_behaviour()))
+                    (model / 'behaviour.json').write_text(json.dumps(thermometer_table()))
                     return {'ok': True, 'artifacts': [str(model)], 'checks': []}
                 if stage == 'probe':
                     return real_check(spec, stage, run_dir, workspace, report, accepted, assignment)
@@ -1336,6 +1710,8 @@ class DeviceRepairTests(unittest.TestCase):
                     call = lambda name, **arguments: controller.call('tool', {**gateway_identity(request), 'name': name, 'arguments': arguments})
                     probes.append(Path(call('probe_run', model_dir=model, operation='read_temperature')['probe']))
                     call('probe_diff', model_dir=model, probe_json=str(probes[0]))
+                    if answered:
+                        call('probe_run', model_dir=model, operation='identify')
             try:
                 with scripted_stages(controller, check=check, prepare=prepare, work=work), \
                      patch('generative_driver.toolkit.call_tool', fake_call_tool):
@@ -1384,6 +1760,10 @@ class DeviceRepairTests(unittest.TestCase):
                           context['feedback_meaning'])
             for words in ('Start from previous-model/', 'model.json', 'replies.json', 'workspace root', 'NOTES.md'):
                 self.assertIn(words, context['instructions'])
+            # A repair keeps an operation the device answered: it never forces a request through.
+            self.assertIn("is the device's answer, not a defect", context['instructions'])
+            self.assertIn('Never send a command that belongs to another task so that a request succeeds',
+                          context['instructions'])
             assigned = [e['data'] for e in controller.call('events', run)['events']
                         if e['kind'] == 'stage.assigned' and e['data']['stage'] == 'interpret']
             self.assertEqual(sorted(Path(p).relative_to(second).as_posix() for p in assigned[1]['inputs']
@@ -1391,8 +1771,7 @@ class DeviceRepairTests(unittest.TestCase):
                              ['ANALYSIS_TOOLS.json', 'BRIEF.md', 'ExportDecomp.java',
                               'INTERFACE_MODEL.md', 'REPAIR_CONTEXT.json', 'SeedCortexM.java', 'TASKS.json',
                               'behaviour_check.py', 'defects.json',
-                              'ghidra_run.py', 'image.bin', 'image_map_check.py',
-                              'previous-model/behaviour.json', 'previous-model/model.json',
+                              'ghidra_run.py', 'image.bin', 'image_map_check.py', 'previous-model/behaviour.json', 'previous-model/model.json',
                               'qualify.py', 'validate.py'])
             self.assertEqual(assigned[1]['collection']['expected_seal_sha256'], digest(Path(assigned[1]['collection']['run_dir']) / 'interpret/attempt1.seal.json'))
 
@@ -1520,6 +1899,134 @@ def final_verdicts(controller, run):
     with controller._db() as db:
         return [(row['id'], json.loads(row['payload'])) for row in
                 db.execute("SELECT id,payload FROM verdicts WHERE run_id=? AND stage='finalize'", (run['run_id'],))]
+
+
+class BehaviourDifferenceTests(unittest.TestCase):
+    """What counts as a device difference when the assigned model has a behaviour table (pilot ticket 02, part F),
+    over the configurator's own record of tool results: a made-up `set` operation the device rejects or ignores."""
+
+    def setUp(self):
+        self.ws = Path('/w').resolve()
+        self.assignment = {'stage': 'probe', 'workspace': str(self.ws),
+                           'inputs': {str(self.ws / 'inputs' / '0-model'): 'model-sha'}}
+
+    def execution(self, kind):
+        last, code = {'accepted': ({'rx_hex': '4f4b0a', 'status': 'completed'}, None),
+                      'rejected': ({'rx_hex': '4552520a', 'status': 'completed', 'device_rejected': True},
+                                   'execution_error'),
+                      'silent': ({'rx_hex': '', 'status': 'attempted'}, 'timeout'),
+                      'mismatch': ({'rx_hex': '3f3f0a', 'status': 'completed'}, 'execution_error')}[kind]
+        transcript = [{'operation': 'identify', 'step': 0, 'op': 'exchange', 'tx_hex': '49440a', 'rx_hex': '4f4b0a',
+                       'status': 'completed'},
+                      {'operation': 'set', 'step': 0, 'op': 'exchange', 'tx_hex': '53455420350a', **last}]
+        failure = {} if code is None else {'transport_open_attempted': True, 'error': {'code': code, 'message': code}}
+        return {'schema': 'interface-result/1', 'ok': code is None, 'operation': 'set', 'identity_verified': True,
+                'evidence_kind': 'live', 'transcript': transcript, **failure}
+
+    def probe_run(self, dispatch, kind, *, model='model-sha', connected=True, **told):
+        result, path = self.execution(kind), str(self.ws / 'tools' / 'probe' / ('interface-' + dispatch + '.json'))
+        error = result.get('error') or {}
+        return {'name': 'probe_run', 'ok': result['ok'], 'dispatch_id': dispatch, 'connected': connected,
+                'argument_sha256': {'model_dir': model}, 'artifacts': {path: 'probe-' + dispatch + '-sha'},
+                'result': {'ok': result['ok'], 'evidence_kind': 'live', 'probe': path, 'results': [result],
+                           'error_code': error.get('code'), 'error_message': error.get('message'),
+                           'fault': None if result['ok'] else 'model', '_exit': 0 if result['ok'] else 1, **told}}
+
+    def execute(self, dispatch, kind, **told):
+        result = self.execution(kind)
+        return {'name': 'interface_execute', 'ok': result['ok'], 'dispatch_id': dispatch, 'connected': True,
+                'argument_sha256': {'model_dir': 'model-sha'}, 'artifacts': {},
+                'result': {**result, '_exit': 0 if result['ok'] else 1, **told}}
+
+    def row(self, identifier, answer, mark, condition='met', **more):
+        return {'id': identifier, 'condition': condition, 'answer': answer, 'mark': mark, 'readings': [],
+                'effects': [], **more}
+
+    def read(self, events, answers=None):
+        from generative_driver.configurator import _device_answers, _device_diff
+        return (_device_diff(events, self.assignment, None, None, answers), _device_answers(events, self.assignment))
+
+    def test_pilot02_F5_a_call_naming_an_accepting_row_that_the_device_rejects_is_a_difference_naming_the_row(self):
+        named = self.row('set.ok', 'rejects', 'differed')
+        for call in (self.probe_run, self.execute):
+            with self.subTest(tool=call.__name__):
+                diff, answers = self.read([call('2', 'rejected', row=named)])
+                self.assertEqual([(entry['dispatch_id'], entry['row']) for entry in diff], [('2', named)])
+                self.assertEqual(answers, [])
+
+    def test_pilot02_F6_an_unnamed_rejection_or_silence_that_rows_predict_is_an_answer_not_a_difference(self):
+        record = {'probe': {'name': 'interface-2.json', 'sha256': 'probe-2-sha'}}
+        for kind, answer in (('rejected', 'rejects'), ('silent', 'silent')):
+            predicted = {'answer': answer, 'rows': ['set.locked']}
+            entry = {'dispatch_id': '2', 'operation': 'set', 'answer': answer, 'rows': ['set.locked']}
+            with self.subTest(answer=answer):
+                self.assertEqual(self.read([self.execute('2', kind, predicted=predicted)]),
+                                 ([], [{'source': 'interface_execute', **entry}]))
+                # The record of the call is handed on, and the answer names it.
+                self.assertEqual(self.read([self.probe_run('2', kind, predicted=predicted)]),
+                                 ([], [{'source': 'probe_run', **entry, **record}]))
+
+    def test_pilot02_F7_a_named_row_whose_answer_a_row_passed_as_not_observed_predicts_is_an_answer(self):
+        named = self.row('set.ok', 'rejects', None, 'not_observed', predicted_by=['set.locked'])
+        diff, answers = self.read([self.execute('2', 'rejected', row=named)])
+        self.assertEqual(diff, [])
+        self.assertEqual(answers, [{'source': 'interface_execute', 'dispatch_id': '2', 'operation': 'set',
+                                    'answer': 'rejects', 'rows': ['set.locked']}])
+
+    def test_pilot02_F8_a_call_that_succeeds_where_its_row_says_the_firmware_refuses_is_a_difference(self):
+        named = self.row('set.locked', 'accepts', 'differed')
+        diff, answers = self.read([self.execute('2', 'accepted', row=named)])
+        self.assertEqual([(entry['source'], entry['dispatch_id'], entry['row']['id']) for entry in diff],
+                         [('interface_execute', '2', 'set.locked')])
+        self.assertIn("row 'set.locked'", diff[0]['what'])
+        self.assertEqual(answers, [])
+        # The device refusing as the named row says is that row agreeing: an answer, no difference.
+        agreed = self.row('set.locked', 'rejects', 'agreed')
+        self.assertEqual(self.read([self.execute('3', 'rejected', row=agreed)]), ([], [
+            {'source': 'interface_execute', 'dispatch_id': '3', 'operation': 'set', 'answer': 'rejects',
+             'rows': ['set.locked']}]))
+        self.assertEqual(self.read([self.execute('4', 'accepted', row=self.row('set.ok', 'accepts', 'agreed'))]),
+                         ([], []))
+
+    def test_pilot02_F9_a_failure_the_table_does_not_explain_stays_a_difference(self):
+        unanswered = self.row('set.ok', None, None)
+        for name, event in (('no table', self.execute('2', 'rejected')),
+                            ('named, no answer read', self.execute('2', 'mismatch', row=unanswered)),
+                            ('predicted otherwise', self.execute('2', 'mismatch',
+                                                                 predicted={'answer': 'rejects', 'rows': []}))):
+            with self.subTest(case=name):
+                diff, answers = self.read([event])
+                self.assertEqual([entry['dispatch_id'] for entry in diff], ['2'])
+                self.assertEqual(answers, [])
+
+    def test_pilot02_F10_only_a_live_call_of_the_assigned_model_gives_an_answer(self):
+        predicted = {'answer': 'rejects', 'rows': ['set.locked']}
+        for name, event in (('another model', self.probe_run('2', 'rejected', model='other-sha', predicted=predicted)),
+                            ('no device connection', self.probe_run('2', 'rejected', connected=False,
+                                                                    predicted=predicted))):
+            with self.subTest(case=name):
+                self.assertEqual(self.read([event]), ([], []))
+
+    def test_pilot02_F11_the_probe_diff_of_a_record_that_holds_an_answer_is_not_a_difference(self):
+        from generative_driver.configurator import _answer_records, _device_diff
+        defects = [{'where': 'operations.set.steps.0', 'what': 'response expectation mismatch', 'fault': 'model'}]
+        def probe_diff(dispatch, sha):
+            return {'name': 'probe_diff', 'ok': False, 'dispatch_id': dispatch, 'connected': False,
+                    'argument_sha256': {'model_dir': 'model-sha', 'probe_json': sha}, 'artifacts': {},
+                    'result': {'ok': False, 'defects': defects, 'source_evidence_kind': 'live', '_exit': 1}}
+        predicted = {'answer': 'rejects', 'rows': ['set.locked']}
+        events = [self.probe_run('2', 'rejected', predicted=predicted), probe_diff('3', 'probe-2-sha')]
+        diff, answers = self.read(events)
+        self.assertEqual(diff, [])
+        # A later stage is handed the record; the notes of the stage that wrote it say it holds an answer.
+        record = str(self.ws / 'inputs' / '1-interface-2.json')
+        ground = {**self.assignment, 'stage': 'ground', 'inputs': {**self.assignment['inputs'], record: 'probe-2-sha'}}
+        writers = {'probe-2-sha': {'model-sha'}}
+        later = [probe_diff('9', 'probe-2-sha')]
+        self.assertEqual([entry['dispatch_id'] for entry in _device_diff(later, ground, None, writers)], ['9'])
+        accepted = [{'notes': {'inline': {'configurator': {'device_answers': answers}}}}, {'notes': None}]
+        self.assertEqual(_answer_records(accepted), {'probe-2-sha'})
+        self.assertEqual(_device_diff(later, ground, None, writers, _answer_records(accepted)), [])
 
 
 class FinalVerdictTests(unittest.TestCase):
@@ -5129,376 +5636,6 @@ class DeviceReleaseAndRecoveryTests(unittest.TestCase):
                 self.assertTrue(controller.close(timeout=2))
             finally:
                 controller.close()
-
-
-class BehaviourLedgerAndDiffTests(unittest.TestCase):
-    """Ticket 02 Parts C (probe check), E (ledger) and F (difference rule) over recorded events."""
-
-    def _fixtures(self):
-        from test_behaviour_table import toy_behaviour_model, toy_behaviour_table
-        return toy_behaviour_model(), toy_behaviour_table()
-
-    def _rejected_event(self, dispatch_id, model_sha, operation, *, row=None, row_info=None, parameters=None):
-        transcript = [
-            {'operation': 'identify', 'step': 0, 'op': 'exchange', 'tx_hex': '49440a',
-             'rx_hex': '544f592d42454841560a52454144590a', 'status': 'completed', 'dispatched': True},
-            {'operation': operation, 'step': 0, 'op': 'exchange', 'tx_hex': '5345542034300a',
-             'rx_hex': '534554204641494c0a', 'status': 'completed', 'dispatched': True, 'device_rejected': True},
-        ]
-        result = {
-            'schema': 'interface-result/1', 'operation': operation, 'ok': False,
-            'outputs': {}, 'units': {}, 'identity_verified': True, 'transcript': transcript,
-            'error': {'code': 'execution_error', 'message': 'response expectation mismatch', 'fault': 'model'},
-            'transport_open_attempted': True, 'evidence_kind': 'live',
-        }
-        if row_info is not None:
-            result['row'] = row_info
-        args = {'model_dir': '/tmp/model', 'operation': operation, 'parameters': parameters or {}}
-        if row is not None:
-            args['row'] = row
-        return {
-            'name': 'interface_execute', 'ok': False, 'connected': True, 'dispatch_id': dispatch_id,
-            'arguments': args, 'argument_sha256': {'model_dir': model_sha}, 'result': result,
-        }
-
-    def _accepted_event(self, dispatch_id, model_sha, operation, *, row=None, row_info=None, parameters=None):
-        transcript = [
-            {'operation': 'identify', 'step': 0, 'op': 'exchange', 'tx_hex': '49440a',
-             'rx_hex': '544f592d42454841560a52454144590a', 'status': 'completed', 'dispatched': True},
-            {'operation': operation, 'step': 0, 'op': 'exchange', 'tx_hex': '4d4f44453f0a',
-             'rx_hex': '4d4f44453a300a52454144590a', 'status': 'completed', 'dispatched': True},
-        ]
-        result = {
-            'schema': 'interface-result/1', 'operation': operation, 'ok': True,
-            'outputs': {'mode': 0} if operation == 'read_mode' else {}, 'units': {},
-            'identity_verified': True, 'transcript': transcript, 'evidence_kind': 'live',
-        }
-        if row_info is not None:
-            result['row'] = row_info
-        args = {'model_dir': '/tmp/model', 'operation': operation, 'parameters': parameters or {}}
-        if row is not None:
-            args['row'] = row
-        return {
-            'name': 'interface_execute', 'ok': True, 'connected': True, 'dispatch_id': dispatch_id,
-            'arguments': args, 'argument_sha256': {'model_dir': model_sha}, 'result': result,
-        }
-
-    def test_02_F_named_accepts_row_rejected_by_device_is_difference_naming_row(self):
-        from generative_driver.configurator import _device_diff
-        _, table = self._fixtures()
-        # Keep only the accepts row on set_level so no other row predicts rejection.
-        table['operations']['set_level']['rows'] = [table['operations']['set_level']['rows'][-1]]
-        assignment = {'stage': 'probe', 'inputs': {'/tmp/model': 'model-sha'}}
-        event = self._rejected_event(
-            '11', 'model-sha', 'set_level', row='set_level.ok', parameters={'level': 40},
-            row_info={'id': 'set_level.ok', 'condition': 'met', 'answer': 'rejects', 'effects': [], 'mark': 'differed'})
-        diff = _device_diff([event], assignment, table=table)
-        self.assertEqual(len(diff), 1, diff)
-        self.assertEqual(diff[0].get('row'), 'set_level.ok', diff[0])
-
-    def test_02_F_unnamed_call_rejected_with_unobservable_rejects_row_is_predicted_answer(self):
-        from generative_driver.configurator import _device_diff, _outcome
-        _, table = self._fixtures()
-        table['operations']['set_level']['rows'] = [
-            {'id': 'set_level.busy', 'when': {'unobservable': 'internal lock held'},
-             'answer': 'rejects', 'effect': [],
-             'replies': {'parameters': {'level': 40}, 'steps': [{'lines': ['SET FAIL']}]},
-             'evidence_refs': ['0x080003e0'], 'description': 'Rejected when internal lock is held.'},
-            table['operations']['set_level']['rows'][-1],
-        ]
-        assignment = {'stage': 'probe', 'inputs': {'/tmp/model': 'model-sha'}}
-        event = self._rejected_event('12', 'model-sha', 'set_level', parameters={'level': 40})
-        answers = []
-        diff = _device_diff([event], assignment, table=table, answers_out=answers)
-        self.assertEqual(diff, [], diff)
-        self.assertEqual(answers, [{'dispatch_id': '12', 'operation': 'set_level',
-                                    'answer': 'rejects', 'rows': ['set_level.busy']}])
-        outcome = _outcome('probe', {'status': 'completed'}, {'device_diff': diff},
-                           uncertain=False, repairs=0, max_repairs=2)
-        self.assertEqual(outcome.kind, 'advance')
-
-    def test_02_F_read_naming_rejects_row_that_succeeds_is_difference(self):
-        from generative_driver.configurator import _device_diff
-        _, table = self._fixtures()
-        table['operations']['read_mode']['rows'].insert(0, {
-            'id': 'read_mode.locked', 'when': {'unobservable': 'locked'},
-            'answer': 'rejects', 'effect': [], 'replies': {'steps': [{'lines': ['ERR:locked']}]},
-            'evidence_refs': ['0x08000201'], 'description': 'Rejected while locked.',
-        })
-        assignment = {'stage': 'probe', 'inputs': {'/tmp/model': 'model-sha'}}
-        event = self._accepted_event(
-            '13', 'model-sha', 'read_mode', row='read_mode.locked',
-            row_info={'id': 'read_mode.locked', 'condition': 'not_observed', 'answer': 'accepts',
-                      'effects': [], 'mark': 'differed'})
-        diff = _device_diff([event], assignment, table=table)
-        self.assertEqual(len(diff), 1, diff)
-        self.assertEqual(diff[0].get('row'), 'read_mode.locked', diff[0])
-
-    def test_02_C_missing_table_revises_once_then_becomes_open_question_and_advances(self):
-        from generative_driver.behaviour_ledger import check_probe_behaviour
-        from generative_driver.configurator import _outcome
-        model, _ = self._fixtures()
-        # Revision 0: missing table -> one behaviour diff entry -> revise.
-        first = check_probe_behaviour(model, None, accepted=[])
-        self.assertEqual(len(first['device_diff']), 1)
-        self.assertEqual(first['device_diff'][0]['source'], 'behaviour')
-        self.assertEqual(first['open_questions'], [])
-        self.assertEqual(_outcome('probe', {'status': 'completed'}, {'device_diff': first['device_diff']},
-                                  uncertain=False, repairs=0, max_repairs=2).kind, 'revise')
-        # Revision 1: same defect already in previous repair's feedback -> open question, advance.
-        prior_handoff = {'stage': 'probe', 'revision': 0, 'notes': {'inline': {
-            'configurator': {'device_diff': first['device_diff']}}}}
-        second = check_probe_behaviour(model, None, accepted=[prior_handoff])
-        self.assertEqual(second['device_diff'], [])
-        self.assertTrue(second['open_questions'])
-        self.assertEqual(_outcome('probe', {'status': 'completed'}, {'device_diff': second['device_diff']},
-                                  uncertain=False, repairs=1, max_repairs=2).kind, 'advance')
-
-    def test_02_E_ledger_in_notes_carries_to_ground_and_resets_after_repair(self):
-        from generative_driver.behaviour_ledger import compute_ledger, status_counts
-        model, table = self._fixtures()
-        ev_agree = self._accepted_event(
-            '41', 'model-sha-1', 'read_mode', row='read_mode.ok',
-            row_info={'id': 'read_mode.ok', 'condition': 'met', 'answer': 'accepts', 'effects': [], 'mark': 'agreed'})
-        probe_ledger = compute_ledger(model, table, model_sha='model-sha-1', table_sha='table-sha-1',
-                                      events=[ev_agree], assignment={'inputs': {'/tmp/model': 'model-sha-1'}},
-                                      accepted=[])
-        self.assertEqual(probe_ledger['table'], {'name': 'behaviour.json', 'sha256': 'table-sha-1'})
-        self.assertEqual(probe_ledger['model_sha256'], 'model-sha-1')
-        by_id = {r['id']: r for r in probe_ledger['rows']}
-        self.assertEqual(by_id['read_mode.ok']['checked'], 'agreed')
-        self.assertEqual(by_id['read_mode.ok']['dispatches'], ['41'])
-        self.assertEqual(by_id['set_level.running']['checked'], 'not_tested')
-        self.assertEqual(by_id['set_level.running']['reason'], 'would leave a write uncertain')
-        self.assertEqual(probe_ledger['counts']['listed'], 8)
-        self.assertEqual(probe_ledger['counts']['implemented'], 8)
-        self.assertEqual(probe_ledger['counts']['agreed'], 1)
-        self.assertEqual(probe_ledger['counts']['differed'], 0)
-        self.assertEqual(probe_ledger['counts']['not_tested'], 7)
-
-        # Ground with the same digests carries probe's mark forward and adds a differed row (sticky over later agreed).
-        probe_handoff = {'stage': 'probe', 'revision': 0, 'notes': {'inline': {'configurator': {'behaviour': probe_ledger}}}}
-        ev_diff = self._rejected_event(
-            '42', 'model-sha-1', 'set_level', row='set_level.ok', parameters={'level': 40},
-            row_info={'id': 'set_level.ok', 'condition': 'met', 'answer': 'rejects', 'effects': [], 'mark': 'differed'})
-        ev_later_ok = self._accepted_event(
-            '43', 'model-sha-1', 'set_level', row='set_level.ok', parameters={'level': 40},
-            row_info={'id': 'set_level.ok', 'condition': 'met', 'answer': 'accepts', 'effects': [], 'mark': 'agreed'})
-        ground_ledger = compute_ledger(model, table, model_sha='model-sha-1', table_sha='table-sha-1',
-                                       events=[ev_diff, ev_later_ok],
-                                       assignment={'inputs': {'/tmp/model': 'model-sha-1'}},
-                                       accepted=[probe_handoff])
-        g_by_id = {r['id']: r for r in ground_ledger['rows']}
-        self.assertEqual(g_by_id['read_mode.ok']['checked'], 'agreed')
-        self.assertEqual(g_by_id['set_level.ok']['checked'], 'differed')
-        self.assertEqual(g_by_id['set_level.ok']['dispatches'], ['42', '43'])
-        self.assertEqual(ground_ledger['counts']['agreed'], 1)
-        self.assertEqual(ground_ledger['counts']['differed'], 1)
-
-        # Emit handoff's ledger is the run's final one for status_counts.
-        emit_handoff = {'stage': 'emit', 'revision': 0, 'notes': {'inline': {'configurator': {'behaviour': ground_ledger}}}}
-        self.assertEqual(status_counts([probe_handoff, emit_handoff]), ground_ledger['counts'])
-
-        # After repair (different model digest), every row resets to not_tested.
-        repaired_ledger = compute_ledger(model, table, model_sha='model-sha-2', table_sha='table-sha-1',
-                                         events=[], assignment={'inputs': {'/tmp/model': 'model-sha-2'}},
-                                         accepted=[probe_handoff])
-        self.assertTrue(all(r['checked'] == 'not_tested' for r in repaired_ledger['rows']))
-        self.assertEqual(repaired_ledger['counts']['agreed'], 0)
-        self.assertEqual(repaired_ledger['counts']['differed'], 0)
-
-    def test_02_E_repaired_table_with_removed_row_lists_behaviour_changes(self):
-        import copy
-        from generative_driver.behaviour_ledger import table_changes
-        _, first_table = self._fixtures()
-        second_table = copy.deepcopy(first_table)
-        # Remove set_level.low, change set_level.ok, add read_mode.alt.
-        second_table['operations']['set_level']['rows'] = [
-            r for r in second_table['operations']['set_level']['rows'] if r['id'] != 'set_level.low'
-        ]
-        second_table['operations']['set_level']['rows'][-1]['description'] = 'Stores the level immediately.'
-        second_table['operations']['read_mode']['rows'].append({
-            'id': 'read_mode.alt', 'when': {'unobservable': 'alt'}, 'answer': 'rejects', 'effect': [],
-            'replies': {'steps': [{'lines': ['ERR:alt']}]}, 'evidence_refs': ['0x08000220'], 'description': 'Alt error.',
-        })
-        changes = table_changes(first_table, second_table)
-        self.assertEqual(changes, {'added': ['read_mode.alt'], 'removed': ['set_level.low'],
-                                   'changed': ['set_level.ok']})
-
-    def test_02_E_carry_ledger_matches_table_digest_and_skips_dropped_table(self):
-        import copy
-        from generative_driver.behaviour_ledger import carry_ledger, compute_ledger
-        from generative_driver.integrity import digest
-        model, table_v1 = self._fixtures()
-        table_v2 = copy.deepcopy(table_v1)
-        table_v2['operations']['read_mode']['rows'][0]['description'] = 'Updated description.'
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            m1, m2, m3 = root / 'm1', root / 'm2', root / 'm3'
-            for d in (m1, m2, m3):
-                d.mkdir()
-                (d / 'model.json').write_text(json.dumps(model), encoding='utf-8')
-            (m1 / 'behaviour.json').write_text(json.dumps(table_v1), encoding='utf-8')
-            (m2 / 'behaviour.json').write_text(json.dumps(table_v2), encoding='utf-8')
-            model_sha = digest(m1 / 'model.json')
-            sha_v1 = digest(m1 / 'behaviour.json')
-            sha_v2 = digest(m2 / 'behaviour.json')
-            ledger_v1 = compute_ledger(model, table_v1, model_sha=model_sha, table_sha=sha_v1,
-                                       events=[], assignment={'inputs': {str(m1): digest(m1)}}, accepted=[])
-            interp_v1 = {'stage': 'interpret', 'artifacts': [{'path': str(m1), 'sha256': digest(m1)}]}
-            probe_v1 = {'stage': 'probe', 'notes': {'inline': {'configurator': {'behaviour': ledger_v1}}}}
-            # Same model.json with a revised behaviour.json must not reuse v1's ledger.
-            self.assertIsNone(carry_ledger([interp_v1, probe_v1], m2))
-            # A later interpret revision that dropped behaviour.json must not borrow v1's ledger either.
-            interp_v3 = {'stage': 'interpret', 'artifacts': [{'path': str(m3), 'sha256': digest(m3)}]}
-            self.assertIsNone(carry_ledger([interp_v1, probe_v1, interp_v3], m3))
-            # Once v2 has its own probe ledger, carry_ledger returns v2's ledger.
-            ledger_v2 = compute_ledger(model, table_v2, model_sha=model_sha, table_sha=sha_v2,
-                                       events=[], assignment={'inputs': {str(m2): digest(m2)}}, accepted=[])
-            interp_v2 = {'stage': 'interpret', 'artifacts': [{'path': str(m2), 'sha256': digest(m2)}]}
-            probe_v2 = {'stage': 'probe', 'notes': {'inline': {'configurator': {'behaviour': ledger_v2}}}}
-            carried = carry_ledger([interp_v1, probe_v1, interp_v2, probe_v2], m2)
-            self.assertIsNotNone(carried)
-            self.assertEqual(carried['table']['sha256'], sha_v2)
-
-    def test_02_F_device_diff_tolerates_malformed_table_entry_and_when_input(self):
-        from generative_driver.configurator import _device_diff
-        _, table = self._fixtures()
-        table['operations']['set_level'] = ['not-a-dict']
-        table['operations']['read_mode'] = {'rows': [{'id': 'read_mode.bad', 'when': {'input': 'bad'},
-                                                       'answer': 'rejects'}]}
-        assignment = {'stage': 'probe', 'inputs': {'/tmp/model': 'model-sha'}}
-        ev1 = self._rejected_event('21', 'model-sha', 'set_level', parameters={'level': 40})
-        ev2 = self._rejected_event('22', 'model-sha', 'read_mode')
-        diff = _device_diff([ev1, ev2], assignment, table=table)
-        self.assertEqual(len(diff), 2, diff)
-
-
-class GenericBehaviourGatewayTests(unittest.TestCase):
-    """Generic-run gateway safeguards for snapshot verification and effect-readback interruption."""
-
-    def _run_generic_probe(self, replies, probe_work):
-        from generative_driver import integrity
-        from input_path_fixtures import RunCase
-        from line_device import line_device
-        from test_behaviour_table import toy_behaviour_model, toy_behaviour_table
-        case = RunCase('__init__')
-        case.setUp()
-        self.addCleanup(case.doCleanups)
-        model = toy_behaviour_model()
-        table = toy_behaviour_table()
-        def do_interpret(worker):
-            worker.write('model.json', model)
-            worker.write('behaviour.json', table)
-        with line_device(replies) as binding:
-            result = case.run_with(
-                {'interpret': do_interpret, 'probe': probe_work, 'ground': None, 'emit': None, 'reuse': None},
-                binding=binding, effects=['read', 'write'], max_revisions=0,
-            )
-            return result, case
-
-    def test_02_D_row_call_reads_verified_snapshot_and_status_refuses_tampered_workspace(self):
-        from unittest.mock import patch
-        from generative_driver import configurator as cfg_module
-        seen = {}
-        replies = {b'ID': b'TOY-BEHAV\nREADY\n', b'MODE?': b'MODE:0\nREADY\n',
-                   b'LEVEL?': b'LEVEL:40\nREADY\n', b'SET 40': b'SET DONE\n'}
-        real_copy = cfg_module._copy_model
-        def do_probe(worker):
-            mdir = next(p for p in worker.task['inputs'] if (Path(p) / 'model.json').is_file())
-            def copy_then_tamper(source, target):
-                real_copy(source, target)
-                # Simulate workspace mutation immediately after the configurator copied model_dir.
-                (Path(source) / 'behaviour.json').write_text('{"schema":"interface-behaviour/1","operations":{}}',
-                                                             encoding='utf-8')
-            with patch.object(cfg_module, '_copy_model', side_effect=copy_then_tamper):
-                seen['call'] = worker.tool('interface_execute', model_dir=mdir, operation='read_mode',
-                                           row='read_mode.ok')
-            # Now workspace behaviour.json is tampered; behaviour_status must refuse it rather than read it.
-            seen['status'] = worker.tool('behaviour_status')
-        self._run_generic_probe(replies, do_probe)
-        self.assertIsInstance(seen['call'], dict, seen['call'])
-        self.assertIs(seen['call']['ok'], True, seen['call'])
-        self.assertEqual(seen['call']['row']['mark'], 'agreed', seen['call'])
-        self.assertIsInstance(seen['status'], ValueError, seen['status'])
-        self.assertIn('recorded hash', str(seen['status']))
-
-    def test_02_D_unfinished_effect_readback_reconciles_succeeded_write(self):
-        from unittest.mock import patch
-        from generative_driver import configurator as cfg_module, tool_process
-        seen = {}
-        replies = {b'ID': b'TOY-BEHAV\nREADY\n', b'MODE?': b'MODE:0\nREADY\n',
-                   b'LEVEL?': b'LEVEL:40\nREADY\n', b'SET 40': b'SET DONE\n'}
-        real_kit_tool = cfg_module.Controller._kit_tool
-        def kit_tool_interrupt_readback(ctrl, call_tool, name, arguments, **kwargs):
-            if name == 'interface_execute' and arguments.get('operation') == 'read_level':
-                raise tool_process.Unfinished('interface_execute', 'timed_out')
-            return real_kit_tool(ctrl, call_tool, name, arguments, **kwargs)
-        def do_probe(worker):
-            mdir = next(p for p in worker.task['inputs'] if (Path(p) / 'model.json').is_file())
-            with patch.object(cfg_module.Controller, '_kit_tool', kit_tool_interrupt_readback):
-                seen['res'] = worker.tool('interface_execute', model_dir=mdir, operation='set_level',
-                                          parameters={'level': 40}, row='set_level.ok')
-            seen['uncertain'] = worker.controller.dispatch_record.uncertain(worker.identity['run_id'], kind='run')
-        result, case = self._run_generic_probe(replies, do_probe)
-        self.assertIsInstance(seen['res'], dict, seen['res'])
-        self.assertIs(seen['res']['ok'], True, seen['res'])
-        self.assertEqual(seen['res'].get('row', {}).get('mark'), 'inconclusive', seen['res'])
-        self.assertIs(seen['uncertain'], False)
-        self.assertIs(result['uncertain_effect'], False)
-        finished = [e['data'] for e in case.events('tool.finished') if e['data'].get('name') == 'interface_execute']
-        self.assertTrue(any(f.get('ok') is True and f.get('effects_reconciled') is True for f in finished), finished)
-        self.assertEqual(case.events('tool.abandoned'), [])
-
-    def test_02_D_unfinished_later_effect_readback_preserves_earlier_mismatch(self):
-        import copy
-        from unittest.mock import patch
-        from generative_driver import configurator as cfg_module, tool_process
-        from input_path_fixtures import RunCase
-        from line_device import line_device
-        from test_behaviour_table import toy_behaviour_model, toy_behaviour_table
-        seen = {}
-        replies = {b'ID': b'TOY-BEHAV\nREADY\n', b'MODE?': b'MODE:0\nREADY\n',
-                   b'LEVEL?': b'LEVEL:40\nREADY\n', b'SET 40': b'SET DONE\n'}
-        model = toy_behaviour_model()
-        table = copy.deepcopy(toy_behaviour_table())
-        # First effect (read_mode -> 1) contradicts device (0); second effect (read_level) raises Unfinished.
-        table['operations']['set_level']['rows'][-1]['effect'] = [
-            {'observation': {'operation': 'read_mode', 'parameters': {}, 'output': 'mode'},
-             'becomes': {'value': 1}},
-            {'observation': {'operation': 'read_level', 'parameters': {}, 'output': 'level'},
-             'becomes': {'parameter': 'level'}},
-        ]
-        real_kit_tool = cfg_module.Controller._kit_tool
-        def kit_tool_interrupt_second(ctrl, call_tool, name, arguments, **kwargs):
-            if name == 'interface_execute' and arguments.get('operation') == 'read_level':
-                raise tool_process.Unfinished('interface_execute', 'timed_out')
-            return real_kit_tool(ctrl, call_tool, name, arguments, **kwargs)
-        case = RunCase('__init__')
-        case.setUp()
-        self.addCleanup(case.doCleanups)
-        def do_interpret(worker):
-            worker.write('model.json', model)
-            worker.write('behaviour.json', table)
-        def do_probe(worker):
-            mdir = next(p for p in worker.task['inputs'] if (Path(p) / 'model.json').is_file())
-            with patch.object(cfg_module.Controller, '_kit_tool', kit_tool_interrupt_second):
-                seen['res'] = worker.tool('interface_execute', model_dir=mdir, operation='set_level',
-                                          parameters={'level': 40}, row='set_level.ok')
-        with line_device(replies) as binding:
-            result = case.run_with(
-                {'interpret': do_interpret, 'probe': do_probe, 'ground': None, 'emit': None, 'reuse': None},
-                binding=binding, effects=['read', 'write'], max_revisions=0,
-            )
-        self.assertIs(result['uncertain_effect'], False)
-        self.assertIsInstance(seen['res'], dict, seen['res'])
-        self.assertIs(seen['res']['ok'], True, seen['res'])
-        row = seen['res']['row']
-        self.assertEqual(row['mark'], 'differed', row)
-        self.assertEqual(len(row['effects']), 2, row)
-        self.assertIs(row['effects'][0]['matched'], False, row)
-        self.assertIsNone(row['effects'][1]['matched'], row)
-        self.assertTrue(row['effects'][1].get('error'), row)
 
 
 if __name__ == '__main__':

@@ -460,22 +460,14 @@ def gauge_model():
                            for name in ('identify', 'level', 'status')]}
 
 
-def gauge_behaviour():
-    """Behaviour table matching `gauge_model`."""
-    return {
-        'schema': 'interface-behaviour/1',
-        'operations': {
-            'identify': {'rows': [{'id': 'identify.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-                                   'replies': {'steps': [{'lines': ['GAUGE-1']}]},
-                                   'evidence_refs': ['the supplied firmware'], 'description': 'Reports gauge identity.'}]},
-            'level': {'rows': [{'id': 'level.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-                                'replies': {'steps': [{'lines': ['L:42']}]},
-                                'evidence_refs': ['the supplied firmware'], 'description': 'Reads fill level.'}]},
-            'status': {'rows': [{'id': 'status.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-                                 'replies': {'steps': [{'lines': ['S:0']}]},
-                                 'evidence_refs': ['the supplied firmware'], 'description': 'Reads status code.'}]},
-        },
-    }
+def gauge_table():
+    """The behaviour table of the gauge's model: the gauge answers each of its requests."""
+    row = lambda name, reply: {'id': name + '.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
+                               'replies': {'steps': [[reply]]}, 'evidence_refs': ['the supplied firmware'],
+                               'description': 'The gauge always answers.'}
+    return {'schema': 'interface-behaviour/1', 'operations': {
+        name: {'rows': [row(name, reply)]}
+        for name, reply in (('identify', 'GAUGE-1'), ('level', 'L:42'), ('status', 'S:7'))}}
 
 
 def acquire(worker):
@@ -484,10 +476,10 @@ def acquire(worker):
 
 
 def interpret(worker):
-    """An interpret worker that reads the tasks it was given and writes the gauge's model and behaviour table."""
+    """An interpret worker that reads the tasks it was given and writes the gauge's model and its behaviour table."""
     worker.tasks = json.loads((worker.workspace / 'TASKS.json').read_text(encoding='utf-8'))
     worker.write('model.json', gauge_model())
-    worker.write('behaviour.json', gauge_behaviour())
+    worker.write('behaviour.json', gauge_table())
 
 
 def probe(worker):
@@ -701,6 +693,24 @@ class StageOptionTests(ScriptedCase):
             self.stopped(controller, run)
         self.assertIs(imported.get('available'), True, imported)
         child.assert_not_called()
+
+
+class RowOnSuppliedDeviceTests(ScriptedCase):
+    def test_pilot02_D18_a_row_named_on_a_supplied_device_is_tested_and_marked_in_the_ledger(self):
+        # A supplied device is where a benchmark runs. The row is tested inside the device's window by the same tool
+        # as on a bound port, and the configurator marks it from its own record of the call.
+        def naming(worker):
+            probe(worker)
+            worker.named = worker.tool('interface_execute', model_dir=worker.task['context']['model_dir'],
+                                       operation='level', row='level.ok')
+        self.run_with({**WORKERS, 'probe': naming}, **self.supplied())
+        [probed] = self.workers('probe')
+        self.assertEqual((probed.named['ok'], probed.named['row']['mark']), (True, 'agreed'), probed.named)
+        handoffs = self.controller.call('result', {'run_id': self.run['run_id']})['accepted_handoffs']
+        [ledger] = [handoff['notes']['inline']['configurator']['behaviour'] for handoff in handoffs
+                    if handoff['stage'] == 'probe']
+        self.assertEqual({row['id']: row['checked'] for row in ledger['rows']},
+                         {'identify.ok': 'not_tested', 'level.ok': 'agreed', 'status.ok': 'not_tested'})
 
 
 class ReplaceTests(ScriptedCase):
@@ -1362,322 +1372,6 @@ class CatchUpTests(TaskRunCase):
             self.assertEqual(after['status'], 'running', after)
             controller.call('cancel', run)
             stopped(controller, run)
-
-
-def _dimmer_model():
-    """A made-up line device with a mode read, a brightness read (that can reject) and a brightness write."""
-    num = lambda prefix, unit: {'from': 'reply', 'kind': 'ascii_number', 'prefix': prefix, 'unit': unit}
-    line = lambda text, end, expect: {
-        'op': 'exchange', 'tx': text,
-        'rx': {'mode': 'lines', 'end': end, 'max_lines': 1, 'max_bytes': 64},
-        'timeout_ms': 1000, 'capture': 'reply', 'expect': expect,
-    }
-    return {
-        'schema': 'interface-model/7',
-        'device': {'name': 'DIMMER-1'},
-        'channel': {'type': 'tcp'},
-        'identity': {'operation': 'identify'},
-        'operations': {
-            'identify': {
-                'effect': 'read', 'parameters': {}, 'outputs': {},
-                'steps': [_exchange('ID?\n', 'id', expect={'equals_hex': b'DIMMER-1\n'.hex()})],
-            },
-            'read_mode': {
-                'effect': 'read', 'parameters': {}, 'outputs': {'mode': num('M:', 'code')},
-                'steps': [line([{'text': 'M?\n'}], {'line_prefix': 'M:'},
-                               {'first_line_prefix': 'M:', 'reject_line_prefix': ['ERR:']})],
-            },
-            'read_brightness': {
-                'effect': 'read', 'parameters': {}, 'outputs': {'brightness': num('B:', 'percent')},
-                'steps': [line([{'text': 'B?\n'}], {'line_prefix': 'B:'},
-                               {'first_line_prefix': 'B:', 'reject_line_prefix': ['ERR:']})],
-            },
-            'set_brightness': {
-                'effect': 'write',
-                'parameters': {'brightness': {'type': 'integer', 'minimum': 0, 'maximum': 100}},
-                'outputs': {},
-                'steps': [line([{'text': 'B='}, {'arg': 'brightness', 'format': 'ascii'}, {'text': '\n'}],
-                               {'line_equals': 'OK'}, {'final_line_equals': 'OK', 'reject_line_prefix': ['ERR:']})],
-            },
-        },
-        'provenance': [{'item': 'operations.' + op, 'source': 'the supplied firmware'}
-                       for op in ('identify', 'read_mode', 'read_brightness', 'set_brightness')],
-    }
-
-
-def _dimmer_behaviour():
-    """Behaviour table matching `_dimmer_model`."""
-    mode_obs = {'operation': 'read_mode', 'parameters': {}, 'output': 'mode'}
-    bright_obs = {'operation': 'read_brightness', 'parameters': {}, 'output': 'brightness'}
-    return {
-        'schema': 'interface-behaviour/1',
-        'operations': {
-            'identify': {'rows': [
-                {'id': 'identify.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-                 'replies': {'steps': [{'lines': ['DIMMER-1']}]},
-                 'evidence_refs': ['dimmer_fw'], 'description': 'Reports dimmer identity.'},
-            ]},
-            'read_mode': {'rows': [
-                {'id': 'read_mode.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-                 'replies': {'steps': [{'lines': ['M:0']}]},
-                 'evidence_refs': ['dimmer_fw'], 'description': 'Reads operating mode.'},
-            ]},
-            'read_brightness': {'rows': [
-                {'id': 'read_brightness.locked',
-                 'when': {'state': [{'observation': mode_obs, 'operator': 'eq', 'expected': 1}]},
-                 'answer': 'rejects', 'effect': [],
-                 'replies': {'steps': [{'lines': ['ERR:OFF']}]},
-                 'evidence_refs': ['dimmer_fw'], 'description': 'Rejected while locked.'},
-                {'id': 'read_brightness.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
-                 'replies': {'steps': [{'lines': ['B:40']}]},
-                 'evidence_refs': ['dimmer_fw'], 'description': 'Reads brightness.'},
-            ]},
-            'set_brightness': {'rows': [
-                {'id': 'set_brightness.locked',
-                 'when': {'state': [{'observation': mode_obs, 'operator': 'eq', 'expected': 1}]},
-                 'answer': 'rejects', 'effect': [],
-                 'replies': {'parameters': {'brightness': 40}, 'steps': [{'lines': ['ERR:LOCKED']}]},
-                 'evidence_refs': ['dimmer_fw'], 'description': 'Rejected while locked.'},
-                {'id': 'set_brightness.silent_zero',
-                 'when': {'input': [{'parameter': 'brightness', 'operator': 'eq', 'value': 0}]},
-                 'answer': 'silent', 'effect': [],
-                 'replies': {'parameters': {'brightness': 0}, 'steps': []},
-                 'evidence_refs': ['dimmer_fw'], 'description': 'Ignores brightness 0.'},
-                {'id': 'set_brightness.ok', 'when': {}, 'answer': 'accepts',
-                 'effect': [{'observation': bright_obs, 'becomes': {'parameter': 'brightness'}}],
-                 'replies': {'parameters': {'brightness': 40}, 'steps': [{'lines': ['OK']}]},
-                 'evidence_refs': ['dimmer_fw'], 'description': 'Updates brightness.'},
-            ]},
-        },
-    }
-
-
-DIMMER_MISSION = {
-    'tasks': {
-        'read_brightness': {'meaning': 'Read the brightness.', 'inputs': {}, 'outputs': {'brightness': {'unit': 'percent'}}},
-        'set_brightness': {'meaning': 'Set the brightness.', 'inputs': {'brightness': {'type': 'integer', 'minimum': 0, 'maximum': 100}},
-                           'outputs': {}},
-    },
-    'reuse_objective': 'Read the brightness.',
-}
-DIMMER_MAPPING = {
-    'schema': 'capabilities/2',
-    'tasks': {
-        'read_brightness': {'operation': 'read_brightness', 'constants': {}, 'inputs': {},
-                            'outputs': {'brightness': {'output': 'brightness', 'unit': 'percent'}}},
-        'set_brightness': {'operation': 'set_brightness', 'constants': {},
-                           'inputs': {'brightness': {'parameter': 'brightness'}}, 'outputs': {}},
-    },
-}
-
-
-class BehaviourGatewayTests(ScriptedCase):
-    """Gateway row verification, condition checks, write-rejection refusal and `behaviour_status` (Ticket 02 part D)."""
-
-    def _run_dimmer(self, replies, probe_work, *, ground_work=None, effects=('read', 'write')):
-        device = self.device(replies=replies)
-        def do_interpret(worker):
-            worker.write('model.json', _dimmer_model())
-            worker.write('behaviour.json', _dimmer_behaviour())
-        def do_probe(worker):
-            Path(worker.task['context']['capabilities_output']).write_text(json.dumps(DIMMER_MAPPING), encoding='utf-8')
-            probe_work(worker, device)
-        def do_ground(worker):
-            if ground_work is not None:
-                ground_work(worker, device)
-        def do_emit(worker):
-            context = worker.task['context']
-            if 'probe' not in context:
-                return None
-            built = worker.tool('emit_package', model_dir=context['model_dir'], probe_json=context['probe'])
-            return {'status': 'completed', 'summary': 'scripted emit', 'checks': [], 'unresolved': [],
-                    'artifacts': [{'path': built['package_dir'], 'sha256': integrity.digest(built['package_dir']),
-                                   'kind': 'package'}]}
-        start = self.supplied(device, mission=copy.deepcopy(DIMMER_MISSION), effects=list(effects), max_revisions=0)
-        result = self.run_with({'acquire': acquire, 'interpret': do_interpret, 'probe': do_probe,
-                                'ground': do_ground, 'emit': do_emit, 'reuse': None}, **start)
-        return result, device
-
-    def test_row_state_condition_not_met_dispatches_nothing_and_names_holding_row(self):
-        seen = {}
-        replies = {b'ID?': b'DIMMER-1\n', b'M?': b'M:1\n', b'B?': b'ERR:OFF\n', b'B=40': b'OK\n'}
-        def do_probe(worker, device):
-            mdir = worker.task['context']['model_dir']
-            before_lines = list(device.lines)
-            seen['res'] = worker.tool('interface_execute', model_dir=mdir, operation='set_brightness',
-                                      parameters={'brightness': 40}, row='set_brightness.ok')
-            seen['sent'] = device.lines[len(before_lines):]
-            seen['status'] = worker.tool('behaviour_status')
-        result, device = self._run_dimmer(replies, do_probe)
-        self.assertIs(result['uncertain_effect'], False)
-        res = seen['res']
-        self.assertIsInstance(res, dict, res)
-        self.assertIs(res['ok'], False)
-        self.assertIs(res['transport_open_attempted'], False)
-        self.assertEqual(res['error']['code'], 'condition_not_met')
-        self.assertEqual(res['holding_row'], 'set_brightness.locked')
-        self.assertEqual(res['readings'][0]['operation'], 'read_mode')
-        self.assertEqual(res['readings'][0]['output'], 'mode')
-        self.assertEqual(res['readings'][0]['value'], 1)
-        self.assertNotIn(b'B=40', seen['sent'])
-        self.assertIsInstance(seen['status'], dict, seen['status'])
-        by_id = {r['id']: r for r in seen['status']['rows']}
-        self.assertEqual(by_id['set_brightness.ok']['checked'], 'condition_not_met')
-
-    def test_rejects_or_silent_write_row_and_bad_row_ids_are_refused_before_contact(self):
-        seen = {'refusals': {}}
-        replies = {b'ID?': b'DIMMER-1\n', b'M?': b'M:1\n', b'B?': b'B:40\n', b'B=40': b'ERR:LOCKED\n'}
-        def do_probe(worker, device):
-            mdir = worker.task['context']['model_dir']
-            for label, kwargs in (
-                ('rejects_write', {'operation': 'set_brightness', 'parameters': {'brightness': 40}, 'row': 'set_brightness.locked'}),
-                ('silent_write', {'operation': 'set_brightness', 'parameters': {'brightness': 0}, 'row': 'set_brightness.silent_zero'}),
-                ('unknown_row', {'operation': 'read_mode', 'row': 'no_such_row'}),
-                ('wrong_op', {'operation': 'read_mode', 'row': 'read_brightness.ok'}),
-            ):
-                seen['refusals'][label] = worker.tool('interface_execute', model_dir=mdir, **kwargs)
-            seen['sent'] = list(device.lines)
-            seen['status'] = worker.tool('behaviour_status')
-        result, device = self._run_dimmer(replies, do_probe)
-        self.assertIs(result['uncertain_effect'], False)
-        for label in ('rejects_write', 'silent_write', 'unknown_row', 'wrong_op'):
-            self.assertIsInstance(seen['refusals'][label], ValueError, (label, seen['refusals'][label]))
-        self.assertIn('would leave a write uncertain', str(seen['refusals']['rejects_write']))
-        self.assertIn('would leave a write uncertain', str(seen['refusals']['silent_write']))
-        self.assertEqual(seen['sent'], [])
-        self.assertIsInstance(seen['status'], dict, seen['status'])
-        by_id = {r['id']: r for r in seen['status']['rows']}
-        self.assertEqual(by_id['set_brightness.locked']['checked'], 'not_tested')
-        self.assertEqual(by_id['set_brightness.locked']['reason'], 'would leave a write uncertain')
-        self.assertEqual(by_id['set_brightness.silent_zero']['checked'], 'not_tested')
-        self.assertEqual(by_id['set_brightness.silent_zero']['reason'], 'would leave a write uncertain')
-
-    def test_accepts_row_reads_back_effect_and_marks_agreed_or_differed(self):
-        seen = {}
-        replies = {b'ID?': b'DIMMER-1\n', b'M?': b'M:0\n', b'B?': b'B:55\n', b'B=55': b'OK\n', b'B=70': b'OK\n'}
-        def do_probe(worker, device):
-            mdir = worker.task['context']['model_dir']
-            seen['initial'] = worker.tool('behaviour_status')
-            seen['agreed'] = worker.tool('interface_execute', model_dir=mdir, operation='set_brightness',
-                                         parameters={'brightness': 55}, row='set_brightness.ok')
-            seen['after_agreed'] = worker.tool('behaviour_status')
-            # Now device reports wrong brightness (55 instead of 70) after write succeeds.
-            seen['differed'] = worker.tool('interface_execute', model_dir=mdir, operation='set_brightness',
-                                           parameters={'brightness': 70}, row='set_brightness.ok')
-            seen['after_differed'] = worker.tool('behaviour_status')
-        result, _ = self._run_dimmer(replies, do_probe)
-        self.assertIsInstance(seen['initial'], dict, seen['initial'])
-        self.assertEqual(seen['initial']['counts']['agreed'], 0)
-        self.assertEqual(seen['agreed']['row']['mark'], 'agreed')
-        self.assertEqual(seen['agreed']['row']['condition'], 'met')
-        self.assertEqual(seen['agreed']['row']['answer'], 'accepts')
-        self.assertEqual(seen['agreed']['row']['effects'][0]['expected'], 55)
-        self.assertEqual(seen['agreed']['row']['effects'][0]['actual'], 55)
-        self.assertIs(seen['agreed']['row']['effects'][0]['matched'], True)
-        self.assertEqual({r['id']: r['checked'] for r in seen['after_agreed']['rows']}['set_brightness.ok'], 'agreed')
-        self.assertEqual(seen['differed']['row']['mark'], 'differed')
-        self.assertEqual(seen['differed']['row']['effects'][0]['expected'], 70)
-        self.assertEqual(seen['differed']['row']['effects'][0]['actual'], 55)
-        self.assertIs(seen['differed']['row']['effects'][0]['matched'], False)
-        self.assertEqual({r['id']: r['checked'] for r in seen['after_differed']['rows']}['set_brightness.ok'], 'differed')
-        probe_handoff = next(h for h in result['accepted_handoffs'] if h['stage'] == 'probe')
-        diff = probe_handoff['notes']['inline']['configurator']['device_diff']
-        self.assertTrue(any(d.get('row') == 'set_brightness.ok' and d.get('mark') == 'differed' for d in diff), diff)
-
-    def test_rejects_row_of_read_operation_runs_on_device_and_carries_status_to_ground(self):
-        seen = {}
-        replies = {b'ID?': b'DIMMER-1\n', b'M?': b'M:1\n', b'B?': b'ERR:OFF\n'}
-        def do_probe(worker, device):
-            mdir = worker.task['context']['model_dir']
-            seen['read_rej'] = worker.tool('probe_run', model_dir=mdir, operation='read_brightness',
-                                           n=1, row='read_brightness.locked')
-            seen['probe_status'] = worker.tool('behaviour_status')
-            # Also produce one ok probe for read_mode so emit has a valid probe.
-            seen['mode_ok'] = worker.tool('probe_run', model_dir=mdir, operation='read_mode',
-                                          n=1, row='read_mode.ok')
-        def do_ground(worker, device):
-            seen['ground_status'] = worker.tool('behaviour_status')
-        result, _ = self._run_dimmer(replies, do_probe, ground_work=do_ground)
-        self.assertIs(result['uncertain_effect'], False)
-        self.assertIsInstance(seen['read_rej'], dict, seen['read_rej'])
-        self.assertIn('row', seen['read_rej'], seen['read_rej'])
-        self.assertEqual(seen['read_rej']['row']['mark'], 'agreed')
-        self.assertEqual(seen['read_rej']['row']['answer'], 'rejects')
-        self.assertEqual(seen['read_rej']['row']['condition'], 'met')
-        probe_handoff = next(h for h in result['accepted_handoffs'] if h['stage'] == 'probe')
-        self.assertIsNone(probe_handoff['notes']['inline']['configurator']['device_diff'])
-        self.assertIsInstance(seen['ground_status'], dict, seen['ground_status'])
-        g_by_id = {r['id']: r['checked'] for r in seen['ground_status']['rows']}
-        self.assertEqual(g_by_id['read_brightness.locked'], 'agreed')
-        self.assertEqual(g_by_id['read_mode.ok'], 'agreed')
-
-    def test_condition_id_is_selected_once_before_row_state_condition_check(self):
-        seen = {}
-        replies = {b'ID?': b'DIMMER-1\n', b'M?': b'M:1\n', b'B?': b'B:55\n', b'B=55': b'OK\n'}
-        device = self.device(replies=replies, conditions=CATALOG)
-        real_answer = device._answer
-        def switching_answer(method, params):
-            out = real_answer(method, params)
-            if method == 'select_condition' and params.get('condition_id') == 'low':
-                device.replies[b'M?'] = b'M:0\n'
-            return out
-        device._answer = switching_answer
-        def do_interpret(worker):
-            worker.write('model.json', _dimmer_model())
-            worker.write('behaviour.json', _dimmer_behaviour())
-        def do_probe(worker):
-            Path(worker.task['context']['capabilities_output']).write_text(json.dumps(DIMMER_MAPPING), encoding='utf-8')
-            mdir = worker.task['context']['model_dir']
-            seen['res'] = worker.tool('interface_execute', model_dir=mdir, operation='set_brightness',
-                                      parameters={'brightness': 55}, row='set_brightness.ok', condition_id='low')
-        start = self.supplied(device, mission=copy.deepcopy(DIMMER_MISSION), effects=['read', 'write'], max_revisions=0)
-        result = self.run_with({'acquire': acquire, 'interpret': do_interpret, 'probe': do_probe,
-                                'ground': None, 'emit': None, 'reuse': None}, **start)
-        self.assertIs(result['uncertain_effect'], False)
-        self.assertIsInstance(seen['res'], dict, seen['res'])
-        self.assertIs(seen['res']['ok'], True, seen['res'])
-        self.assertEqual(seen['res']['row']['mark'], 'agreed', seen['res'])
-        self.assertEqual(device.sent('select_condition'),
-                         [{'condition_id': 'low', 'expected_session_id': device.session_id}])
-
-    def test_row_named_probe_run_defaults_n_to_one_and_refuses_n_gt_one(self):
-        seen = {}
-        replies = {b'ID?': b'DIMMER-1\n', b'M?': b'M:0\n'}
-        def do_probe(worker, device):
-            mdir = worker.task['context']['model_dir']
-            seen['default_n'] = worker.tool('probe_run', model_dir=mdir, operation='read_mode', row='read_mode.ok')
-            before_lines = list(device.lines)
-            seen['refused_n2'] = worker.tool('probe_run', model_dir=mdir, operation='read_mode',
-                                             n=2, row='read_mode.ok')
-            seen['sent_after_refusal'] = device.lines[len(before_lines):]
-        result, _ = self._run_dimmer(replies, do_probe)
-        self.assertIs(result['uncertain_effect'], False)
-        self.assertIsInstance(seen['default_n'], dict, seen['default_n'])
-        self.assertEqual(len(seen['default_n']['results']), 1, seen['default_n'])
-        self.assertEqual(seen['default_n']['row']['mark'], 'agreed', seen['default_n'])
-        self.assertIsInstance(seen['refused_n2'], ValueError, seen['refused_n2'])
-        self.assertIn('n=1', str(seen['refused_n2']))
-        self.assertEqual(seen['sent_after_refusal'], [])
-
-    def test_failed_effect_readback_marks_inconclusive_without_bogus_diff(self):
-        seen = {}
-        replies = {b'ID?': b'DIMMER-1\n', b'M?': b'M:0\n', b'B?': b'ERR:OFF\n', b'B=55': b'OK\n'}
-        def do_probe(worker, device):
-            mdir = worker.task['context']['model_dir']
-            seen['res'] = worker.tool('interface_execute', model_dir=mdir, operation='set_brightness',
-                                      parameters={'brightness': 55}, row='set_brightness.ok')
-            seen['status'] = worker.tool('behaviour_status')
-        result, _ = self._run_dimmer(replies, do_probe)
-        self.assertIs(result['uncertain_effect'], False)
-        self.assertIsInstance(seen['res'], dict, seen['res'])
-        self.assertIs(seen['res']['ok'], True, seen['res'])
-        self.assertEqual(seen['res']['row']['mark'], 'inconclusive', seen['res'])
-        self.assertIsNone(seen['res']['row']['effects'][0]['matched'])
-        self.assertTrue(seen['res']['row']['effects'][0].get('error'))
-        by_id = {r['id']: r for r in seen['status']['rows']}
-        self.assertEqual(by_id['set_brightness.ok']['checked'], 'not_tested')
-        probe_handoff = next(h for h in result['accepted_handoffs'] if h['stage'] == 'probe')
-        self.assertIsNone(probe_handoff['notes']['inline']['configurator']['device_diff'])
 
 
 if __name__ == '__main__':

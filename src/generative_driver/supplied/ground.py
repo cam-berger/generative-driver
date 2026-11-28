@@ -34,9 +34,12 @@ def device_evidence(accepted, workspace, *, readings=True):
     # Copies of the verified bytes, so a later change cannot replace what ground receives.
     inputs, probes, mapping, live, model_sha = [str(model_dir)], [], None, None, None
     for path, content, sha in verified:
-        if _named(path, 'model.json') or _named(path, 'adaptation.json'):
-            # The probe's assigned model directory, byte for byte: records it wrote are compared with this model.
-            (model_dir/('model.json' if _named(path, 'model.json') else 'adaptation.json')).write_bytes(content)
+        own = next((name for name in ('model.json', 'adaptation.json', 'behaviour.json') if _named(path, name)),
+                   None)
+        if own is not None:
+            # The probe's assigned model directory, byte for byte: records it wrote are compared with this model, and
+            # its behaviour table stands beside it.
+            (model_dir/own).write_bytes(content)
             model_sha = sha if _named(path, 'model.json') else model_sha
             continue
         if path.name.startswith('live-observations') or '-live-observations' in path.name:
@@ -67,13 +70,8 @@ def device_evidence(accepted, workspace, *, readings=True):
     notes = [note for note, missing in (('No probe record of the model available', not probes),
                                         ('No live journal available', live is None)) if missing]
     return {'objective': 'Test the meanings the supplied model gives the emulated device: units, scaling and the effects '
-                'of its operations. Call behaviour_status first. When a behaviour table is present, name the row on '
-                'every device call (omit row when no table is assigned), test each row of a read operation and each '
-                'accepts row of a write once; then stop. List rows you could not reach under '
-                'unresolved, with the reason. Never send a write to provoke a rejection or silence. A '
-                'condition_not_met result is information: bring the device to the row\'s condition with the operations '
-                'the model has, or test another row. Run the model in model/ with probe_run and interface_execute '
-                'through the configurator-owned emulator connection. '
+                'of its operations. Run the model in model/ with probe_run and interface_execute through the '
+                'configurator-owned emulator connection. '
                 + ('Live results carry before_observation and observation, '
                    'instrument readings of the emulated device with units; they are device evidence, as a real '
                    'device\'s readings would be, never a grade. Compare decoded outputs and effects with those '

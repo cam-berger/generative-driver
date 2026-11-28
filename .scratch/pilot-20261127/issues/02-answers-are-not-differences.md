@@ -298,4 +298,9 @@ interpret once.
     digests, and the same bytes are the same model; a model with other bytes starts `not_tested` (`E11`).
 - 2026-11-28, user: keep the marks when a repair hands back the same model and table bytes. Pinned by
   `test_pilot02_E13`.
+- 2026-11-28, implementing agent: second review of PR 50, three findings, all fixed with tests.
+  - The offline check and qualification refused every row of a model whose channel resets when opened: scripted
+    execution asked for no reset grant. It grants it now; no device is behind a script (`C26`).
+  - The other-task check tries every combination of the range ends, not one argument at a time (`C27`), and lists
+    an exchange with more combinations than it tries under `inconclusive` (`C28`).
 

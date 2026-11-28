@@ -628,9 +628,11 @@ def _script(model, replies, operation, parameters, newline, fault=None, fault_ph
 
 
 def _execute(model, operation, parameters, factory):
+    """One execution over a scripted transport `factory`. Every effect is granted, the reset a channel that resets
+    when opened asks for included: no device is behind the script, so nothing is written, moved or restarted."""
     with patch.object(transport_module, 'time', SimpleNamespace(monotonic=lambda: 0.0)):
         return execute(model, operation, parameters, transport_factory=factory, delay_fn=lambda _: None,
-                       allow_effects=('write', 'actuate'))
+                       allow_effects=('write', 'actuate', 'reset'))
 
 
 def run_case(model, replies, operation, parameters, framing, chunk_bytes, fault=None, fault_phase=None):

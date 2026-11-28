@@ -11,7 +11,9 @@ whether an operation sends another task's command. `answer_of` reads the answer 
 way wherever a row is checked. `row_call` is one device call that names a row: it reads the row's condition on the
 device, sends the request only when the row applies, and says whether the device answered as the row predicts.
 `predicted_answer` reads a call that named no row: which rows give the answer the device gave."""
+import itertools
 import json
+import math
 import struct
 
 from . import checks, meanings
@@ -466,32 +468,33 @@ _SAMPLES = 256
 
 
 def _samples(specs, bounds):
-    """Arguments to try a request template with: the least and the greatest an operation takes and, one parameter at
-    a time, each text it may choose and each of `bounds`, the least and greatest numbers the model's operations take,
-    that lies in its range. Two ranges that meet share an end of one of them, so a request two operations can both
-    send through one number field is found. It is a sample: fields that must meet together are tried at their ends."""
-    least, greatest = default_parameters(specs), {}
+    """`(samples, combinations)`: arguments to try a request template with. Each parameter takes its least and its
+    greatest value, each text it may choose, and each of `bounds`, the least and greatest numbers the model's
+    operations take, that lies in its range; every combination is a sample. Two ranges that meet share an end of one
+    of them, so a request two operations can both send through number fields is among the combinations. At most
+    `_SAMPLES` are tried, each parameter's first and last choice first; `combinations` says how many there are."""
+    choices = {}
     for name, spec in specs.items():
-        greatest[name] = ('00' * spec['max_length'] if spec['type'] == 'bytes' else
-                          spec['enum'][-1] if spec['type'] == 'string' else spec['maximum'])
-    samples = [least, greatest]
-    for name, spec in specs.items():
-        if spec['type'] == 'string':
+        if spec['type'] == 'bytes':
+            values = ['00' * spec['min_length'], '00' * spec['max_length']]
+        elif spec['type'] == 'string':
             values = spec['enum']
-        elif spec['type'] in ('integer', 'number'):
-            values = [bound for bound in bounds if spec['minimum'] <= bound <= spec['maximum']
-                      and (spec['type'] == 'number' or type(bound) is int)]
         else:
-            values = []
-        samples.extend({**least, name: value} for value in values)
-    return samples[:_SAMPLES]
+            values = [spec['minimum'], *(bound for bound in bounds if spec['minimum'] < bound < spec['maximum']
+                                         and (spec['type'] == 'number' or type(bound) is int)), spec['maximum']]
+        choices[name] = list(dict.fromkeys(values))
+    ends = [{name: values[end] for name, values in choices.items()} for end in (0, -1)]
+    every = (dict(zip(choices, combination)) for combination in itertools.product(*choices.values()))
+    return list(itertools.islice(itertools.chain(ends, every), _SAMPLES)), math.prod(map(len, choices.values()))
 
 
 def _other_tasks(model):
-    """A defect for each exchange before an operation's last that sends what another operation's last can send."""
+    """`(defects, inconclusive)`: a defect for each exchange before an operation's last that sends what another
+    operation's last can send, and an entry for each such exchange with more argument combinations than were tried
+    and no defect found among them."""
     last = {name: steps[-1] for name, operation in model['operations'].items()
             for steps in [[step for step in operation['steps'] if step['op'] == 'exchange']] if steps}
-    defects = []
+    defects, inconclusive = [], []
     bounds = sorted({spec[end] for operation in model['operations'].values()
                      for spec in operation['parameters'].values() if spec['type'] in ('integer', 'number')
                      for end in ('minimum', 'maximum')})
@@ -500,7 +503,8 @@ def _other_tasks(model):
             if step['op'] != 'exchange' or step is last.get(name):
                 continue
             sent = set()
-            for arguments in _samples(operation['parameters'], bounds):
+            samples, combinations = _samples(operation['parameters'], bounds)
+            for arguments in samples:
                 try:
                     sent.add(_encode(step['tx'], arguments))
                 except (struct.error, ValueError, TypeError, KeyError):
@@ -513,7 +517,11 @@ def _other_tasks(model):
                                         'the firmware requires for its own task and nothing else: where the firmware '
                                         'rejects or ignores the request the device\'s answer is the result, and the '
                                         'caller owns the other step'})
-    return defects
+            elif combinations > len(samples):
+                inconclusive.append({'where': f'operations.{name}.steps.{index}',
+                                     'what': f'tried {len(samples)} of {combinations} argument combinations and found '
+                                             'no request of another operation; one among the rest is not ruled out'})
+    return defects, inconclusive
 
 
 def behaviour_check(model, table):
@@ -528,7 +536,8 @@ def behaviour_check(model, table):
       `rejects` or `silent` row whose parameters the model refuses before the device is contacted: which values an
       operation sends is the model's declaration, so that row is reported and nothing more.
     - No other task's command: an exchange before an operation's last must not send a request that another
-      operation's last exchange can send.
+      operation's last exchange can send. The requests are tried at the ends of the arguments' ranges; an exchange
+      with more combinations than are tried is listed under `inconclusive`, which is left out when empty.
 
     `ok` is true when there is no defect. A model that is not valid lists no row; its own validation says why."""
     if not validate_model(model)['ok']:
@@ -576,5 +585,7 @@ def behaviour_check(model, table):
                                     'is silent') + ', but ' + entry['reason'] + '. A rejection is a reply the step\'s '
                                     'reject_line_prefix or reject_prefix_hex names; silence is no reply before the '
                                     'deadline'})
-    defects.extend(_other_tasks(model))
-    return {'ok': not defects, 'defects': defects, 'rows': rows}
+    others, inconclusive = _other_tasks(model)
+    defects.extend(others)
+    return {'ok': not defects, 'defects': defects, 'rows': rows,
+            **({'inconclusive': inconclusive} if inconclusive else {})}

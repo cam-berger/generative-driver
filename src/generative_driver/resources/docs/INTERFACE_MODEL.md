@@ -307,7 +307,7 @@ An answer is `accepts`, `rejects` (a reply the step's `reject_line_prefix` or `r
 
 - **Listed.** The table is valid and every operation has a row.
 - **Implemented.** Each row's replies, run through the model's own engine over the scripted device that qualification uses, give the row's answer, and the driver reads every reply whole. A `rejects` row needs its reply among the step's rejections and a read that completes on it (see "Complete line replies"). A `rejects` or `silent` row whose parameters the model does not take is reported as not implemented, without a defect: the driver refuses that call before the device is contacted.
-- **No other task's command.** An exchange before an operation's last must not send a request that another operation's last exchange can send.
+- **No other task's command.** An exchange before an operation's last must not send a request that another operation's last exchange can send. The check tries the ends of the arguments' ranges; an exchange with more combinations than it tries is listed under `inconclusive`.
 
 The configurator runs the same check on what interpretation hands on, and a defect returns to interpretation once. Probe and ground test rows on the device by their `id`. A rejection or silence that a row predicts is the device's answer, not a difference from the model.
 

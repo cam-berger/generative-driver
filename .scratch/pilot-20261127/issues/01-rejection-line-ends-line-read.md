@@ -104,4 +104,6 @@ declare a rejection.
 - 2026-11-28, implementing agent: review of PR 50. Bytes that arrive as the deadline passes are kept: the reader
   buffers them before it checks the deadline, so a rejection among them counts and a timeout records them
   (`test_pilot01_B12`). The interpret skill now says a rejection line is the answer and where the read ends.
+- 2026-11-28, implementing agent: second review of PR 50. Only a rejection is taken past the deadline: a completion
+  line that arrives as the deadline passes is still a timeout, with its bytes (`test_pilot01_B13`).
 

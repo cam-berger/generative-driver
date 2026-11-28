@@ -254,6 +254,14 @@ class ImplementedTests(unittest.TestCase):
         self.assertEqual([entry['implemented'] for entry in result['rows'] if entry['operation'] == 'store'],
                          [False, True])
 
+    def test_pilot02_C26_a_model_whose_channel_resets_when_opened_is_checked_like_any_other(self):
+        # The scripted device is no device: nothing is reset, so the check needs no reset grant.
+        model = dimmer()
+        model['channel'] = {'type': 'uart', 'baudrate': 115200, 'resets_on_open': True}
+        result = check(model, behaviour())
+        self.assertEqual((result['ok'], result['defects']), (True, []), result)
+        self.assertTrue(all(entry['implemented'] for entry in result['rows']), result['rows'])
+
     def test_pilot02_C11_a_refusal_row_for_a_value_the_model_does_not_take_is_listed_without_a_defect(self):
         # The model declares the range it sends. A value outside it is refused before contact, so no reply can be
         # replayed: the row is listed, not implemented, and says why. Whether to send it is the model's choice.
@@ -340,6 +348,41 @@ class OtherTaskTests(unittest.TestCase):
         result = check(model, table)
         self.assertLess(time.monotonic() - started, 5)
         self.assertEqual([defect for defect in result['defects'] if 'steps' in defect['where']], [], result)
+
+    def spaced(self, word, names):
+        """The request `<word> <a> <b> ...`, one number for each of `names`."""
+        tx = [{'text': word}]
+        for name in names:
+            tx += [{'text': ' '}, {'arg': name, 'format': 'ascii'}]
+        return [*tx, {'text': '\n'}]
+
+    def test_pilot02_C27_a_first_step_that_meets_another_operation_in_two_fields_at_once_is_a_defect(self):
+        # The step sends `MODE a b` with both 0 to 100; `set_mode` takes both 30 to 50. They share `MODE 30 30`, which
+        # no change of one argument alone reaches.
+        model, table = self.forced(self.spaced('MODE', ['level', 'gain']))
+        model['operations']['set_level']['parameters']['gain'] = {'type': 'integer', 'minimum': 0, 'maximum': 100}
+        for entry in table['operations']['set_level']['rows']:
+            entry['replies']['parameters']['gain'] = 0
+        within = {'type': 'integer', 'minimum': 30, 'maximum': 50}
+        model['operations']['set_mode']['parameters'] = {'mode': dict(within), 'depth': dict(within)}
+        model['operations']['set_mode']['steps'][0]['tx'] = self.spaced('MODE', ['mode', 'depth'])
+        table['operations']['set_mode']['rows'][0]['replies']['parameters'] = {'mode': 30, 'depth': 30}
+        result = check(model, table)
+        self.assertEqual([defect['where'] for defect in result['defects']], ['operations.set_level.steps.0'], result)
+        self.assertIn("'set_mode'", result['defects'][0]['what'])
+        self.assertNotIn('inconclusive', result)
+
+    def test_pilot02_C28_a_step_with_more_argument_combinations_than_the_check_tries_is_named_inconclusive(self):
+        names = [f'p{index}' for index in range(9)]
+        digit = {'type': 'integer', 'minimum': 0, 'maximum': 9}
+        first = {**command('MIX')['steps'][0], 'tx': self.spaced('MIX', names), 'capture': 'mixed'}
+        mix = {'effect': 'write', 'parameters': {name: dict(digit) for name in names}, 'outputs': {},
+               'steps': [first, command('GO')['steps'][0]]}
+        table = behaviour(mix={'rows': [row('mix.ok', 'accepts', [['MIX DONE'], ['GO DONE']])]})
+        result = check(dimmer(mix=mix), table)
+        self.assertEqual((result['ok'], result['defects']), (True, []), result)
+        self.assertEqual([entry['where'] for entry in result['inconclusive']], ['operations.mix.steps.0'])
+        self.assertIn('512', result['inconclusive'][0]['what'])
 
     def test_pilot02_C17_a_task_the_firmware_splits_into_commands_is_no_defect(self):
         value = {'value': {'type': 'integer', 'minimum': 0, 'maximum': 9}}

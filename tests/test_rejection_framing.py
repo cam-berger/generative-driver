@@ -281,6 +281,44 @@ class ReceivedBytesTests(unittest.TestCase):
                 stream.exchange(b"APPLY\n", rx, 1000, rejects=("ERR:",))
         self.assertEqual((failed.exception.code, failed.exception.received), ("timeout", b"EN"))
 
+    def test_pilot01_B13_a_success_reply_that_arrives_as_the_deadline_passes_is_still_late(self):
+        # Only a rejection is taken past the deadline. A completion line that lands late is a timeout, with its bytes.
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from interface_runtime import transports
+        clock = [0.0]
+
+        class Port:
+            reply = b"END\n"
+            in_waiting = property(lambda self: len(self.reply))
+            def write(self, data):
+                return len(data)
+            def read(self, size):
+                clock[0] = 10.0
+                data, self.reply = self.reply[:size], self.reply[size:]
+                return data
+            def close(self):
+                pass
+
+        rx = line_model()["operations"]["apply"]["steps"][0]["rx"]
+        with patch.object(transports, "time", SimpleNamespace(monotonic=lambda: clock[0])):
+            with self.assertRaises(transports.TransportError) as failed:
+                transports._Stream(Port(), "uart").exchange(b"APPLY\n", rx, 1000, rejects=("ERR:",))
+        self.assertEqual((failed.exception.code, failed.exception.received), ("timeout", b"END\n"))
+
+    def test_qualification_runs_a_model_whose_channel_resets_when_opened(self):
+        # Qualification scripts the device, so nothing is reset and no reset grant is needed.
+        from generative_driver.toolkit import call_tool
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            candidate = line_model()
+            candidate["channel"] = {"type": "uart", "baudrate": 115200, "resets_on_open": True}
+            (root / "model.json").write_text(json.dumps(candidate))
+            (root / "replies.json").write_text(json.dumps(predicted_replies()))
+            result = call_tool("model_qualify", {"run_dir": str(root / "run"), "model_dir": str(root),
+                                                 "replies": str(root / "replies.json")})
+        self.assertTrue(result["ok"], result)
+
     def test_pilot01_B4_a_one_line_rejection_completes_on_the_token_it_shares_with_success(self):
         import time
         from interface_runtime.engine import execute

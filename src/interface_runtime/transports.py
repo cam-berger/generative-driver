@@ -273,9 +273,10 @@ class _Stream(_Handle):
     def _line_end(self, rx, bound, rejects=(), expired=False):
         """Byte count through the line that ends the reply, else None: the first complete line satisfying rx['end'],
         or, once a line starting with one of `rejects` has arrived, the last of rx['max_lines'] lines; when the
-        deadline has `expired`, the last complete line. A device may answer a refused request with its rejection line
-        in place of its completion line (.scratch/pilot-20261127/spec.md, ticket 01, which reverses the 2026-10-27
-        rule that a rejection counts only with its completion line).
+        deadline has `expired`, the last complete line of a reply that holds a rejection, and None for any other: a
+        completion line that arrives late is still late. A device may answer a refused request with its rejection
+        line in place of its completion line (.scratch/pilot-20261127/spec.md, ticket 01, which reverses the
+        2026-10-27 rule that a rejection counts only with its completion line).
         Framing violations and bound overruns fail the transaction."""
         end = rx['end']
         key, value = next(iter(end.items()))
@@ -299,14 +300,16 @@ class _Stream(_Handle):
             lines += 1
             if lines > rx.get('max_lines', 4096):
                 _fail('line count exceeds max_lines', 'limit')
+            rejected = rejected or any(line.startswith(prefix) for prefix in rejects)
             words = line.split(None, 1)
             token = words[0] if words else ''
             if (key == 'line_equals' and line == value) or (key == 'line_token' and token == value) \
                     or (key == 'line_prefix' and line.startswith(value)):
+                if expired and not rejected:
+                    return None
                 if cut + 1 > bound:
                     _fail('completion line exceeds max_bytes', 'limit')
                 return cut + 1
-            rejected = rejected or any(line.startswith(prefix) for prefix in rejects)
             if rejected and lines == rx.get('max_lines', 4096):
                 if cut + 1 > bound:
                     _fail('rejection reply exceeds max_bytes', 'limit')

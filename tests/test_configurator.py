@@ -725,6 +725,28 @@ class DeviceRepairTests(unittest.TestCase):
                           if note['stage'] in ('probe', 'ground', 'emit')},
                          {'probe': counts, 'ground': counts, 'emit': counts})
 
+    def test_pilot02_E13_a_repair_that_hands_back_the_same_model_and_table_keeps_its_marks(self):
+        # Decision of the user, 2026-11-28: marks belong to the model's and the table's bytes. The table has a defect,
+        # so one repair; it hands back the same bytes, and what the device showed of that model still holds.
+        cold = ('read_temperature.cold', 'rejects', [['ERR cold']], {'unobservable': 'the warm-up flag'})
+        table = json.dumps(thermometer_table(read_temperature=[cold, ('read_temperature.ok', 'accepts', [['21.5']])]))
+        marks = []
+        def probe(call, assigned, workspace):
+            if not marks:    # Only the first probe tests the row.
+                marks.append(call('probe_run', model_dir=assigned, operation='read_temperature', n=1,
+                                  row='read_temperature.ok')['row']['mark'])
+        with tempfile.TemporaryDirectory() as directory, line_device(dict(self.THERMOMETER)) as binding:
+            result, events, _, _ = self.run_device_stage(
+                Path(directory) / 'home', {'probe': probe, 'ground': lambda *_: None}, None, stage=('probe', 'ground'),
+                binding=binding, real=('probe_run',), extra={'behaviour.json': table})
+        self.assertEqual((result['status'], marks), ('completed', ['agreed']), result)
+        self.assertEqual(len([e for e in events if e['kind'] == 'run.revision']), 1)
+        first, second = (notes['configurator']['behaviour'] for notes in self.stage_notes(result, 'probe'))
+        self.assertEqual((first['table'], first['model_sha256']), (second['table'], second['model_sha256']))
+        kept = next(row for row in second['rows'] if row['id'] == 'read_temperature.ok')
+        self.assertEqual((kept['checked'], len(kept['dispatches'])), ('agreed', 1))
+        self.assertEqual(second['counts'], first['counts'])
+
     def test_pilot02_E12_the_emit_ledger_is_the_one_of_the_model_and_table_emit_was_given(self):
         # Emit may be given an earlier model, when the latest wrote no successful record. Its ledger is the latest
         # one that names that model and that table; a model no ledger names has none.

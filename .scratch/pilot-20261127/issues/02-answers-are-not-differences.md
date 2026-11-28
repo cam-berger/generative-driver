@@ -296,4 +296,6 @@ interpret once.
   - The emit handoff carries the ledger of the model and table emit was given (`E12`).
   - Not changed: a repair that hands back the same model and table bytes keeps its marks. Marks belong to the two
     digests, and the same bytes are the same model; a model with other bytes starts `not_tested` (`E11`).
+- 2026-11-28, user: keep the marks when a repair hands back the same model and table bytes. Pinned by
+  `test_pilot02_E13`.
 

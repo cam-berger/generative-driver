@@ -7,7 +7,8 @@ mark. The ledger is `configurator.behaviour` in `stage-notes/1`. Nothing in it s
 
 A row's `checked` is `agreed`, `differed`, `condition_not_met` or `not_tested`. The newest call that tested a row
 wins, except that `differed` is kept until the model is repaired; a condition that was not met is recorded only while
-no call has tested the row. Marks belong to one model digest and one table digest.
+no call has tested the row. Marks belong to one model digest and one table digest: a repair that hands back the
+same bytes keeps them, and other bytes start `not_tested` (decision of the user, 2026-11-28).
 """
 import copy
 import json

@@ -38,3 +38,5 @@ The red tests pass and the supplied-stage and supplied-run suites pass.
   "Integer parameter requires exact conversion"; bounds, `number` and `string` parameters are as before. Tests:
   `test_pilot03_B1`–`B3` in `tests/test_supplied_stages.py`. `supplied/instrument_evidence.py` checks the parameters a
   call ran with through the same function, so it takes a whole-valued float there too.
+- 2026-11-28, implementing agent: `main` took PR 49, a second implementation of this ticket. PR 50 merges `main` and
+  keeps this one; see the comments of ticket 02.

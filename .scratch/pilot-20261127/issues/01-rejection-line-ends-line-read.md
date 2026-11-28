@@ -106,4 +106,5 @@ declare a rejection.
   (`test_pilot01_B12`). The interpret skill now says a rejection line is the answer and where the read ends.
 - 2026-11-28, implementing agent: second review of PR 50. Only a rejection is taken past the deadline: a completion
   line that arrives as the deadline passes is still a timeout, with its bytes (`test_pilot01_B13`).
-
+- 2026-11-28, implementing agent: `main` took PR 49, a second implementation of this ticket. PR 50 merges `main` and
+  keeps this one; see the comments of ticket 02.

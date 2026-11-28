@@ -303,4 +303,14 @@ interpret once.
     execution asked for no reset grant. It grants it now; no device is behind a script (`C26`).
   - The other-task check tries every combination of the range ends, not one argument at a time (`C27`), and lists
     an exchange with more combinations than it tries under `inconclusive` (`C28`).
-
+- 2026-11-28, implementing agent: `main` took PR 49, a second implementation of tickets 01 to 03 from the same base.
+  PR 50 merges `main` and keeps this implementation for every file both changed; each side's tests fail on the
+  other's code. Kept from PR 49: ADR 0012 (Proposed; ticket 04, step 1) and three findings of its review that held
+  here too, fixed with tests: the boot wait in scripted runs (`C29`), the bytes a USB exchange received before a
+  timeout (`test_pilot01_B14`), and the brief for a model without a table (`G1`).
+- 2026-11-28, implementing agent: third review of PR 50, two findings, both fixed with tests.
+  - A row is also found never to apply when an earlier row's tests are written differently but hold whenever its
+    own do, such as `mode != 4` before `mode == 3` (`C30`); a rejection only such a row gives is not predicted
+    (`F13`). Tests are compared one with one: what only several tests together give is not found.
+  - The other-task check tries each combination once, so none is left out when there are exactly as many as it
+    tries (`C31`).

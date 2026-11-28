@@ -347,14 +347,43 @@ def _listed(model, name, index, row, seen):
 
 
 def _tests(row):
-    """The state and input tests of a listed row, each as one comparable text."""
-    return {key + json.dumps(test, sort_keys=True) for key in ('state', 'input') for test in row['when'].get(key, ())}
+    """The state and input tests of a listed row, each as `(subject, operator, value)`: the subject is the observation
+    or the parameter the test reads."""
+    when = row['when']
+    return ([('state' + json.dumps(test['observation'], sort_keys=True), test['operator'], test['expected'])
+             for test in when.get('state', ())]
+            + [('input' + test['parameter'], test['operator'], test['value']) for test in when.get('input', ())])
+
+
+def _entails(have, bound, want, limit):
+    """Whether every value that passes the test (`have`, `bound`) passes the test (`want`, `limit`). Bounds are
+    compared as real numbers, so `gt 3` is not taken to give `ge 4`."""
+    if have == 'eq':
+        return _INPUT_OPERATORS[want](bound, limit)
+    if have == 'ne' or want == 'eq':
+        return have == want and bound == limit
+    if want == 'ne':
+        return _INPUT_OPERATORS[{'lt': 'ge', 'le': 'gt', 'gt': 'le', 'ge': 'lt'}[have]](limit, bound)
+    if have[0] != want[0]:
+        return False
+    inside = (have, want) in (('le', 'lt'), ('ge', 'gt'))    # A closed end fits an open one only strictly within it.
+    return _INPUT_OPERATORS[have[0] + ('t' if inside else 'e')](bound, limit)
+
+
+def _covers(earlier, row):
+    """Whether the listed row `earlier` holds whenever `row` does: it has no `unobservable` condition, and each of its
+    tests follows from one test of `row` on the same observation or parameter. Tests are compared one with one: what
+    only several tests together give is not found."""
+    mine = _tests(row)
+    return 'unobservable' not in earlier['when'] and all(
+        any(subject == about and _entails(have, bound, want, limit) for about, have, bound in mine)
+        for subject, want, limit in _tests(earlier))
 
 
 def listed_rows(model, table):
     """`(rows, defects)`: the valid rows of `table` for each operation of the valid `model`, in the table's order,
     and what is wrong with the rest. A table that is not the schema lists nothing. A row never applies, and is not
-    listed, when a row before it has no test it lacks and no `unobservable` condition: the firmware stops there."""
+    listed, when a row before it holds whenever it does (`_covers`): the firmware stops there."""
     if not (type(table) is dict and set(table) == {'schema', 'operations'} and table['schema'] == SCHEMA
             and type(table['operations']) is dict):
         return {}, [{'where': 'behaviour', 'what': 'expected {"schema": "' + SCHEMA + '", "operations": {...}}'}]
@@ -376,8 +405,7 @@ def listed_rows(model, table):
             defects.extend({'where': where, 'what': what, **({} if identifier is None else {'row': identifier})}
                            for where, what in found)
             first = None if listed is None else next(
-                (earlier['id'] for earlier in rows[name]
-                 if 'unobservable' not in earlier['when'] and _tests(earlier) <= _tests(listed)), None)
+                (earlier['id'] for earlier in rows[name] if _covers(earlier, listed)), None)
             if first is not None:
                 defects.append({'where': f'operations.{name}.rows.{index}.when', 'row': identifier,
                                 'what': f"the row never applies: row '{first}' before it holds whenever this one "
@@ -472,7 +500,8 @@ def _samples(specs, bounds):
     greatest value, each text it may choose, and each of `bounds`, the least and greatest numbers the model's
     operations take, that lies in its range; every combination is a sample. Two ranges that meet share an end of one
     of them, so a request two operations can both send through number fields is among the combinations. At most
-    `_SAMPLES` are tried, each parameter's first and last choice first; `combinations` says how many there are."""
+    `_SAMPLES` are tried, each once, each parameter's first and last choice first; `combinations` says how many
+    there are."""
     choices = {}
     for name, spec in specs.items():
         if spec['type'] == 'bytes':
@@ -483,9 +512,10 @@ def _samples(specs, bounds):
             values = [spec['minimum'], *(bound for bound in bounds if spec['minimum'] < bound < spec['maximum']
                                          and (spec['type'] == 'number' or type(bound) is int)), spec['maximum']]
         choices[name] = list(dict.fromkeys(values))
-    ends = [{name: values[end] for name, values in choices.items()} for end in (0, -1)]
-    every = (dict(zip(choices, combination)) for combination in itertools.product(*choices.values()))
-    return list(itertools.islice(itertools.chain(ends, every), _SAMPLES)), math.prod(map(len, choices.values()))
+    ends = dict.fromkeys(tuple(values[end] for values in choices.values()) for end in (0, -1))
+    rest = (combination for combination in itertools.product(*choices.values()) if combination not in ends)
+    tried = itertools.islice(itertools.chain(ends, rest), _SAMPLES)
+    return [dict(zip(choices, combination)) for combination in tried], math.prod(map(len, choices.values()))
 
 
 def _other_tasks(model):

@@ -186,6 +186,26 @@ class ListedTests(unittest.TestCase):
                 self.assertEqual([defect['row'] for defect in result['defects']], never, result)
                 self.assertIn('never applies', result['defects'][0]['what'])
 
+    def test_pilot02_C30_a_row_that_a_differently_written_earlier_test_always_takes_first_is_a_defect(self):
+        # `mode != 4` holds whenever `mode == 3` does, and `level < 50` whenever `level < 10` does. The later row never
+        # applies, though no test is written twice. A test that only overlaps the later one leaves it reachable.
+        mode = lambda operator, expected: {'state': [{'observation': observe('read_mode', 'mode'),
+                                                      'operator': operator, 'expected': expected}]}
+        level = lambda operator, value: {'input': [{'parameter': 'level', 'operator': operator, 'value': value}]}
+        for name, earlier, sent, never in (
+                ('a state the earlier test includes', mode('ne', 4), 40, ['set_level.running']),
+                ('an input range the earlier test includes', level('lt', 50), 40, ['set_level.low']),
+                ('a state the earlier test excludes', mode('ne', 3), 40, []),
+                ('an input range the earlier test only overlaps', level('lt', 5), 4, [])):
+            with self.subTest(table=name):
+                table = behaviour()
+                table['operations']['set_level']['rows'].insert(
+                    0, row('set_level.first', 'rejects', [['SET FAIL']], when=earlier, parameters={'level': sent}))
+                result = check(dimmer(), table)
+                self.assertEqual([defect['row'] for defect in result['defects']], never, result)
+                for defect in result['defects']:
+                    self.assertIn("row 'set_level.first' before it", defect['what'])
+
     def test_pilot02_C7_a_table_that_is_not_the_schema_is_one_defect_and_lists_no_row(self):
         for table in (None, [], {'schema': 'interface-behaviour/0', 'operations': {}},
                       {'schema': 'interface-behaviour/1', 'operations': []}):
@@ -391,6 +411,23 @@ class OtherTaskTests(unittest.TestCase):
         self.assertEqual((result['ok'], result['defects']), (True, []), result)
         self.assertEqual([entry['where'] for entry in result['inconclusive']], ['operations.mix.steps.0'])
         self.assertIn('512', result['inconclusive'][0]['what'])
+
+    def test_pilot02_C31_every_combination_is_tried_when_there_are_exactly_as_many_as_the_check_tries(self):
+        # Eight arguments of 0 or 1 make 256 combinations, the number the check tries. `MIX 1 1 1 1 1 1 1 0`, the last
+        # but one, is the request of `burst`: trying a combination twice would leave it out and report nothing.
+        names = [f'p{index}' for index in range(8)]
+        first = {**command('MIX')['steps'][0], 'tx': self.spaced('MIX', names), 'capture': 'mixed'}
+        mix = {'effect': 'write', 'parameters': {name: {'type': 'integer', 'minimum': 0, 'maximum': 1}
+                                                 for name in names}, 'outputs': {},
+               'steps': [first, command('GO')['steps'][0]]}
+        burst = command('MIX')
+        burst['steps'][0]['tx'] = [{'text': 'MIX 1 1 1 1 1 1 1 0\n'}]
+        table = behaviour(mix={'rows': [row('mix.ok', 'accepts', [['MIX DONE'], ['GO DONE']])]},
+                          burst={'rows': [row('burst.ok', 'accepts', [['MIX DONE']])]})
+        result = check(dimmer(mix=mix, burst=burst), table)
+        self.assertEqual([defect['where'] for defect in result['defects']], ['operations.mix.steps.0'], result)
+        self.assertIn("'burst'", result['defects'][0]['what'])
+        self.assertNotIn('inconclusive', result)
 
     def test_pilot02_C17_a_task_the_firmware_splits_into_commands_is_no_defect(self):
         value = {'value': {'type': 'integer', 'minimum': 0, 'maximum': 9}}
@@ -752,6 +789,17 @@ class UnnamedCallTests(unittest.TestCase):
         self.assertNotIn('predicted', small)    # The table says a small level is accepted before the lock is tested.
         locked = self.call(Firmware(faults=('locked',)), 'set_level', None, table=table, parameters={'level': 40})
         self.assertEqual(locked.get('predicted'), {'answer': 'rejects', 'rows': ['set_level.locked']}, locked)
+
+    def test_pilot02_F13_a_rejection_only_a_row_that_never_applies_gives_is_not_predicted(self):
+        # The table accepts any mode but 4 before it tests for mode 3, so the row that rejects in mode 3 never applies:
+        # the device's rejection is not an answer the table gives.
+        table = live_behaviour()
+        table['operations']['set_level']['rows'].insert(0, row(
+            'set_level.first', 'accepts', [['SET DONE']], parameters={'level': 40},
+            when={'state': [{'observation': MODE, 'operator': 'ne', 'expected': 4}]}))
+        result = self.call(Firmware(mode=3), 'set_level', None, table=table, parameters={'level': 40})
+        self.assertFalse(result['ok'], result)
+        self.assertNotIn('predicted', result)
 
     def test_pilot02_F4_a_call_without_a_table_or_one_the_device_accepts_predicts_nothing(self):
         refused = self.call(Firmware(mode=3), 'set_level', None, table=False, parameters={'level': 40})

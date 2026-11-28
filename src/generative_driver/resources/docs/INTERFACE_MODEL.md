@@ -294,7 +294,7 @@ An answer is `accepts`, `rejects` (a reply the step's `reject_line_prefix` or `r
 
 | Field | Rule |
 |---|---|
-| `operations` | Every operation of the model, each with `rows`: 1–64 rows in the order the handler checks its conditions. The first row whose `when` holds applies, so a row is a defect when a row before it has no test it lacks: it never applies. |
+| `operations` | Every operation of the model, each with `rows`: 1–64 rows in the order the handler checks its conditions. The first row whose `when` holds applies, so a row is a defect when a row before it holds whenever it does: it never applies. Tests are compared one with one on the same observation or parameter, so `mode != 4` before `mode == 3` is found. |
 | `id` | Text, unique in the table. Keep it across repairs while the row means the same. |
 | `when` | Any of `state`, `input` and `unobservable`. All listed tests must hold; an empty `when` always holds. `state` is 1–16 tests `{observation, operator, expected}`: the observation of a precondition (a read operation without preconditions, its arguments, one output), with `eq` or `ne`. `input` is 1–16 tests `{parameter, operator, value}` on the operation's own parameters, with `lt`, `le`, `gt`, `ge`, `eq` or `ne`. `unobservable` is text naming a condition no read operation reports, such as a pending flag. |
 | `answer` | `accepts`, `rejects` or `silent`. |

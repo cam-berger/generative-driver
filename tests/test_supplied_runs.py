@@ -460,15 +460,34 @@ def gauge_model():
                            for name in ('identify', 'level', 'status')]}
 
 
+def gauge_behaviour():
+    """Behaviour table matching `gauge_model`."""
+    return {
+        'schema': 'interface-behaviour/1',
+        'operations': {
+            'identify': {'rows': [{'id': 'identify.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
+                                   'replies': {'steps': [{'lines': ['GAUGE-1']}]},
+                                   'evidence_refs': ['the supplied firmware'], 'description': 'Reports gauge identity.'}]},
+            'level': {'rows': [{'id': 'level.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
+                                'replies': {'steps': [{'lines': ['L:42']}]},
+                                'evidence_refs': ['the supplied firmware'], 'description': 'Reads fill level.'}]},
+            'status': {'rows': [{'id': 'status.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
+                                 'replies': {'steps': [{'lines': ['S:0']}]},
+                                 'evidence_refs': ['the supplied firmware'], 'description': 'Reads status code.'}]},
+        },
+    }
+
+
 def acquire(worker):
     """An acquire worker that imports the firmware it was handed."""
     worker.imported = worker.tool('acquire_firmware_artifact', **worker.task['context'])
 
 
 def interpret(worker):
-    """An interpret worker that reads the tasks it was given and writes the gauge's model."""
+    """An interpret worker that reads the tasks it was given and writes the gauge's model and behaviour table."""
     worker.tasks = json.loads((worker.workspace / 'TASKS.json').read_text(encoding='utf-8'))
     worker.write('model.json', gauge_model())
+    worker.write('behaviour.json', gauge_behaviour())
 
 
 def probe(worker):

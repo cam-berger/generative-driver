@@ -305,7 +305,9 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         _write(ws/'TASKS.json', task_contract(mission, options.get('configured_effects', [])))
         sources['TASKS.json'] = str(ws/'TASKS.json')
         if options.get('feedback'):
-            sources.update(repair_sources(run_dir, ws, options['feedback'], readings=readings))
+            from ..behaviour_ledger import prior_device_answers
+            sources.update(repair_sources(run_dir, ws, options['feedback'], readings=readings,
+                                          device_answers=prior_device_answers(accepted)))
         attempt = int(state.get('interpret_attempt', 0)) + 1
         prepared = call_tool('interpret_run', {'run_dir': str(Path(run_dir).resolve()/'supplied/tools'),
             'front_end': 'interpret-interface', 'inputs': sources, 'mode': 'prepare', 'attempt': attempt,

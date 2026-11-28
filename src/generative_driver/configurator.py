@@ -455,7 +455,7 @@ def _record_writers(accepted):
     return writers
 
 
-def _device_diff(events, assignment, contracts=None, writers=None):
+def _device_diff(events, assignment, contracts=None, writers=None, *, table=None, answers_out=None):
     """What the assigned model got wrong, from the configurator's own record of one assignment: its validation of the
     assigned model and the tool results it observed on the device connection it supplied.
 
@@ -463,7 +463,8 @@ def _device_diff(events, assignment, contracts=None, writers=None):
       path to its model_validate result) found defects. The runtime refuses such a model before any transport opens,
       so the entry is the configurator's finding about the model, never that the device did anything.
     - a probe_run or interface_execute failure of the assigned model that the runtime attributes to the model after
-      the transport opened;
+      the transport opened; when a behaviour `table` is supplied, rows govern whether a rejection, silence or
+      success counts as a difference or a predicted answer (recorded in `answers_out` when provided);
     - probe_diff defects over a probe record that such a run of the assigned model wrote, or that an earlier stage
       handed on when the assigned model wrote it (`writers` maps a record's digest to the digests of the models that
       wrote it, as the earlier stage's notes bound them).
@@ -471,6 +472,7 @@ def _device_diff(events, assignment, contracts=None, writers=None):
     the model contradicted. Records are named by content, and only records that are handed on: an input of
     this assignment, or a record this stage hands on (a record a later run replaced is not named). Never a worker
     claim, never truth."""
+    from interface_runtime.behaviour import find_row, input_holds, read_answer
     from interface_runtime.faults import classify_failure
     paths = assignment.get('inputs') or {}
     inputs = set(paths.values())
@@ -483,6 +485,32 @@ def _device_diff(events, assignment, contracts=None, writers=None):
     def record_of(event):
         probe = _result_of(event).get('probe')
         return (event.get('artifacts') or {}).get(str(Path(probe).resolve())) if isinstance(probe, str) else None
+    def operation_of(event, result):
+        if isinstance(result.get('operation'), str):
+            return result['operation']
+        args = event.get('arguments') if isinstance(event.get('arguments'), dict) else {}
+        if isinstance(args.get('operation'), str):
+            return args['operation']
+        samples = _listed(result.get('results'))
+        return samples[0].get('operation') if samples and isinstance(samples[0].get('operation'), str) else None
+    def predicted_rows(operation, answer, event, row_info):
+        ops = table.get('operations') if isinstance(table, dict) else None
+        rows = (ops.get(operation) or {}).get('rows') if isinstance(ops, dict) else None
+        if not isinstance(rows, list):
+            return []
+        args = event.get('arguments') if isinstance(event.get('arguments'), dict) else {}
+        params = args.get('parameters') if isinstance(args.get('parameters'), dict) else {}
+        false_ids = set(row_info.get('false_rows') or ()) if isinstance(row_info, dict) else set()
+        matched = []
+        for row in rows:
+            if not isinstance(row, dict) or row.get('answer') != answer:
+                continue
+            if row.get('id') in false_ids:
+                continue
+            if not input_holds(row, params):
+                continue
+            matched.append(row['id'])
+        return matched
     kept, _ = _probe_records(events)
     # Records the diff may name: those handed on to this assignment and those this stage hands on.
     named = {sha: Path(path).name for path, sha in paths.items()}
@@ -511,15 +539,57 @@ def _device_diff(events, assignment, contracts=None, writers=None):
             sha = shas.get('probe_json', shas.get('probe'))
             if sha is not None and sha in compared and result.get('source_evidence_kind', 'live') == 'live':
                 entry = {'probe': cite(sha), 'defects': result['defects']}
+        elif name in ('probe_run', 'interface_execute') and event.get('ok') and live(event) and table is not None:
+            row_info = result.get('row') if isinstance(result.get('row'), dict) else None
+            args = event.get('arguments') if isinstance(event.get('arguments'), dict) else {}
+            named_row = row_info.get('id') if row_info else args.get('row')
+            if isinstance(named_row, str):
+                op_name = operation_of(event, result)
+                row_op, row_def = find_row(table, named_row)
+                if row_info and row_info.get('mark') == 'differed':
+                    entry = {'row': named_row, 'operation': op_name, 'mark': 'differed',
+                             'what': f'row {named_row} differed on the device',
+                             'effects': row_info.get('effects')}
+                elif row_info is None and row_def is not None and row_def.get('answer') in ('rejects', 'silent'):
+                    entry = {'row': named_row, 'operation': op_name, 'mark': 'differed',
+                             'what': f'row {named_row} predicted {row_def["answer"]}, but the device accepted'}
         elif name in ('probe_run', 'interface_execute') and not event.get('ok') and live(event):
             failed = [r for r in _listed(result.get('results') if name == 'probe_run' else [result]) if r.get('ok') is False]
             model = (result.get('fault') == 'model' if name == 'probe_run' else
                      result.get('schema') == 'interface-result/1' and classify_failure(result) == 'model')
             if model and opened(failed):
                 error = result.get('error') if isinstance(result.get('error'), dict) else {'message': result.get('error')}
-                entry = {'code': result.get('error_code') or error.get('code'),
-                         'what': result.get('error_message') or error.get('message'),
-                         'probe': cite(record_of(event)) if name == 'probe_run' else None, 'failed': failed}
+                base_entry = {'code': result.get('error_code') or error.get('code'),
+                              'what': result.get('error_message') or error.get('message'),
+                              'probe': cite(record_of(event)) if name == 'probe_run' else None, 'failed': failed}
+                if table is None:
+                    entry = base_entry
+                else:
+                    op_name = operation_of(event, result)
+                    row_info = result.get('row') if isinstance(result.get('row'), dict) else None
+                    args = event.get('arguments') if isinstance(event.get('arguments'), dict) else {}
+                    named_row = row_info.get('id') if row_info else args.get('row')
+                    actual_answer = read_answer(op_name, failed[-1]) if op_name else None
+                    not_observed = bool(row_info and row_info.get('condition') == 'not_observed')
+                    if isinstance(named_row, str) and row_info is None:
+                        _, row_def = find_row(table, named_row)
+                        not_observed = bool(row_def and (row_def.get('when') or {}).get('unobservable'))
+                    if isinstance(named_row, str) and not not_observed:
+                        if row_info is not None:
+                            agreed = row_info.get('mark') == 'agreed'
+                        else:
+                            row_op, row_def = find_row(table, named_row)
+                            agreed = bool(row_def and row_op == op_name and actual_answer == row_def.get('answer'))
+                        if not agreed:
+                            entry = {**base_entry, 'row': named_row, 'mark': 'differed'}
+                    else:
+                        matched = predicted_rows(op_name, actual_answer, event, row_info) if actual_answer in ('rejects', 'silent') else []
+                        if matched:
+                            if answers_out is not None:
+                                answers_out.append({'dispatch_id': event.get('dispatch_id'),
+                                                    'operation': op_name, 'answer': actual_answer, 'rows': matched})
+                        else:
+                            entry = {**base_entry, **({'row': named_row} if isinstance(named_row, str) else {})}
         if entry is not None:
             entry = {key: value for key, value in entry.items() if value not in (None, [])}
             diff.append(_replaced({'source': name, 'dispatch_id': event.get('dispatch_id'), **entry}, replacements))
@@ -536,11 +606,14 @@ def _notes(result, checked, outcome, *, refusals=(), missing=(), undocumented=()
     says whether the kit analysis was made, or why not, and whether the stage interpreted as tasks, with the hashes of
     the records they kept.
     """
+    from . import behaviour_ledger
     report = result.get('report') if isinstance(result.get('report'), dict) else {}
     listed = lambda key: report[key] if isinstance(report.get(key), list) else []
     observed = checked.get('notes') or {}
     unresolved = [item for item in listed('unresolved') if isinstance(item, str)]
-    questions = list(missing) + unresolved
+    questions = list(missing) + unresolved + list(observed.get('open_questions') or ())
+    if observed.get('behaviour'):
+        questions.extend(behaviour_ledger.not_tested_questions(observed['behaviour']))
     if result.get('status') not in ('completed', 'skipped'):
         questions.append('Worker runtime produced no usable report: ' + str(result.get('reason')))
     elif report.get('status') in ('needs_revision', 'blocked', 'failed'):
@@ -553,6 +626,9 @@ def _notes(result, checked, outcome, *, refusals=(), missing=(), undocumented=()
                              'records': observed.get('records', []),
                              'tool_refusals': list(refusals), 'device_diff': checked.get('device_diff'),
                              **({'behaviour_table': observed['behaviour_table']} if observed.get('behaviour_table') else {}),
+                             **({'behaviour': observed['behaviour']} if observed.get('behaviour') else {}),
+                             **({'behaviour_changes': observed['behaviour_changes']} if observed.get('behaviour_changes') else {}),
+                             **({'device_answers': observed['device_answers']} if observed.get('device_answers') else {}),
                              **({'undocumented': list(undocumented)} if undocumented else {}),
                              **({'interpretation': interpretation} if interpretation else {})},
             'open_questions': questions, 'outcome': {'kind': outcome.kind, 'reason': outcome.reason}}
@@ -1300,7 +1376,10 @@ class Controller:
                 accepted = [json.loads(r['payload']) for r in db.execute('SELECT payload FROM handoffs WHERE run_id=? ORDER BY created', (run_id,))]
                 saved = db.execute('SELECT payload FROM progress WHERE run_id=?', (run_id,)).fetchone()
             # The final verdict and the latest notes of each stage; neither is an evaluator stage verdict.
+            from . import behaviour_ledger
+            counts = behaviour_ledger.status_counts(accepted)
             return {**out, 'equivalence': final['equivalence'] if final else None, 'stage_notes': stage_notes(accepted),
+                    **({'behaviour': counts} if counts else {}),
                     **run_status.added(row, saved['payload'] if saved else None, self._stage_workers.of(run_id),
                                        self.log.path)}
         if method == 'events':
@@ -2164,6 +2243,8 @@ class Controller:
                           *(['defects.json'] if defects else []), 'REPAIR_CONTEXT.json']
                 context = tool_run / 'repair' / 'REPAIR_CONTEXT.json'
                 context.parent.mkdir(parents=True, exist_ok=True)
+                from . import behaviour_ledger
+                prior_answers = behaviour_ledger.prior_device_answers(accepted)
                 context.write_text(json.dumps({'schema': 'device-repair-context/1', 'mode': 'repair',
                     **({'previous_candidate': 'previous-model/'} if previous else {}),
                     **({'feedback': 'defects.json', 'feedback_meaning': 'What the previous candidate got wrong, from '
@@ -2172,6 +2253,7 @@ class Controller:
                         'model_contract, defects the configurator\'s own validation found in the candidate (for an '
                         'interface model, the runtime refuses such a model before it opens the device). It is '
                         'evidence, not a grade.'} if defects else {}),
+                    **({'device_answers': prior_answers} if prior_answers else {}),
                     'sealed_inputs': sealed,
                     'instructions': ('Start from previous-model/ and change what the evidence contradicts. ' if previous else
                                      'Change what the evidence contradicts. ') +
@@ -2560,21 +2642,48 @@ class Controller:
                 options['emit_builds'] = _emit_builds(self._finished(run_dir.name, assignment))
             checked = observe_stage(stage, run_dir, workspace, report, accepted, options,
                                     firmware=spec['firmware'], mission=spec['mission'])
-            if checked.get('stop') or not device:
+            if checked.get('stop'):
+                return checked
+            from . import behaviour_ledger
+            if stage == 'interpret':
+                prev_table = behaviour_ledger.find_previous_interpret_table(accepted)
+                if prev_table is not None:
+                    cur_table = None
+                    for art in checked.get('artifacts') or ():
+                        p = Path(art)
+                        if p.is_file() and p.name == 'behaviour.json':
+                            try:
+                                cur_table, _ = behaviour_ledger.load_table_file(p)
+                            except (OSError, ValueError):
+                                cur_table = None
+                            break
+                    checked.setdefault('notes', {})['behaviour_changes'] = behaviour_ledger.table_changes(
+                        prev_table, cur_table or {})
+            if stage == 'emit':
+                ledger = behaviour_ledger.carry_ledger(accepted, workspace / 'model')
+                if ledger is not None:
+                    checked.setdefault('notes', {})['behaviour'] = ledger
+            if not device:
                 return checked
             from .supplied.instrument_evidence import discrepancies
             device['device_diff'].extend(discrepancies(spec['mission'], assignment, mine))
             checks, notes = [*checked['checks'], *device['checks']], checked.get('notes') or {}
+            merged_notes = {'checks': checks, 'records': device['records'],
+                            'dropped_artifacts': [*notes.get('dropped_artifacts', []), *device['dropped']]}
+            for key in ('behaviour', 'device_answers', 'open_questions'):
+                if device.get(key):
+                    merged_notes[key] = device[key]
             return {**checked, 'artifacts': list(dict.fromkeys([*checked['artifacts'], *device['artifacts']])),
-                    'checks': checks, 'notes': {'checks': checks, 'records': device['records'],
-                                                'dropped_artifacts': [*notes.get('dropped_artifacts', []), *device['dropped']]},
+                    'checks': checks, 'notes': merged_notes,
                     **({'device_diff': device['device_diff']} if device['device_diff'] else {})}
         # Generic checks use only run evidence. Failures become notes and the stage hands off what was
         # observed; only a recorded or observed hash that changed stops the run.
         def handed(selected, checks, dropped=(), scope='Observed tool outputs and executable artifact contracts; '
-                   'physical meaning requires independent ground evidence', diff=None, records=()):
+                   'physical meaning requires independent ground evidence', diff=None, records=(), extra_notes=None):
+            notes = {'checks':checks,'dropped_artifacts':list(dropped),'records':list(records),
+                     **(extra_notes or {})}
             return {'ok':True,'artifacts':list(dict.fromkeys(selected)),'checks':checks,
-                    'notes':{'checks':checks,'dropped_artifacts':list(dropped),'records':list(records)},
+                    'notes':notes,
                     'validation_scope':scope, **({'device_diff':diff} if diff else {})}
         def changed(reason):
             return {'stop':{'category':'integrity','reason':reason}}
@@ -2608,6 +2717,16 @@ class Controller:
                     'sha256': digest(model / 'behaviour.json'),
                     'model_sha256': digest(model / 'model.json'),
                 }
+            from . import behaviour_ledger
+            prev_table = behaviour_ledger.find_previous_interpret_table(accepted)
+            if prev_table is not None:
+                cur_table = None
+                if present and (model / 'behaviour.json').is_file():
+                    try:
+                        cur_table, _ = behaviour_ledger.load_table_file(model / 'behaviour.json')
+                    except (OSError, ValueError):
+                        cur_table = None
+                out['notes']['behaviour_changes'] = behaviour_ledger.table_changes(prev_table, cur_table or {})
             return out
         report = report if isinstance(report, dict) else {}
         paths, dropped, named = [], [], []
@@ -2659,8 +2778,10 @@ class Controller:
             device = self._observe_device(stage, assignment, mine, accepted, run_dir, workspace)
             if device.get('stop'):
                 return device
+            extra = {k: device[k] for k in ('behaviour', 'device_answers', 'open_questions') if device.get(k)}
             return handed(device['artifacts'], device['checks'], [*dropped, *device['dropped']], diff=device['device_diff'],
-                          records=device['records'], **({} if stage == 'probe' else {'scope': 'Observed device tests of the '
+                          records=device['records'], extra_notes=extra,
+                          **({} if stage == 'probe' else {'scope': 'Observed device tests of the '
                           'model and their differences from it; physical meaning rests on operator observations where given'}))
         elif stage == 'emit':
             from .toolkit import call_tool
@@ -2740,6 +2861,11 @@ class Controller:
                            'basis':"The final verdict's rule for fresh reuse, over this attempt's live operations",
                            **({'evidence':selected} if executed else
                               {'reason':'; '.join(d['reason'] for d in live) or 'No live operation of the package'})})
+        if stage == 'emit':
+            from . import behaviour_ledger
+            model_dir = next((Path(p) for p in (assignment.get('inputs') or {}) if (Path(p) / 'model.json').is_file()), None)
+            ledger = behaviour_ledger.carry_ledger(accepted, model_dir)
+            return handed(selected, checks, dropped, extra_notes={'behaviour': ledger} if ledger else None)
         return handed(selected, checks, dropped)
 
     def _finished(self, run_id, assignment):
@@ -2815,8 +2941,40 @@ class Controller:
             selected.append(path)
             records.append({'name':Path(path).name,'sha256':sha,'dispatch_id':event.get('dispatch_id'),
                             'model_sha256':(event.get('argument_sha256') or {}).get('model_dir')})
+        # Behaviour table check (on probe) and ledger (on probe and ground), from the configurator's own records.
+        from . import behaviour_ledger
+        assigned_model_dir = next((raw for raw in contracts), None)
+        parsed_model = None
+        if assigned_model_dir is not None:
+            try:
+                parsed_model = json.loads((Path(assigned_model_dir) / 'model.json').read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                parsed_model = None
+        table, table_sha, model_file_sha, table_error = (
+            behaviour_ledger.find_assigned_table(accepted, assigned_model_dir)
+            if assigned_model_dir is not None else (None, None, None, None)
+        )
+        behaviour_diff, open_questions, checked_rows = [], [], None
+        if stage == 'probe' and parsed_model is not None:
+            from interface_runtime.engine import validate_model
+            if table is None or table_error is not None or validate_model(parsed_model)['ok']:
+                bcheck = behaviour_ledger.check_probe_behaviour(parsed_model, table, accepted, table_error=table_error)
+                checks.append(bcheck['check'])
+                behaviour_diff = bcheck['device_diff']
+                open_questions = bcheck['open_questions']
+                checked_rows = bcheck['rows']
+        ledger = None
+        if parsed_model is not None and table is not None and table_sha is not None and model_file_sha is not None:
+            from interface_runtime.engine import validate_model
+            if validate_model(parsed_model)['ok']:
+                ledger = behaviour_ledger.compute_ledger(
+                    parsed_model, table, model_sha=model_file_sha, table_sha=table_sha,
+                    events=mine, assignment=assignment, accepted=accepted, checked_rows=checked_rows)
         # What the assigned model got wrong, by its validation or on the device, is the diff that drives repair.
-        diff = _device_diff(mine, assignment, contracts, _record_writers(accepted))
+        device_answers = []
+        diff = _device_diff(mine, assignment, contracts, _record_writers(accepted),
+                            table=table, answers_out=device_answers)
+        diff.extend(behaviour_diff)
         device = [e for e in observed if e.get('connected') is True]
         replaced = {'superseded':superseded} if superseded else {}
         if stage == 'probe':
@@ -2840,7 +2998,10 @@ class Controller:
                            **({'other_model_runs':others} if others else {}), **replaced,
                            **({} if evidence or executions else {'reason':'No observed successful device test of the assigned '
                                                                          'model through the owned connection'})})
-        return {'artifacts': selected, 'checks': checks, 'dropped': dropped, 'records': records, 'device_diff': diff}
+        return {'artifacts': selected, 'checks': checks, 'dropped': dropped, 'records': records, 'device_diff': diff,
+                **({'behaviour': ledger} if ledger is not None else {}),
+                **({'device_answers': device_answers} if device_answers else {}),
+                **({'open_questions': open_questions} if open_questions else {})}
 
     def _accept(self, run_id, assignment, checked, run_dir, workspace, progress, notes=None, *, revise=None, recovery=None):
         """Accept what the stage observed, even nothing, with hashed notes. A revise (its reason) commits the

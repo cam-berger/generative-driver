@@ -74,7 +74,7 @@ def remember(run_dir, stage, files, report=None, workspace=None):
     _write(path, state)
 
 
-def repair_sources(run_dir, workspace, feedback, *, readings=True):
+def repair_sources(run_dir, workspace, feedback, *, readings=True, device_answers=None):
     """Reverify this run's saved evidence before interpretation seals its copy; `feedback` is the device diff.
     `readings` says whether the device offers instrument readings, of which the journals then hold some."""
     _, state = _state(run_dir)
@@ -98,6 +98,7 @@ def repair_sources(run_dir, workspace, feedback, *, readings=True):
     context = Path(workspace)/'REPAIR_CONTEXT.json'
     _write(context, {'schema': 'candidate-repair-context/1', 'mode': 'repair',
         'task_contract': 'TASKS.json', 'feedback': 'DEFECTS.json', 'history': history,
+        **({'device_answers': list(device_answers)} if device_answers else {}),
         'evidence_policy': 'DEFECTS.json is what the device did that the previous candidate did not predict, '
             'from the configurator\'s own record of the device connection it supplied, and defects its own '
             'validation of the candidate found: device evidence, not a grade. The history holds this run\'s '

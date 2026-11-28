@@ -1,0 +1,354 @@
+"""Configurator-owned behaviour table checks, ledgers and change tracking.
+
+Computes `configurator.behaviour`, `configurator.behaviour_changes` and probe-stage
+`source: 'behaviour'` feedback from the configurator's own records
+(`.scratch/pilot-20261127/spec.md`, ticket 02 parts B, C, E and F). A worker's report
+never sets a ledger mark, and nothing in the ledger stops a run.
+"""
+import copy
+import json
+from pathlib import Path
+
+from interface_runtime.behaviour import (
+    behaviour_check,
+    diff_tables,
+    find_row,
+    read_answer,
+)
+from interface_runtime.evidence import read_json_hashed
+
+from .integrity import IntegrityError, digest
+
+TABLE_BYTES_LIMIT = 4 * 1024 * 1024
+WRITE_UNCERTAIN_REASON = 'would leave a write uncertain'
+
+
+def _configurator_notes(handoff):
+    notes = (handoff.get('notes') or {}).get('inline') if isinstance(handoff, dict) else None
+    cfg = notes.get('configurator') if isinstance(notes, dict) else None
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _artifact_file(handoff, name):
+    """Return `(Path, sha256)` for artifact `name` in `handoff` (either direct file or inside a model dir)."""
+    if not isinstance(handoff, dict):
+        return None
+    for artifact in handoff.get('artifacts') or ():
+        path = Path(artifact['path'])
+        sha = artifact.get('sha256')
+        if path.is_file() and (path.name == name or path.name.endswith('-' + name)):
+            return path, sha
+        if path.is_dir() and (path / name).is_file():
+            return path / name, None
+    return None
+
+
+def load_table_file(path, expected_sha=None):
+    """Read and hash `path` as a JSON behaviour table, checking `expected_sha` when given."""
+    table, actual_sha = read_json_hashed(path, TABLE_BYTES_LIMIT)
+    if expected_sha is not None and actual_sha != expected_sha:
+        raise IntegrityError('Accepted behaviour table bytes changed: ' + Path(path).name)
+    return table, actual_sha
+
+
+def find_assigned_table(accepted, model_dir=None):
+    """Find and hash-verify the behaviour table for the current assigned model.
+
+    Returns `(table, table_sha, model_sha, error)` where `table` is None if absent or unreadable.
+    `model_sha` is the SHA-256 of the assigned `model.json` when `model_dir` is given.
+    """
+    model_sha = None
+    original_sha = None
+    if model_dir is not None:
+        mdir = Path(model_dir)
+        mfile = mdir / 'model.json'
+        if mfile.is_file():
+            model_sha = digest(mfile)
+        adapt_file = mdir / 'adaptation.json'
+        if adapt_file.is_file():
+            try:
+                original_sha = json.loads(adapt_file.read_text(encoding='utf-8')).get('original_model_sha256')
+            except (OSError, ValueError):
+                original_sha = None
+        # Generic runs hand on a model directory that holds behaviour.json right beside model.json.
+        local_table = mdir / 'behaviour.json'
+        if local_table.is_file():
+            try:
+                table, tsha = load_table_file(local_table)
+                return table, tsha, model_sha, None
+            except IntegrityError:
+                raise
+            except (OSError, ValueError) as exc:
+                return None, None, model_sha, f'unreadable behaviour.json: {exc}'
+
+    # Supplied runs (and generic runs whose interpret handoff bound behaviour.json) locate it on the interpret handoff.
+    target_sha = original_sha or model_sha
+    for handoff in reversed(accepted or ()):
+        if handoff.get('stage') != 'interpret':
+            continue
+        bound = _configurator_notes(handoff).get('behaviour_table')
+        found_model = _artifact_file(handoff, 'model.json')
+        handoff_model_sha = (bound.get('model_sha256') if isinstance(bound, dict) else None)
+        if handoff_model_sha is None and found_model is not None:
+            handoff_model_sha = found_model[1] or digest(found_model[0])
+        if target_sha is not None and handoff_model_sha is not None and handoff_model_sha != target_sha:
+            continue
+        found = _artifact_file(handoff, 'behaviour.json')
+        if found is None:
+            return None, None, model_sha or handoff_model_sha, None
+        expected_sha = bound.get('sha256') if isinstance(bound, dict) else found[1]
+        try:
+            table, tsha = load_table_file(found[0], expected_sha=expected_sha)
+            return table, tsha, model_sha or handoff_model_sha, None
+        except IntegrityError:
+            raise
+        except (OSError, ValueError) as exc:
+            return None, None, model_sha or handoff_model_sha, f'unreadable behaviour.json: {exc}'
+    return None, None, model_sha, None
+
+
+def find_previous_interpret_table(accepted):
+    """Return the parsed behaviour table from the latest accepted `interpret` handoff, or None."""
+    for handoff in reversed(accepted or ()):
+        if handoff.get('stage') != 'interpret':
+            continue
+        found = _artifact_file(handoff, 'behaviour.json')
+        if found is None:
+            return None
+        try:
+            table, _ = load_table_file(found[0], expected_sha=found[1])
+            return table if isinstance(table, dict) else None
+        except (OSError, ValueError, IntegrityError):
+            return None
+    return None
+
+
+def table_changes(previous, current):
+    """Return `{added, removed, changed}` row id lists between `previous` and `current` tables."""
+    return diff_tables(previous or {}, current or {})
+
+
+def prior_behaviour_defects(accepted, previous_feedback=None):
+    """Set of `(where, what)` pairs already raised as `source: 'behaviour'` in earlier feedback of this run."""
+    seen = set()
+    sources = []
+    for handoff in accepted or ():
+        diff = _configurator_notes(handoff).get('device_diff')
+        if isinstance(diff, list):
+            sources.extend(diff)
+    if isinstance(previous_feedback, list):
+        sources.extend(previous_feedback)
+    for entry in sources:
+        if isinstance(entry, dict) and entry.get('source') == 'behaviour':
+            for defect in entry.get('defects') or ():
+                if isinstance(defect, dict):
+                    seen.add((defect.get('where'), defect.get('what')))
+    return seen
+
+
+def check_probe_behaviour(model, table, accepted, *, table_error=None, previous_feedback=None):
+    """Run the pure behaviour check on probe's assigned model and table.
+
+    Defects (or a missing/unreadable table) become one `{source: 'behaviour', defects}` entry the first time
+    they appear in a run; a defect already in previous repair feedback becomes an open question instead.
+    """
+    prior = prior_behaviour_defects(accepted, previous_feedback)
+    rows = []
+    if table_error is not None:
+        raw_defects = [{'where': 'behaviour.json', 'what': table_error}]
+    elif table is None:
+        raw_defects = [{'where': 'behaviour.json', 'what': 'missing behaviour.json'}]
+    else:
+        checked = behaviour_check(model, table)
+        raw_defects = list(checked['defects'])
+        rows = list(checked['rows'])
+    fresh, repeated = [], []
+    for defect in raw_defects:
+        key = (defect.get('where'), defect.get('what'))
+        (repeated if key in prior else fresh).append(defect)
+    device_diff = [{'source': 'behaviour', 'defects': fresh}] if fresh else []
+    open_questions = [
+        f'Behaviour defect remained after repair ({d.get("where")}): {d.get("what")}'
+        for d in repeated
+    ]
+    check = {
+        'name': 'behaviour_table',
+        'passed': not raw_defects,
+        **({'defects': raw_defects} if raw_defects else {}),
+        **({'reason': 'Missing behaviour.json'} if table is None and table_error is None else {}),
+    }
+    return {'check': check, 'device_diff': device_diff, 'open_questions': open_questions, 'rows': rows}
+
+
+def _prior_ledger(accepted, model_sha, table_sha):
+    """Latest ledger in `accepted` matching both `model_sha` and `table_sha`, or None."""
+    if not model_sha or not table_sha:
+        return None
+    for handoff in reversed(accepted or ()):
+        ledger = _configurator_notes(handoff).get('behaviour')
+        if (isinstance(ledger, dict) and ledger.get('model_sha256') == model_sha
+                and isinstance(ledger.get('table'), dict) and ledger['table'].get('sha256') == table_sha):
+            return ledger
+    return None
+
+
+def _counts(rows):
+    return {
+        'listed': len(rows),
+        'implemented': sum(1 for r in rows if r.get('implemented') is True),
+        'agreed': sum(1 for r in rows if r.get('checked') == 'agreed'),
+        'differed': sum(1 for r in rows if r.get('checked') == 'differed'),
+        'not_tested': sum(1 for r in rows if r.get('checked') in ('not_tested', 'condition_not_met')),
+    }
+
+
+def compute_ledger(model, table, *, model_sha, table_sha, events, assignment, accepted, checked_rows=None):
+    """Compute `configurator.behaviour` for `model` and `table` from the configurator's own records."""
+    if checked_rows is None:
+        checked_rows = behaviour_check(model, table)['rows']
+    prior = _prior_ledger(accepted, model_sha, table_sha)
+    prior_by_id = {r['id']: r for r in prior.get('rows', []) if isinstance(r, dict) and 'id' in r} if prior else {}
+    ops = model.get('operations') if isinstance(model, dict) else {}
+
+    rows = []
+    by_id = {}
+    for item in checked_rows:
+        rid = item['id']
+        op_name = item['operation']
+        answer = item['answer']
+        entry = {
+            'id': rid,
+            'operation': op_name,
+            'answer': answer,
+            'implemented': bool(item.get('implemented')),
+            'checked': 'not_tested',
+        }
+        effect = (ops.get(op_name) or {}).get('effect') if isinstance(ops, dict) else None
+        if effect in ('write', 'actuate') and answer in ('rejects', 'silent'):
+            entry['reason'] = WRITE_UNCERTAIN_REASON
+        prev = prior_by_id.get(rid)
+        if prev is not None:
+            for key in ('checked', 'condition', 'evidence_kind', 'dispatches', 'reason'):
+                if key in prev:
+                    entry[key] = copy.deepcopy(prev[key])
+        rows.append(entry)
+        by_id[rid] = entry
+
+    assigned_shas = set((assignment.get('inputs') or {}).values()) if isinstance(assignment, dict) else set()
+    for event in events or ():
+        if not isinstance(event, dict) or event.get('name') not in ('probe_run', 'interface_execute'):
+            continue
+        model_arg_sha = (event.get('argument_sha256') or {}).get('model_dir')
+        if assigned_shas and model_arg_sha not in assigned_shas:
+            continue
+        result = event.get('result') if isinstance(event.get('result'), dict) else {}
+        if result.get('evidence_kind', 'live') != 'live':
+            continue
+        row_info = result.get('row') if isinstance(result.get('row'), dict) else None
+        row_id = row_info.get('id') if row_info else (event.get('arguments') or {}).get('row')
+        if not isinstance(row_id, str) or row_id not in by_id:
+            continue
+        entry = by_id[row_id]
+        dispatch_id = event.get('dispatch_id')
+        error = result.get('error') if isinstance(result.get('error'), dict) else {}
+        if error.get('code') == 'condition_not_met' or (row_info and row_info.get('mark') == 'condition_not_met'):
+            if dispatch_id is not None:
+                entry.setdefault('dispatches', [])
+                if str(dispatch_id) not in entry['dispatches']:
+                    entry['dispatches'].append(str(dispatch_id))
+            if entry['checked'] != 'differed':
+                entry['checked'] = 'condition_not_met'
+            continue
+        if not event.get('connected'):
+            continue
+        mark = row_info.get('mark') if row_info else None
+        condition = row_info.get('condition') if row_info else None
+        if mark is None:
+            # Fallback for recorded events without gateway row metadata.
+            op_name = entry['operation']
+            sample = result
+            if event.get('name') == 'probe_run' and isinstance(result.get('results'), list) and result['results']:
+                sample = result['results'][-1]
+            actual = read_answer(op_name, sample)
+            if actual is None:
+                if sample.get('ok') is False and sample.get('transport_open_attempted') is True:
+                    mark = 'differed'
+                else:
+                    continue
+            else:
+                mark = 'agreed' if actual == entry['answer'] else 'differed'
+            _, row_def = find_row(table, row_id)
+            condition = 'not_observed' if (row_def and (row_def.get('when') or {}).get('unobservable')) else 'met'
+        if mark not in ('agreed', 'differed'):
+            continue
+        if dispatch_id is not None:
+            entry.setdefault('dispatches', [])
+            if str(dispatch_id) not in entry['dispatches']:
+                entry['dispatches'].append(str(dispatch_id))
+        entry['evidence_kind'] = 'live'
+        if condition in ('met', 'not_observed'):
+            entry['condition'] = condition
+        if entry['checked'] != 'differed':
+            entry['checked'] = mark
+        entry.pop('reason', None)
+
+    return {
+        'table': {'name': 'behaviour.json', 'sha256': table_sha},
+        'model_sha256': model_sha,
+        'rows': rows,
+        'counts': _counts(rows),
+    }
+
+
+def carry_ledger(accepted, model_dir=None):
+    """Carry the latest matching ledger onto `emit` when the emitted model matches its digest."""
+    model_sha = None
+    if model_dir is not None:
+        mfile = Path(model_dir) / 'model.json'
+        if mfile.is_file():
+            model_sha = digest(mfile)
+    for handoff in reversed(accepted or ()):
+        if handoff.get('stage') not in ('probe', 'ground', 'emit'):
+            continue
+        ledger = _configurator_notes(handoff).get('behaviour')
+        if isinstance(ledger, dict) and (model_sha is None or ledger.get('model_sha256') == model_sha):
+            return copy.deepcopy(ledger)
+    return None
+
+
+def status_counts(accepted):
+    """Ledger counts for run status: emit's ledger when present, else the latest ledger, else None."""
+    for stage_filter in (('emit',), ('ground', 'probe')):
+        for handoff in reversed(accepted or ()):
+            if handoff.get('stage') not in stage_filter:
+                continue
+            ledger = _configurator_notes(handoff).get('behaviour')
+            if isinstance(ledger, dict) and isinstance(ledger.get('counts'), dict):
+                return copy.deepcopy(ledger['counts'])
+    return None
+
+
+def not_tested_questions(ledger):
+    """Open questions for rows left `not_tested` or `condition_not_met` in `ledger`."""
+    if not isinstance(ledger, dict):
+        return []
+    out = []
+    for row in ledger.get('rows') or ():
+        if not isinstance(row, dict):
+            continue
+        if row.get('checked') in ('not_tested', 'condition_not_met'):
+            suffix = f': {row["reason"]}' if row.get('reason') else ''
+            out.append(f'Behaviour row {row["id"]} ({row["operation"]}, {row["answer"]}) was not tested on the device{suffix}')
+    return out
+
+
+def prior_device_answers(accepted):
+    """Collect recorded `configurator.device_answers` from prior probe/ground handoffs as repair context."""
+    found = []
+    for handoff in accepted or ():
+        if handoff.get('stage') not in ('probe', 'ground'):
+            continue
+        answers = _configurator_notes(handoff).get('device_answers')
+        if isinstance(answers, list):
+            found.extend(answers)
+    return found

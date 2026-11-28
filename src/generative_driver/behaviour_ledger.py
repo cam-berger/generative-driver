@@ -13,7 +13,10 @@ from interface_runtime.behaviour import (
     behaviour_check,
     diff_tables,
     find_row,
+    input_holds,
     read_answer,
+    state_test_holds,
+    values_equal,
 )
 from interface_runtime.evidence import read_json_hashed
 
@@ -352,3 +355,144 @@ def prior_device_answers(accepted):
         if isinstance(answers, list):
             found.extend(answers)
     return found
+
+
+def evaluate_row_condition(table, operation, row_id, parameters, run_observation):
+    """Evaluate `operation`'s rows in order before sending a live call that names `row_id`.
+
+    `run_observation(obs)` runs one precondition-free read observation afresh and returns the
+    `interface_execute` result dict. Returns `{status: 'ready', condition, false_rows, readings}` or
+    `{status: 'condition_not_met', holding_row, readings, reason}`.
+    """
+    rows = ((table.get('operations') or {}).get(operation) or {}).get('rows') or []
+    obs_cache = {}
+    recorded_keys = set()
+    readings = []
+
+    def read_obs(obs):
+        key = (obs['operation'], json.dumps(obs.get('parameters') or {}, sort_keys=True))
+        if key not in obs_cache:
+            obs_cache[key] = run_observation(obs)
+        res = obs_cache[key]
+        out_name = obs['output']
+        ok = isinstance(res, dict) and res.get('ok') is True and out_name in (res.get('outputs') or {})
+        rec_key = (key, out_name)
+        if rec_key not in recorded_keys:
+            recorded_keys.add(rec_key)
+            entry = {
+                'operation': obs['operation'],
+                'parameters': copy.deepcopy(obs.get('parameters') or {}),
+                'output': out_name,
+                'ok': ok,
+            }
+            if ok:
+                entry['value'] = res['outputs'][out_name]
+            else:
+                err = res.get('error') if isinstance(res, dict) else res
+                entry['error'] = err.get('message') if isinstance(err, dict) else str(err)
+            readings.append(entry)
+        return ok, (res['outputs'][out_name] if ok else None)
+
+    def check_row(row):
+        """Return `'holds'`, `'unobservable'`, `'false'`, or `'error'`."""
+        if not input_holds(row, parameters):
+            return 'false'
+        when = row.get('when') or {}
+        for test in when.get('state') or ():
+            ok, actual = read_obs(test['observation'])
+            if not ok:
+                return 'error'
+            if not state_test_holds(test['operator'], actual, test['expected']):
+                return 'false'
+        return 'unobservable' if when.get('unobservable') else 'holds'
+
+    false_rows = []
+    passed_unobservable = []
+    for idx, row in enumerate(rows):
+        rid = row['id']
+        verdict = check_row(row)
+        if verdict == 'error':
+            return {
+                'status': 'condition_not_met',
+                'holding_row': None,
+                'readings': readings,
+                'reason': f'Could not read state observation while checking row {rid}',
+            }
+        if rid == row_id:
+            if verdict == 'false':
+                false_rows.append(rid)
+                holding = None
+                for later in rows[idx + 1:]:
+                    later_verdict = check_row(later)
+                    if later_verdict == 'holds':
+                        holding = later['id']
+                        break
+                    if later_verdict == 'false':
+                        false_rows.append(later['id'])
+                reason = (f'Row {row_id} condition did not hold; row {holding} holds instead'
+                          if holding else f'Row {row_id} condition did not hold')
+                return {
+                    'status': 'condition_not_met',
+                    'holding_row': holding,
+                    'readings': readings,
+                    'reason': reason,
+                }
+            condition = 'not_observed' if (verdict == 'unobservable' or passed_unobservable) else 'met'
+            return {
+                'status': 'ready',
+                'condition': condition,
+                'false_rows': sorted(false_rows),
+                'readings': readings,
+            }
+        if verdict == 'holds':
+            return {
+                'status': 'condition_not_met',
+                'holding_row': rid,
+                'readings': readings,
+                'reason': f'Earlier row {rid} holds instead of {row_id}',
+            }
+        if verdict == 'false':
+            false_rows.append(rid)
+        else:
+            passed_unobservable.append(rid)
+    return {
+        'status': 'condition_not_met',
+        'holding_row': None,
+        'readings': readings,
+        'reason': f'Row {row_id} was not found in operation {operation}',
+    }
+
+
+def evaluate_row_effects(row_def, parameters, run_observation):
+    """Run each `effect` observation of `row_def` afresh and compare with `becomes`."""
+    effects = row_def.get('effect') or ()
+    if not effects:
+        return [], True
+    obs_cache = {}
+    results = []
+    all_matched = True
+    params = parameters or {}
+    for eff in effects:
+        obs = eff['observation']
+        becomes = eff['becomes']
+        expected = becomes['value'] if 'value' in becomes else params.get(becomes['parameter'])
+        key = (obs['operation'], json.dumps(obs.get('parameters') or {}, sort_keys=True))
+        if key not in obs_cache:
+            obs_cache[key] = run_observation(obs)
+        res = obs_cache[key]
+        out_name = obs['output']
+        ok = isinstance(res, dict) and res.get('ok') is True and out_name in (res.get('outputs') or {})
+        if ok:
+            actual = res['outputs'][out_name]
+            matched = values_equal(actual, expected)
+            results.append({'observation': copy.deepcopy(obs), 'expected': expected,
+                            'actual': actual, 'matched': matched})
+        else:
+            err = res.get('error') if isinstance(res, dict) else res
+            msg = err.get('message') if isinstance(err, dict) else str(err)
+            matched = False
+            results.append({'observation': copy.deepcopy(obs), 'expected': expected,
+                            'actual': None, 'matched': False, 'error': msg})
+        if not matched:
+            all_matched = False
+    return results, all_matched

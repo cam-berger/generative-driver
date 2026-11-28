@@ -655,7 +655,8 @@ class DeviceRepairTests(unittest.TestCase):
             self.assertEqual(result['status'], 'completed', result)
             handoffs = {h['stage']: h for h in result['accepted_handoffs']}
             assigned = {e['data']['stage']: e['data'] for e in events if e['kind'] == 'stage.assigned'}
-            self.assertEqual(assigned['ground']['allowed_tools'], ['probe_run', 'interface_execute', 'probe_diff'])
+            self.assertEqual(assigned['ground']['allowed_tools'],
+                             ['probe_run', 'interface_execute', 'probe_diff', 'behaviour_status'])
             model, records = (Path(handoffs[s]['artifacts'][0]['path']) for s in ('interpret', 'probe'))
             self.assertEqual(sorted(assigned['ground']['inputs'].values()), sorted([digest(model), digest(records)]))
             task = task_of(next(prompt for stage, prompt in prompts if stage == 'ground'))
@@ -684,7 +685,7 @@ class DeviceRepairTests(unittest.TestCase):
         # What the deleted tool returned for a capture that contradicts the model.
         refuted = {'confirmed': 0, 'refuted': 1, 'not_observed': 0, '_exit': 1,
                    'lines': ['refuted        read_temperature']}
-        tools = ['probe_run', 'interface_execute', 'probe_diff']
+        tools = ['probe_run', 'interface_execute', 'probe_diff', 'behaviour_status']
         refusals = []
         def work(call, model, workspace):
             capture = workspace / 'capture.json'; capture.write_text('{"transactions": []}')

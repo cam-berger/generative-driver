@@ -41,8 +41,8 @@ STAGE_TOOLS = {
     'interpret': ['model_validate','ghidra_run','image_map_check'],
     # Probe and ground workers get no model_validate: the configurator validates each assigned model itself, on a copy
     # of the bytes it has just hashed, and notes the result.
-    'probe': ['model_qualify','probe_run','probe_diff','interface_describe','interface_execute'],
-    'ground': ['probe_run','interface_execute','probe_diff'],
+    'probe': ['model_qualify','probe_run','probe_diff','interface_describe','interface_execute','behaviour_status'],
+    'ground': ['probe_run','interface_execute','probe_diff','behaviour_status'],
     'emit': ['emit_package','emit_check'],
     # Fresh reuse gets no tool of the kit: its tools are the ones generated from the package it receives.
     'reuse': [],
@@ -3264,6 +3264,12 @@ class Controller:
         condition_ids = [condition['id'] for condition in conditions]
         allowed=assignment['allowed_tools']
         contracts = [copy.deepcopy(t) for t in list_tools() if t['name'] in allowed]
+        if 'behaviour_status' in allowed:
+            contracts.append({
+                'name': 'behaviour_status',
+                'description': 'Return the configurator-owned behaviour ledger for the assigned model.',
+                'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+            })
         for contract in contracts:
             schema = contract['inputSchema']
             if condition_ids and contract['name'] in ('interface_execute', 'probe_run'):
@@ -3271,6 +3277,9 @@ class Controller:
                     'description': 'Select a fixed public development source before this live call. It does not '
                                    'acquire a sample. Compare a new acquisition with its instrument observation; '
                                    'omit to retain the current source.'}
+            if assignment['stage'] in ('probe', 'ground') and contract['name'] in ('interface_execute', 'probe_run'):
+                schema['properties']['row'] = {'type': 'string',
+                    'description': "Row id of the assigned model's behaviour table tested by this live call."}
             owned = ('run_dir','binding','allow_effects','bus_url','port','allow_reset')
             if contract['name'] in USB_SELECTING:
                 owned += ('address', 'serial_number')
@@ -3288,11 +3297,18 @@ class Controller:
         if name not in [c['name'] for c in contracts]:
             raise ValueError('Tool is not assigned to this worker')
         arguments = dict(params.get('arguments', {}))
+        if name == 'behaviour_status':
+            return self._behaviour_status(run, assignment, arguments)
         condition_requested = 'condition_id' in arguments
         condition_id = arguments.pop('condition_id', None)
         if condition_requested and (name not in ('interface_execute', 'probe_run') or arguments.get('replay')
                 or not isinstance(condition_id, str) or condition_id not in condition_ids):
             raise ValueError('Select a catalog condition only for a live sampled-sensor probe or ground call')
+        row_requested = 'row' in arguments
+        row_id = arguments.pop('row', None)
+        if row_requested and (name not in ('interface_execute', 'probe_run') or assignment['stage'] not in ('probe', 'ground')
+                or arguments.get('replay') or not isinstance(row_id, str) or not row_id.strip()):
+            raise ValueError('row must name a behaviour row on a live probe or ground call')
         if {'run_dir','binding','allow_effects','bus_url','allow_reset','port'} & arguments.keys():
             raise ValueError('Connection, output directory and effect grants are configurator-owned')
         if name in USB_SELECTING and {'address', 'serial_number'} & arguments.keys():
@@ -3427,7 +3443,8 @@ class Controller:
                  **({'device_session_id': (progress.get('device') or {}).get('session_id'),
                      'operation': arguments.get('operation'), 'parameters': copy.deepcopy(arguments.get('parameters', {}))}
                     if device is not None else {}),
-                 **({'condition_id': condition_id} if condition_requested else {})}
+                 **({'condition_id': condition_id} if condition_requested else {}),
+                 **({'row': row_id} if row_requested else {})}
         # A generic run's kit tool runs in a child process within the call's limits, when the service turned that on.
         kit_tool = device is None
         limits = self._limits(run['id'], spec, run['created'], marker['expires']) if kit_tool else None
@@ -3437,6 +3454,70 @@ class Controller:
                 # Refused, never started: nothing is marked, so the call leaves no uncertain effect.
                 late = "The run's budget ran out" if passed == 'budget' else "The call's deadline passed"
                 raise ValueError(late + ' before it was dispatched; nothing was dispatched')
+        row_ctx = row_cond = run_observation = None
+        if row_requested:
+            row_ctx = self._prepare_row_call(run, assignment, arguments, row_id)
+            in_time(None)
+            if (dispatch_record.marks(effects) or condition_requested) and self.dispatch_record.uncertain(run['id'], kind='run'):
+                raise ValueError('Outstanding effect is uncertain; nothing that would change the device is sent until '
+                                 'the operator resolves it')
+            def run_observation(obs):
+                obs_op = obs['operation']
+                obs_spec = row_ctx['model']['operations'].get(obs_op)
+                if not isinstance(obs_spec, dict) or obs_spec.get('effect') != 'read' or obs_spec.get('preconditions'):
+                    return {'ok': False, 'error': f'observation operation is not a precondition-free read: {obs_op}'}
+                obs_args = {
+                    'run_dir': arguments['run_dir'],
+                    'model_dir': arguments['model_dir'],
+                    'operation': obs_op,
+                    'parameters': copy.deepcopy(obs.get('parameters') or {}),
+                    'binding': arguments['binding'],
+                    'allow_effects': ['read'],
+                }
+                if device is not None:
+                    with device.window():
+                        return call_tool('interface_execute', obs_args)
+                return self._kit_tool(call_tool, 'interface_execute', obs_args,
+                                      run_id=run['id'], stage=assignment['stage'], limits=limits)
+            from . import behaviour_ledger
+            from .device_client import DeviceUnavailable
+            try:
+                row_cond = behaviour_ledger.evaluate_row_condition(
+                    row_ctx['table'], row_ctx['operation'], row_id, row_ctx['parameters'], run_observation)
+            except DeviceUnavailable as error:
+                self.log.error(error, tool=name, run_id=run['id'], stage=assignment['stage'])
+                self._event(run['id'], 'device.unavailable', {'stage': assignment['stage'],
+                    'assignment_id': assignment['id'], 'name': name, 'phase': 'before', 'reason': str(error)})
+                item = {'schema': 'interface-result/1', 'ok': False, 'transport_open_attempted': False, 'outputs': {},
+                        'units': {}, 'transcript': [], 'error': {'fault': 'operator', 'code': 'device_unavailable',
+                        'message': 'The device provider is unavailable; nothing was dispatched: ' + str(error)}}
+                unavailable = ({'ok': False, 'results': [item], 'error': item['error']} if name == 'probe_run' else item)
+                not_sent_facts = {**facts, 'connected': False}
+                dispatch_id = self.dispatch_record.begin(run['id'], kind='run', name=name, actor='worker', effects=set(),
+                    stage=assignment['stage'], assignment_id=assignment['id'], facts=not_sent_facts)
+                self.dispatch_record.finish(run['id'], dispatch_id, unavailable, kind='run', name=name, actor='worker',
+                    undispatched=True, stage=assignment['stage'], assignment_id=assignment['id'], facts=not_sent_facts)
+                return unavailable
+            if row_cond['status'] == 'condition_not_met':
+                item = {
+                    'schema': 'interface-result/1', 'ok': False, 'operation': row_ctx['operation'],
+                    'transport_open_attempted': False, 'outputs': {}, 'units': {}, 'transcript': [],
+                    'error': {'fault': 'operator', 'code': 'condition_not_met', 'message': row_cond['reason']},
+                    'holding_row': row_cond['holding_row'], 'readings': row_cond['readings'],
+                    'row': {'id': row_id, 'condition': 'not_met', 'holding_row': row_cond['holding_row'],
+                            'readings': row_cond['readings'], 'mark': 'condition_not_met'},
+                }
+                not_met = ({'ok': False, 'operation': row_ctx['operation'], 'results': [item],
+                            'error': item['error'], 'error_code': 'condition_not_met',
+                            'error_message': row_cond['reason'], 'holding_row': row_cond['holding_row'],
+                            'readings': row_cond['readings'], 'row': item['row']}
+                           if name == 'probe_run' else item)
+                not_sent_facts = {**facts, 'connected': False}
+                dispatch_id = self.dispatch_record.begin(run['id'], kind='run', name=name, actor='worker', effects=set(),
+                    stage=assignment['stage'], assignment_id=assignment['id'], facts=not_sent_facts)
+                self.dispatch_record.finish(run['id'], dispatch_id, not_met, kind='run', name=name, actor='worker',
+                    undispatched=True, stage=assignment['stage'], assignment_id=assignment['id'], facts=not_sent_facts)
+                return not_met
         # The record checks the assignment again where the dispatch is marked: one whose stage was accepted, superseded
         # or left since the call arrived dispatches nothing, so no call runs outside the stage that observes it.
         # The facts go on the start too: a dispatch that raises before it finishes is still known to the verdict.
@@ -3451,6 +3532,8 @@ class Controller:
         else:
             result = self._kit_tool(call_tool, name, arguments, run_id=run['id'], stage=assignment['stage'],
                                     limits=limits)
+        if row_requested and not undispatched:
+            result = self._grade_row_result(run, assignment, name, result, row_ctx, row_cond, run_observation)
         observed_artifacts = {}
         kept = [workspace, *([records.resolve()] if records else [])]
         for key in ('artifact','provenance','pages','pages_dir','manifest','package_dir','probe','model_dir','transcript'):
@@ -3468,6 +3551,135 @@ class Controller:
             undispatched=undispatched, stage=assignment['stage'], assignment_id=assignment['id'], facts=facts,
             artifacts=observed_artifacts)
         return result
+
+    def _behaviour_status(self, run, assignment, arguments):
+        """Return the configurator-owned behaviour ledger for this assignment's assigned model."""
+        if arguments:
+            raise ValueError('behaviour_status takes no arguments')
+        with self._db() as db:
+            accepted = [json.loads(r['payload']) for r in db.execute(
+                'SELECT payload FROM handoffs WHERE run_id=? ORDER BY created', (run['id'],))]
+        assigned_model_dir = next((p for p in (assignment.get('inputs') or {}) if (Path(p) / 'model.json').is_file()), None)
+        from . import behaviour_ledger
+        empty = {'table': None, 'model_sha256': None, 'rows': [],
+                 'counts': {'listed': 0, 'implemented': 0, 'agreed': 0, 'differed': 0, 'not_tested': 0}}
+        if assigned_model_dir is None:
+            result = {'ok': True, **empty, 'reason': 'No assigned model for this stage'}
+        else:
+            parsed_model = _model_json(Path(assigned_model_dir) / 'model.json')
+            table, table_sha, model_file_sha, table_error = behaviour_ledger.find_assigned_table(
+                accepted, assigned_model_dir)
+            from interface_runtime.engine import validate_model
+            if table is None or table_sha is None or model_file_sha is None:
+                result = {'ok': True, **{**empty, 'model_sha256': model_file_sha},
+                          'reason': table_error or 'No behaviour table for the assigned model'}
+            elif not validate_model(parsed_model)['ok']:
+                result = {'ok': True, **{**empty, 'model_sha256': model_file_sha},
+                          'reason': 'Assigned model failed validation'}
+            else:
+                ledger = behaviour_ledger.compute_ledger(
+                    parsed_model, table, model_sha=model_file_sha, table_sha=table_sha,
+                    events=self._finished(run['id'], assignment), assignment=assignment, accepted=accepted)
+                result = {'ok': True, **ledger}
+        facts = {'connected': False, 'argument_sha256': {}}
+        dispatch_id = self.dispatch_record.begin(
+            run['id'], kind='run', name='behaviour_status', actor='worker', effects=set(),
+            stage=assignment['stage'], assignment_id=assignment['id'], facts=facts)
+        self.dispatch_record.finish(
+            run['id'], dispatch_id, result, kind='run', name='behaviour_status', actor='worker',
+            stage=assignment['stage'], assignment_id=assignment['id'], facts=facts)
+        return result
+
+    def _prepare_row_call(self, run, assignment, arguments, row_id):
+        """Validate a named behaviour `row` before contacting the device and return `{model, table, operation, row, parameters}`."""
+        from interface_runtime.behaviour import find_row
+        from interface_runtime.engine import ModelError, _arguments, validate_model
+        from . import behaviour_ledger
+        model_dir = arguments.get('model_dir')
+        if not isinstance(model_dir, str):
+            raise ValueError('row requires model_dir of the assigned model')
+        model_dir_sha = digest(model_dir)
+        assigned_model_dir = next((p for p, sha in (assignment.get('inputs') or {}).items()
+                                   if sha == model_dir_sha and (Path(p) / 'model.json').is_file()), None)
+        if assigned_model_dir is None:
+            raise ValueError('row applies only to the assigned model')
+        operation = arguments.get('operation')
+        if not isinstance(operation, str) or not operation:
+            raise ValueError('row requires an explicit operation name')
+        parsed_model = _model_json(Path(model_dir) / 'model.json')
+        checked = validate_model(parsed_model)
+        if not checked['ok']:
+            raise ValueError('The model fails validation, so row cannot be evaluated; nothing was dispatched: '
+                             + str(checked['defects']))
+        with self._db() as db:
+            accepted = [json.loads(r['payload']) for r in db.execute(
+                'SELECT payload FROM handoffs WHERE run_id=? ORDER BY created', (run['id'],))]
+        table, _, _, table_error = behaviour_ledger.find_assigned_table(accepted, assigned_model_dir)
+        if table is None:
+            raise ValueError(table_error or 'No behaviour table is assigned to this model')
+        row_op, row_def = find_row(table, row_id)
+        if row_def is None:
+            raise ValueError('Unknown behaviour row id: ' + row_id)
+        if row_op != operation:
+            raise ValueError(f'Behaviour row {row_id} belongs to operation {row_op}, not {operation}')
+        op_spec = parsed_model['operations'].get(row_op)
+        if not isinstance(op_spec, dict):
+            raise ValueError('Unknown operation: ' + row_op)
+        if op_spec.get('effect') in ('write', 'actuate') and row_def.get('answer') in ('rejects', 'silent'):
+            raise ValueError(f'Behaviour row {row_id} is a {row_def["answer"]} {op_spec["effect"]} and cannot be '
+                             f'sent on the device: {behaviour_ledger.WRITE_UNCERTAIN_REASON}')
+        call_params = dict(arguments.get('parameters') or {})
+        try:
+            _arguments(op_spec['parameters'], call_params)
+        except ModelError as error:
+            raise ValueError('Invalid parameters for behaviour row ' + row_id + ': ' + str(error)) from None
+        return {'model': parsed_model, 'table': table, 'operation': row_op, 'row': row_def, 'parameters': call_params}
+
+    def _grade_row_result(self, run, assignment, name, result, row_ctx, cond, run_observation):
+        """Read the device's answer for a named behaviour row, check any `accepts` effects, and attach `result['row']`."""
+        from interface_runtime.behaviour import read_answer
+        from interface_runtime.faults import classify_failure
+        from . import behaviour_ledger
+        from .device_client import DeviceUnavailable
+        sample = result
+        if name == 'probe_run' and isinstance(result.get('results'), list) and result['results']:
+            sample = result['results'][-1]
+        if not isinstance(sample, dict):
+            return result
+        ran = sample.get('ok') is True or (
+            sample.get('transport_open_attempted') is True and classify_failure(sample) == 'model'
+        )
+        if not ran:
+            return result
+        row_def = row_ctx['row']
+        actual_answer = read_answer(row_ctx['operation'], sample)
+        effects_out = []
+        if actual_answer == row_def['answer']:
+            if row_def['answer'] == 'accepts':
+                try:
+                    effects_out, all_matched = behaviour_ledger.evaluate_row_effects(
+                        row_def, row_ctx['parameters'], run_observation)
+                except DeviceUnavailable as error:
+                    self.log.error(error, tool=name, run_id=run['id'], stage=assignment['stage'])
+                    self._event(run['id'], 'device.unavailable', {
+                        'stage': assignment['stage'], 'assignment_id': assignment['id'],
+                        'name': name, 'phase': 'after', 'reason': str(error),
+                    })
+                    return result
+                mark = 'agreed' if all_matched else 'differed'
+            else:
+                mark = 'agreed'
+        else:
+            mark = 'differed'
+        row_payload = {
+            'id': row_def['id'],
+            'condition': cond['condition'],
+            'answer': actual_answer,
+            'effects': effects_out,
+            'mark': mark,
+            **({'false_rows': cond['false_rows']} if cond.get('false_rows') else {}),
+        }
+        return {**result, 'row': row_payload}
 
     def close(self, timeout=10):
         with self._lock:

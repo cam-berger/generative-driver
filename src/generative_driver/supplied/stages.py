@@ -205,7 +205,8 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         return _development_conditions({'objective': objective,
                 'inputs': [str(ws/'model'), *guidance],
                 'context': {'model_dir': str(ws/'model'), 'capabilities_output': str(ws/'capabilities.json')},
-                'allowed_tools': ['interface_describe', 'interface_execute', 'probe_run', 'probe_diff'],
+                'allowed_tools': ['interface_describe', 'interface_execute', 'probe_run', 'probe_diff',
+                                  'behaviour_status'],
                 'binding': binding, 'effects': ['write', 'actuate']}, ws, options)
     if stage == 'ground':
         from .ground import device_evidence
@@ -221,7 +222,7 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         prepared['objective'] += (' Read TASKS.json for the required observable behaviors and any public quantity '
                                   'comparisons.')
         return _development_conditions(
-            {**prepared, 'allowed_tools': ['interface_execute', 'probe_run', 'probe_diff'],
+            {**prepared, 'allowed_tools': ['interface_execute', 'probe_run', 'probe_diff', 'behaviour_status'],
              'binding': _binding(options)}, ws, options)
     if stage == 'emit':
         found = _latest(accepted, ('probe',), 'model.json')

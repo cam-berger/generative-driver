@@ -729,31 +729,47 @@ def find_row(table, row_id):
     return None, None
 
 
+def values_equal(actual, expected):
+    """Compare two JSON values without conflating booleans with integers."""
+    if type(actual) is bool or type(expected) is bool:
+        return actual is expected
+    return actual == expected
+
+
 def input_holds(row, parameters):
     """True when all `when.input` tests of `row` hold for `parameters`."""
     params = parameters or {}
     for test in (row.get('when') or {}).get('input') or ():
-        actual = params.get(test['parameter'])
+        pname = test['parameter']
+        if pname not in params:
+            return False
+        actual = params[pname]
         expected = test['value']
         op = test['operator']
-        if op == 'eq' and not (actual == expected):
-            return False
-        if op == 'ne' and not (actual != expected):
-            return False
-        if op == 'lt' and not (actual < expected):
-            return False
-        if op == 'le' and not (actual <= expected):
-            return False
-        if op == 'gt' and not (actual > expected):
-            return False
-        if op == 'ge' and not (actual >= expected):
-            return False
+        if op == 'eq':
+            if not values_equal(actual, expected):
+                return False
+        elif op == 'ne':
+            if values_equal(actual, expected):
+                return False
+        else:
+            if not _is_finite_number(actual) or not _is_finite_number(expected):
+                return False
+            if op == 'lt' and not (actual < expected):
+                return False
+            if op == 'le' and not (actual <= expected):
+                return False
+            if op == 'gt' and not (actual > expected):
+                return False
+            if op == 'ge' and not (actual >= expected):
+                return False
     return True
 
 
 def state_test_holds(operator, actual, expected):
     """Evaluate one `when.state` operator (`eq` or `ne`)."""
-    return actual == expected if operator == 'eq' else actual != expected
+    eq = values_equal(actual, expected)
+    return eq if operator == 'eq' else not eq
 
 
 def diff_tables(previous, current):

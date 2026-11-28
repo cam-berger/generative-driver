@@ -79,7 +79,7 @@ Streams handle partial reads/writes and retain bytes beyond delimiters. Short ex
 
 All supplied positive forms must hold. Byte forms: `equals_hex` (whole reply), `prefix_hex`, `contains_text` (substring anywhere, including errors). Line forms, only with `lines`/`until`: `contains_line`, `line_prefix_present`, `first_line_prefix`, `final_line_equals`, `final_line_token` (first whitespace token of last line). Literals are nonempty, within receive bounds; line literals are printable ASCII and token forms a single token. JSON keys cannot repeat; choose different forms to pin different identity fields.
 
-`reject_line_prefix` names 1–16 distinct nonempty printable ASCII prefixes. Any matching error line fails even when positives hold. Every `lines` step needs this rejection list and at least one positive guard.
+`reject_line_prefix` names 1–16 distinct nonempty printable ASCII prefixes. Any matching error line fails even when positives hold. Every `lines` step needs this rejection list and at least one positive guard. In a `lines` exchange, a complete line starting with one of these prefixes marks a device rejection and ends the reply at the first of the completion line, `max_lines` complete lines, or the deadline, without timing out.
 
 | Decoder | Fields / result |
 |---|---|
@@ -110,9 +110,9 @@ UART/TCP only. Read through the first completion line, retaining later bytes for
 {"mode":"lines","max_bytes":256,"end":{"line_token":"ok"},"newline":"crlf","max_lines":8}
 ```
 
-`end` has exactly one nonempty printable ASCII form: `line_equals`, `line_token` (single first word), or `line_prefix`. `newline` is `auto` (default), `lf` or `crlf`; `max_lines` is 1–4096, default 4096. Split on LF and remove one trailing CR. Auto accepts LF/CRLF per line; mismatched explicit policy fails `framing`.
+`end` has exactly one nonempty printable ASCII form: `line_equals`, `line_token` (single first word), or `line_prefix`. `newline` is `auto` (default), `lf` or `crlf`; `max_lines` is 1–4096, default 4096, and is the most lines the firmware sends in one reply, error replies included. A one-line reply takes `max_lines: 1`. Split on LF and remove one trailing CR. Auto accepts LF/CRLF per line; mismatched explicit policy fails `framing`.
 
-The complete reply, including final newline, must fit byte/line bounds. Missing completion at a bound fails `limit`; expired deadline `timeout`; early TCP close `disconnect`. The engine repeats shape checks for replay/injected transports: final LF, bounds, newline policy, and last line being the first completion match.
+The complete reply, including final newline, must fit byte/line bounds. Once a complete line matches `reject_line_prefix`, the read ends at the first of the `end` line, `max_lines` complete lines, or the deadline, returning through the last complete line as a completed `device_rejected` transcript entry (`execution_error`); with `max_lines: 1` it returns at once. Otherwise, missing completion at a bound fails `limit`; expired deadline `timeout` (keeping any bytes received in `rx_hex`, with status `attempted`); early TCP close `disconnect`. The engine repeats shape checks for replay/injected transports: final LF, bounds, newline policy, no completion match before the last line, and the reply ending at completion or holding a declared rejection line.
 
 Use completion-aware `lines`, never `up_to` or newline-only `until`, for multi-line replies: either can leave a tail that contaminates the next exchange. Pin acknowledgments with `final_line_equals`/`final_line_token` plus error prefixes; substring `ok` also matches `not ok` and `token`. Pin identity family/version/type separately, including token boundaries (trailing space or whole-line `contains_line`). Status must pin its own line shape.
 

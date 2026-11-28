@@ -49,7 +49,7 @@ def _require(condition, message):
 
 
 def _rejection_lines(step, prefix):
-    """Smallest declared error prefix/completion witness, without invented message text."""
+    """Smallest declared error prefix/completion witness within `max_lines` and `max_bytes`."""
     form, completion = next(iter(step['rx']['end'].items()))
     if form == 'line_equals':
         if completion.startswith(prefix):
@@ -65,6 +65,11 @@ def _rejection_lines(step, prefix):
             return [prefix[:len(prefix) - len(token)] + completion]
         if token.split(None, 1)[0] == completion:
             return [prefix]
+    if step['rx'].get('max_lines', 4096) < 2:
+        return [prefix]
+    nl = 1 if step['rx'].get('newline') == 'lf' else 2
+    if len(prefix.encode('ascii')) + len(completion.encode('ascii')) + 2 * nl > step['rx']['max_bytes']:
+        return [prefix]
     return [prefix, completion]
 
 
@@ -82,11 +87,12 @@ def validate_candidate(model):
         for index, step in enumerate(operation['steps']):
             if step['op'] != 'exchange' or step['rx']['mode'] != 'lines':
                 continue
+            newline_bytes = 2 if step['rx'].get('newline') == 'crlf' else 1
             for prefix in step.get('expect', {}).get('reject_line_prefix', []):
-                if len(_rejection_lines(step, prefix)) > step['rx'].get('max_lines', 4096):
-                    defects.append({'where': f'operations.{name}.steps.{index}.rx.max_lines',
-                        'what': 'max_lines cannot capture the declared rejection and separate completion line; '
-                                'allow at least two lines within an evidence-backed max_bytes bound'})
+                if len(prefix.encode('ascii')) + newline_bytes > step['rx']['max_bytes']:
+                    defects.append({'where': f'operations.{name}.steps.{index}.rx.max_bytes',
+                        'what': 'max_bytes cannot capture the declared rejection line; '
+                                'allow at least the longest reject_line_prefix plus its newline'})
                     break
     return {**checked, 'ok': not defects, 'defects': defects}
 
@@ -492,11 +498,11 @@ class ScriptedUSBTransport(_USB):
     bound as capacity and ScriptedUSB splits delivery at the requested chunk size;
     the physical packet-size rule is exercised by transport tests and live opens.
     """
-    def exchange(self, tx, rx, timeout_ms):
+    def exchange(self, tx, rx, timeout_ms, reject_line_prefix=()):
         self.device.frame_exhausted = False
         if self.in_endpoint is not None:
             self.packet_size[self.in_endpoint] = rx['max_bytes'] if rx['mode'] == 'frame' else 1
-        return super().exchange(tx, rx, timeout_ms)
+        return super().exchange(tx, rx, timeout_ms, reject_line_prefix)
 
 
 class ScriptedSerial:
@@ -687,7 +693,7 @@ def run_case(model, replies, operation, parameters, framing, chunk_bytes, fault=
             faulted = identity if fault_phase == 'identity' else operation
             exchanges = _exchange_steps(model['operations'][faulted])
             if exchanges and exchanges[0]['rx']['mode'] == 'lines':
-                # A declared device rejection must be received through its completion line.
+                # A declared device rejection must be received as a completed rejection reply.
                 # Hitting a receive limit rejects bytes too, but does not handle the error reply.
                 entry = result['transcript'][-1] if result['transcript'] else {}
                 supplied = script[0 if fault_phase == 'identity' else identity_count][0]

@@ -96,7 +96,7 @@ class ToyStoreDevice:
     def factory(self, channel, binding):
         self.opens += 1
         return self
-    def exchange(self, tx, rx, timeout_ms):
+    def exchange(self, tx, rx, timeout_ms, reject_line_prefix=()):
         try:
             words = tx.decode("ascii").split()
             if not words:
@@ -262,7 +262,7 @@ class OneFormatTests(unittest.TestCase):
         def serve():
             replies = iter([b"FAMILY:TOY-ALL\nREADY\n", short_frame])
             class Handle:
-                def exchange(self, tx, rx, timeout_ms):
+                def exchange(self, tx, rx, timeout_ms, reject_line_prefix=()):
                     return next(replies)
                 def close(self):
                     return None
@@ -314,7 +314,7 @@ class OneFormatTests(unittest.TestCase):
         self.assertTrue(validate_model(model)["ok"], validate_model(model))
         sent = []
         class Handle:
-            def exchange(self, tx, rx, timeout_ms):
+            def exchange(self, tx, rx, timeout_ms, reject_line_prefix=()):
                 sent.append(tx)
                 return id_reply
             def close(self):
@@ -361,7 +361,7 @@ class OneFormatTests(unittest.TestCase):
         model["channel"] = {"type": "uart", "baudrate": 115200, "resets_on_open": True}
         lines = model["operations"]["identify"]["steps"][0]["rx"]
         class ClosingFailHandle:
-            def exchange(self, tx, rx, timeout_ms):
+            def exchange(self, tx, rx, timeout_ms, reject_line_prefix=()):
                 return b"FAMILY:TOY-ALL\nREADY\n"
             def close(self):
                 raise OSError("serial port vanished on close")
@@ -427,7 +427,7 @@ class OneFormatTests(unittest.TestCase):
             with self.subTest(close_raises=close_raises):
                 closed = []
                 class InterruptHandle:
-                    def exchange(self, tx, rx, timeout_ms):
+                    def exchange(self, tx, rx, timeout_ms, reject_line_prefix=()):
                         raise KeyboardInterrupt("user cancelled")
                     def close(self):
                         closed.append(True)
@@ -437,6 +437,163 @@ class OneFormatTests(unittest.TestCase):
                     with self.assertRaises(KeyboardInterrupt):
                         run_samples(model, "identify", n=1, binding={"port": "/dev/fake"}, allow_effects=("reset",))
                 self.assertEqual(closed, [True])
+
+
+class _ScriptedLineSerial:
+    """Minimal pyserial-like handle over `_Stream` for line-read boundary tests."""
+
+    def __init__(self, replies, *, fail_on_extra_read=False):
+        self._replies = list(replies)
+        self._pending = bytearray()
+        self._fail_on_extra_read = fail_on_extra_read
+        self._replied = False
+        self.sent = []
+        self.timeout = None
+        self.write_timeout = None
+        self.closed = False
+
+    @property
+    def in_waiting(self):
+        return len(self._pending)
+
+    def write(self, data):
+        self.sent.append(bytes(data))
+        if not self._replies:
+            raise AssertionError(f"unexpected command: {data!r}")
+        self._pending.extend(self._replies.pop(0))
+        self._replied = False
+        return len(data)
+
+    def read(self, size):
+        if self._pending:
+            chunk = bytes(self._pending[:size])
+            del self._pending[:size]
+            if not self._pending:
+                self._replied = True
+            return chunk
+        if self._replied and self._fail_on_extra_read:
+            raise AssertionError("stream read past rejection line when max_lines was already met")
+        return b""
+
+    def close(self):
+        self.closed = True
+
+
+def _rejection_line_model(max_lines=2):
+    rx = {"mode": "lines", "max_bytes": 128, "end": {"line_equals": "READY"}, "max_lines": max_lines}
+    guard = {"final_line_equals": "READY", "reject_line_prefix": ["ERR:"]}
+    return {
+        "schema": "interface-model/7",
+        "device": {"name": "TOY-LINE"},
+        "channel": {"type": "uart", "baudrate": 115200},
+        "identity": {"operation": "identify"},
+        "operations": {
+            "identify": {
+                "effect": "read", "parameters": {},
+                "outputs": {"id": {"from": "id", "kind": "utf8", "strip": True}},
+                "steps": [{"op": "exchange", "tx": [{"text": "ID\n"}],
+                           "rx": {"mode": "lines", "max_bytes": 128, "end": {"line_equals": "READY"}, "max_lines": 2},
+                           "timeout_ms": 100, "capture": "id",
+                           "expect": {**guard, "contains_line": "TOY-LINE"}}],
+            },
+            "apply": {
+                "effect": "write", "parameters": {}, "outputs": {},
+                "steps": [{"op": "exchange", "tx": [{"text": "APPLY\n"}], "rx": rx,
+                           "timeout_ms": 100, "capture": "reply", "expect": guard}],
+            },
+        },
+        "provenance": [
+            {"item": "operations.identify", "source": "independent toy line fixture"},
+            {"item": "operations.apply", "source": "independent toy line fixture"},
+        ],
+    }
+
+
+class RejectionLineReadTests(unittest.TestCase):
+    def test_01_B1_single_rejection_line_completes_under_max_lines_2(self):
+        from interface_runtime.transports import _Stream
+        serial = _ScriptedLineSerial([b"TOY-LINE\nREADY\n", b"ERR: no\n"])
+        result = execute(_rejection_line_model(max_lines=2), "apply", binding={}, allow_effects=("write",),
+                         transport_factory=lambda channel, binding: _Stream(serial, "uart"))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"]["code"], "execution_error", result)
+        entry = result["transcript"][-1]
+        self.assertEqual(entry["status"], "completed")
+        self.assertIs(entry.get("device_rejected"), True)
+        self.assertEqual(entry["rx_hex"], b"ERR: no\n".hex())
+
+    def test_01_B2_single_rejection_line_returns_at_once_under_max_lines_1(self):
+        from interface_runtime.transports import _Stream
+        serial = _ScriptedLineSerial([b"TOY-LINE\nREADY\n", b"ERR: no\n"], fail_on_extra_read=True)
+        result = execute(_rejection_line_model(max_lines=1), "apply", binding={}, allow_effects=("write",),
+                         transport_factory=lambda channel, binding: _Stream(serial, "uart"))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"]["code"], "execution_error", result)
+        entry = result["transcript"][-1]
+        self.assertEqual(entry["status"], "completed")
+        self.assertIs(entry.get("device_rejected"), True)
+        self.assertEqual(entry["rx_hex"], b"ERR: no\n".hex())
+
+    def test_01_B5_rejection_followed_by_completion_consumes_both_and_leaves_stream_clean(self):
+        from interface_runtime.transports import _Stream
+        serial = _ScriptedLineSerial([b"TOY-LINE\nREADY\n", b"ERR: no\nREADY\n"])
+        streams = []
+        def factory(channel, binding):
+            stream = _Stream(serial, "uart")
+            streams.append(stream)
+            return stream
+        result = execute(_rejection_line_model(max_lines=2), "apply", binding={}, allow_effects=("write",),
+                         transport_factory=factory)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"]["code"], "execution_error", result)
+        entry = result["transcript"][-1]
+        self.assertEqual(entry["status"], "completed")
+        self.assertIs(entry.get("device_rejected"), True)
+        self.assertEqual(entry["rx_hex"], b"ERR: no\nREADY\n".hex())
+        self.assertEqual(streams[0].buffer, bytearray())
+        self.assertEqual(serial.in_waiting, 0)
+        live = _ScriptedLineSerial([b"ERR: no\nREADY\n", b"OK\nREADY\n"])
+        stream = _Stream(live, "uart")
+        rx = {"mode": "lines", "max_bytes": 128, "end": {"line_equals": "READY"}, "max_lines": 2}
+        self.assertEqual(stream.exchange(b"APPLY\n", rx, 100, ("ERR:",)), b"ERR: no\nREADY\n")
+        self.assertEqual(stream.exchange(b"STATUS\n", rx, 100, ("ERR:",)), b"OK\nREADY\n")
+
+    def test_01_B4_partial_line_timeout_records_received_bytes_and_silence_stays_empty(self):
+        from interface_runtime.transports import _Stream
+        partial = _ScriptedLineSerial([b"TOY-LINE\nREADY\n", b"REA"])
+        result = execute(_rejection_line_model(max_lines=2), "apply", binding={}, allow_effects=("write",),
+                         transport_factory=lambda channel, binding: _Stream(partial, "uart"))
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"]["code"], "timeout", result)
+        entry = result["transcript"][-1]
+        self.assertEqual(entry["status"], "attempted")
+        self.assertEqual(entry["rx_hex"], "524541")
+        self.assertNotIn("device_rejected", entry)
+
+        silent = _ScriptedLineSerial([b"TOY-LINE\nREADY\n", b""])
+        silent_result = execute(_rejection_line_model(max_lines=2), "apply", binding={}, allow_effects=("write",),
+                                transport_factory=lambda channel, binding: _Stream(silent, "uart"))
+        self.assertFalse(silent_result["ok"])
+        self.assertEqual(silent_result["error"]["code"], "timeout", silent_result)
+        self.assertEqual(silent_result["transcript"][-1]["status"], "attempted")
+        self.assertEqual(silent_result["transcript"][-1]["rx_hex"], "")
+
+    def test_01_B3_max_lines_1_with_reject_prefix_validates_and_qualifies(self):
+        from interface_runtime.qualify import qualify, validate_candidate
+        model = _rejection_line_model(max_lines=1)
+        checked = validate_candidate(model)
+        self.assertTrue(checked["ok"], checked)
+        replies = {"schema": "interface-replies/1", "operations": {
+            "identify": {"steps": [["TOY-LINE", "READY"]]},
+            "apply": {"steps": [["READY"]]},
+        }}
+        report = qualify(model, replies)
+        self.assertTrue(report["all_supplied_qualify"], report)
+        for variant in report["operations"]["apply"]["variants"].values():
+            error_cases = [c for c in variant["negatives"] if c["fault_phase"] == "operation" and c["fault"] == "error"]
+            self.assertEqual(len(error_cases), 1)
+            self.assertTrue(error_cases[0]["applicable"])
+            self.assertTrue(error_cases[0]["negative_pass"], error_cases[0])
 
 
 if __name__ == "__main__":

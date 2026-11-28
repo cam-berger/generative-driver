@@ -23,7 +23,7 @@ Navigation exports `references.tsv`, `strings.tsv`, `switches.tsv` help trace ca
 
 Every operation needs provenance, bounded typed arguments, effect and response guards. Identity must verify a response before other operations. Separate reads, writes and actuation; an effect label does not prove arbitrary bytes harmless. Keep unsupported clocks/framing/setup/decoders/operations explicit rather than inventing values or fake sensor measurements. Use host observations for unresolved physical facts.
 
-Line replies: use `lines` ending at the firmware's completion line, never `up_to` or newline-only `until`. Identity separately pins firmware, version and machine tokens, plus `final_line_equals`/`final_line_token` and `reject_line_prefix`. Status pins its line shape; writes pin completion, not substring `ok`.
+Line replies: use `lines` ending at the firmware's completion line, never `up_to` or newline-only `until`. Set `max_lines` to the most lines the firmware sends in one reply, error replies included; one-line replies take 1. Identity separately pins firmware, version and machine tokens, plus `final_line_equals`/`final_line_token` and `reject_line_prefix`. Status pins its line shape; writes pin completion, not substring `ok`.
 
 Binary frames: use `frame` with evidence-backed sync, length and integrity. TX `check` covers exactly the bytes verified by firmware, including arguments. Derive width/polynomial/init/shift/final complement and covered range from code. Pin response codes with `prefix_hex` and errors with `reject_prefix_hex`. Record unsupported framing rather than approximating it.
 

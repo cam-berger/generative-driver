@@ -45,8 +45,12 @@ class CompleteRejectionTests(unittest.TestCase):
                          "replies": str(root / "replies.json")}
             self.assertTrue(call_tool("model_qualify", arguments)["ok"])
             (root / "model.json").write_text(json.dumps(line_model(max_lines=1)))
+            self.assertTrue(call_tool("model_qualify", arguments)["ok"])
+            too_small = line_model(max_lines=1)
+            too_small["operations"]["apply"]["steps"][0]["rx"]["max_bytes"] = 4
+            (root / "model.json").write_text(json.dumps(too_small))
             result = call_tool("model_qualify", arguments)
-            self.assertFalse(result["ok"], "A line-limit failure is not a captured device rejection")
+            self.assertFalse(result["ok"], "A byte bound smaller than reject_line_prefix plus newline cannot capture a rejection")
 
     def test_candidate_contract_refusal_preserves_structural_runtime_validity(self):
         from interface_runtime.engine import validate_model
@@ -56,11 +60,15 @@ class CompleteRejectionTests(unittest.TestCase):
                 root = Path(temporary)
                 candidate = line_model(max_lines=1)
                 candidate["operations"]["apply"]["steps"][0]["rx"]["end"] = end
+                self.assertTrue(validate_model(candidate)["ok"])
+                (root / "model.json").write_text(json.dumps(candidate))
+                self.assertTrue(call_tool("model_validate", {"model_dir": str(root), "run_dir": str(root / "run")})["ok"])
+                candidate["operations"]["apply"]["steps"][0]["rx"]["max_bytes"] = 4
                 self.assertTrue(validate_model(candidate)["ok"], "Bad behavior must remain executable by the evaluator")
                 (root / "model.json").write_text(json.dumps(candidate))
                 checked = call_tool("model_validate", {"model_dir": str(root), "run_dir": str(root / "run")})
                 self.assertFalse(checked["ok"])
-                self.assertIn("max_lines", json.dumps(checked["defects"]))
+                self.assertIn("max_bytes", json.dumps(checked["defects"]))
 
     def test_a_rejection_that_is_its_own_completion_can_use_one_line(self):
         from generative_driver.toolkit import call_tool
@@ -104,8 +112,8 @@ class CompleteRejectionTests(unittest.TestCase):
     def test_missing_completion_and_receive_overflow_remain_incomplete_and_are_not_retried(self):
         from interface_runtime.engine import execute
         from line_device import line_device
-        for reply, code in ((b"ERR:denied\n", "timeout"),
-                            (b"ERR:denied\nDETAIL:extra\nEND\n", "limit")):
+        for reply, code in ((b"DETAIL:pending\n", "timeout"),
+                            (b"DETAIL:one\nDETAIL:two\nEND\n", "limit")):
             with self.subTest(code=code):
                 candidate = line_model(max_lines=2)
                 candidate["operations"]["apply"]["steps"][0]["timeout_ms"] = 100
@@ -117,6 +125,8 @@ class CompleteRejectionTests(unittest.TestCase):
                 self.assertEqual(result["error"]["code"], code)
                 self.assertEqual(result["transcript"][-1]["status"], "attempted")
                 self.assertNotIn("device_rejected", result["transcript"][-1])
+                if code == "timeout":
+                    self.assertEqual(result["transcript"][-1]["rx_hex"], reply.hex())
                 self.assertEqual(seen, [b"WHO", b"APPLY"])
 
     def test_generic_deployment_repairs_the_contract_without_contacting_a_device(self):
@@ -130,11 +140,13 @@ class CompleteRejectionTests(unittest.TestCase):
             source.write_bytes(b"independent synthetic framing fixture")
             command = write_scripted_worker(root)
             script = Path(command[1])
-            replacement = "    candidate=json.loads(" + repr(json.dumps(line_model(max_lines=1))) + ")\n"
+            bad = line_model(max_lines=1)
+            bad["operations"]["apply"]["steps"][0]["rx"]["max_bytes"] = 4
+            replacement = "    candidate=json.loads(" + repr(json.dumps(bad)) + ")\n"
             replacement += """    if pathlib.Path('defects.json').is_file():
         feedback=json.loads(pathlib.Path('defects.json').read_text())
-        assert any(d.get('source')=='model_contract' and 'max_lines' in json.dumps(d.get('defects')) for d in feedback)
-        candidate['operations']['apply']['steps'][0]['rx']['max_lines']=2
+        assert any(d.get('source')=='model_contract' and 'max_bytes' in json.dumps(d.get('defects')) for d in feedback)
+        candidate['operations']['apply']['steps'][0]['rx']['max_bytes']=128
     pathlib.Path('model.json').write_text(json.dumps(candidate))
 """
             original = "    shutil.copy2(resources_root()/'smoke/model.json','model.json')\n"
@@ -164,7 +176,7 @@ class CompleteRejectionTests(unittest.TestCase):
                 probe = next(h for h in handoffs if h["stage"] == "probe")
                 self.assertEqual(probe["route"], "interpret")
                 feedback = probe["notes"]["inline"]["configurator"]["device_diff"]
-                self.assertTrue(any(d["source"] == "model_contract" and "max_lines" in json.dumps(d) for d in feedback))
+                self.assertTrue(any(d["source"] == "model_contract" and "max_bytes" in json.dumps(d) for d in feedback))
                 events = call("events", run, home)["events"]
                 names = [e["data"]["name"] for e in events if e["kind"] == "tool.started"]
                 self.assertEqual(names, ["acquire_firmware_artifact"])
@@ -211,9 +223,11 @@ class CompleteRejectionTests(unittest.TestCase):
             command = write_scripted_worker(root);script = Path(command[1])
             text = script.read_text()
             original = "    shutil.copy2(resources_root()/'smoke/model.json','model.json')\n"
-            replacement = "    candidate=json.loads(" + repr(json.dumps(line_model(1))) + ")\n"
+            bad = line_model(1)
+            bad["operations"]["apply"]["steps"][0]["rx"]["max_bytes"] = 4
+            replacement = "    candidate=json.loads(" + repr(json.dumps(bad)) + ")\n"
             replacement += """    if pathlib.Path('defects.json').is_file():
-        candidate['operations']['apply']['steps'][0]['rx']['max_lines']=2
+        candidate['operations']['apply']['steps'][0]['rx']['max_bytes']=128
     pathlib.Path('model.json').write_text(json.dumps(candidate))
 """
             self.assertIn(original, text);text = text.replace(original, replacement)
@@ -222,9 +236,9 @@ class CompleteRejectionTests(unittest.TestCase):
         args=json.loads(next(a.split('=',1)[1] for a in sys.argv if a.startswith('mcp_servers.stage.args=')))
         identity={'run_id':args[args.index('--run')+1],'assignment_id':args[args.index('--assignment')+1]}
         model=next(p for p in task['inputs'] if pathlib.Path(p,'model.json').is_file())
-        if json.loads(pathlib.Path(model,'model.json').read_text())['operations']['apply']['steps'][0]['rx']['max_lines']==1:
+        if json.loads(pathlib.Path(model,'model.json').read_text())['operations']['apply']['steps'][0]['rx']['max_bytes']==4:
             out=call('tool',{**identity,'name':'interface_execute','arguments':{'model_dir':model,'operation':'apply'}},args[args.index('--home')+1])
-            assert out.get('ok') is False and 'max_lines' in out.get('reason',''),out
+            assert out.get('ok') is False and 'max_bytes' in out.get('reason',''),out
         report={'status':'completed','summary':'Managed dispatch refused the model before contact','artifacts':[],'checks':[],'unresolved':[]}
     else:
         report={'status':'blocked'"""
@@ -246,7 +260,7 @@ class CompleteRejectionTests(unittest.TestCase):
                     self.assertFalse(result['uncertain_effect'])
                     self.assertEqual(result['progress']['repairs'],1)
                     events=call('events',run,home)['events']
-                    self.assertTrue(any(e['kind']=='tool.refused' and 'max_lines' in e['data']['reason'] for e in events))
+                    self.assertTrue(any(e['kind']=='tool.refused' and 'max_bytes' in e['data']['reason'] for e in events))
                     self.assertFalse(any(e['kind']=='tool.started' and e['data']['name']=='interface_execute' for e in events))
                     self.assertEqual(seen,[])
                 finally:

@@ -845,6 +845,20 @@ class UnnamedCallTests(unittest.TestCase):
         self.assertFalse(result['ok'], result)
         self.assertNotIn('predicted', result)
 
+    def test_pilot02_F14_a_rejection_a_row_gives_only_for_other_parameters_is_not_predicted(self):
+        # At level 40 the table accepts in mode 3 before it reaches the row that rejects in mode 3, so that row cannot
+        # be the one that answered this call. At another level it can.
+        table = live_behaviour()
+        table['operations']['set_level']['rows'].insert(0, row(
+            'set_level.held', 'accepts', [['SET DONE']], parameters={'level': 40},
+            when={'input': [{'parameter': 'level', 'operator': 'eq', 'value': 40}],
+                  'state': [{'observation': MODE, 'operator': 'eq', 'expected': 3}]}))
+        held = self.call(Firmware(mode=3), 'set_level', None, table=table, parameters={'level': 40})
+        self.assertFalse(held['ok'], held)
+        self.assertNotIn('predicted', held)
+        other = self.call(Firmware(mode=3), 'set_level', None, table=table, parameters={'level': 50})
+        self.assertEqual(other.get('predicted'), {'answer': 'rejects', 'rows': ['set_level.running']}, other)
+
     def test_pilot02_F4_a_call_without_a_table_or_one_the_device_accepts_predicts_nothing(self):
         refused = self.call(Firmware(mode=3), 'set_level', None, table=False, parameters={'level': 40})
         self.assertFalse(refused['ok'], refused)

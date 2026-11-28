@@ -201,17 +201,21 @@ def predicted_answer(model, table, operation, parameters, result):
     """For a call of `operation` that named no row: `{answer, rows}` when `result` shows the device rejected the
     request or stayed silent and rows of the valid `model`'s `table` give that answer for these `parameters`, else
     None. No condition is read: the rows are taken in order with their input tests alone, a row with a condition on
-    the device may hold, and the first row that holds for certain ends the search, as the firmware stops there."""
+    the device may hold, and the first row that holds for certain ends the search, as the firmware stops there. A row
+    is left out when a row before it, whose input tests these `parameters` meet, holds whenever it does (`_covers`):
+    for this call the firmware would have stopped at that one."""
     given = answer_of(result)
     if given not in ('rejects', 'silent'):
         return None
     listed, _ = listed_rows(model, table)
     unread = lambda observation: {'observation': observation}
-    rows = []
+    rows, open_rows = [], []
     for row in listed.get(operation, ()):
         status = _status(row, parameters, unread)
-        if status is not False and row['answer'] == given:
-            rows.append(row['id'])
+        if status is not False:
+            if row['answer'] == given and not any(_covers(before, row, inputs_hold=True) for before in open_rows):
+                rows.append(row['id'])
+            open_rows.append(row)
         if status is True:
             break
     return {'answer': given, 'rows': rows} if rows else None
@@ -375,14 +379,15 @@ def _entails(have, bound, want, limit):
     return _INPUT_OPERATORS[have[0] + ('t' if inside else 'e')](bound, limit)
 
 
-def _covers(earlier, row):
+def _covers(earlier, row, inputs_hold=False):
     """Whether the listed row `earlier` holds whenever `row` does: it has no `unobservable` condition, and each of its
-    tests follows from one test of `row` on the same observation or parameter. Tests are compared one with one: what
-    only several tests together give is not found."""
+    tests follows from one test of `row` on the same observation or parameter. With `inputs_hold`, the call at hand
+    is known to meet the input tests of `earlier`, and only its state tests are compared. Tests are compared one
+    with one: what only several tests together give is not found."""
     mine = _tests(row)
     return 'unobservable' not in earlier['when'] and all(
         any(subject == about and _entails(have, bound, want, limit) for about, have, bound in mine)
-        for subject, want, limit in _tests(earlier))
+        for subject, want, limit in _tests(earlier) if not (inputs_hold and subject.startswith('input')))
 
 
 def listed_rows(model, table):

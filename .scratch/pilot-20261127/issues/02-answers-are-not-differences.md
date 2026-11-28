@@ -334,3 +334,6 @@ interpret once.
     scripted worker's interpret handoff already carries `behaviour.json` beside `model.json`, and probe and ground
     of a smoke run keep its ledger with no repair; `run_samples` is given the session's own model by its only
     callers.
+- 2026-11-28, implementing agent: follow-up to the third review. A call that names no row is not read as answered by
+  a row that, for the call's own parameters, an earlier row always takes first, such as `mode == 3` behind
+  `level == 40 and mode == 3` at level 40 (`F14`). The table keeps the row: it applies at other levels.

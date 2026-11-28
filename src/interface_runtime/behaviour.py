@@ -8,8 +8,9 @@ is `accepts`, `rejects` (a reply the model declares as an error) or `silent` (no
 `behaviour_check` needs no device and reads no truth. It says whether the table is listed (valid against its model),
 whether each row is implemented (the model's own engine, given the row's replies, reports the row's answer) and
 whether an operation sends another task's command. `answer_of` reads the answer out of one execution result, the same
-way wherever a row is checked. `row_call` is one device call that names a row: it reads the row's condition on the
-device, sends the request only when the row applies, and says whether the device answered as the row predicts.
+way wherever a row is checked. `row_call` is one device call that names a row: it reads the conditions of the row
+and of those before it on the device, does not send the request when another row applies, and says whether the
+device answered as the row predicts.
 `predicted_answer` reads a call that named no row: which rows give the answer the device gave."""
 import itertools
 import json
@@ -104,8 +105,9 @@ def row_call(model, table, operation, parameters, identifier, read, send):
     firmware checks them, with input tests from `parameters` and state tests read afresh.
 
     - Refused, nothing read or sent: `result` is None and `report` is `{id, refused}`. An id the table does not hold
-      for this operation, a row that is not valid, and a `rejects` or `silent` row of a write or actuate operation,
-      whose request would leave an uncertain effect (docs/adr/0011-what-leaves-an-effect-uncertain.md).
+      for this operation, a row that is not valid or that stands after one, and a `rejects` or `silent` row of a
+      write or actuate operation, whose request would leave an uncertain effect
+      (docs/adr/0011-what-leaves-an-effect-uncertain.md).
     - The row does not apply, nothing sent: `result` is None and `report` is
       `{id, condition: 'not_met', holds, readings}`, where `holds` is the row that does apply, or None.
     - Sent: `report` is `{id, condition, answer, mark, readings, effects}`. `condition` is `met`, or `not_observed`
@@ -128,6 +130,9 @@ def row_call(model, table, operation, parameters, identifier, read, send):
     row = next(row for row in rows if row['id'] == identifier)
     if model['operations'][operation]['effect'] != 'read' and row['answer'] != 'accepts':
         return refused(UNCERTAIN_WRITE)
+    if '_after' in row:
+        return refused(f"the row at {row['_after']}, before this one, is not valid, so the table cannot say whether it "
+                       'applies first')
     readings = []
 
     def reading(observation):
@@ -383,7 +388,8 @@ def _covers(earlier, row):
 def listed_rows(model, table):
     """`(rows, defects)`: the valid rows of `table` for each operation of the valid `model`, in the table's order,
     and what is wrong with the rest. A table that is not the schema lists nothing. A row never applies, and is not
-    listed, when a row before it holds whenever it does (`_covers`): the firmware stops there."""
+    listed, when a row before it holds whenever it does (`_covers`): the firmware stops there. A listed row that
+    stands after a row that is not valid names that row's place as `_after`."""
     if not (type(table) is dict and set(table) == {'schema', 'operations'} and table['schema'] == SCHEMA
             and type(table['operations']) is dict):
         return {}, [{'where': 'behaviour', 'what': 'expected {"schema": "' + SCHEMA + '", "operations": {...}}'}]
@@ -398,7 +404,7 @@ def listed_rows(model, table):
             defects.append({'where': 'operations.' + name,
                             'what': f'every operation of the model needs {{"rows": [...]}} with 1 to {_LIMIT} rows'})
             continue
-        rows[name] = []
+        rows[name], broken = [], None
         for index, row in enumerate(entry['rows']):
             found, listed = _listed(model, name, index, row, seen)
             identifier = row.get('id') if type(row) is dict and type(row.get('id')) is str else None
@@ -411,7 +417,10 @@ def listed_rows(model, table):
                                 'what': f"the row never applies: row '{first}' before it holds whenever this one "
                                         'would, and the firmware stops at the first row whose condition holds'})
             elif listed is not None:
-                rows[name].append({**listed, '_where': f'operations.{name}.rows.{index}'})
+                rows[name].append({**listed, '_where': f'operations.{name}.rows.{index}',
+                                   **({} if broken is None else {'_after': broken})})
+            else:
+                broken = broken or f'operations.{name}.rows.{index}'
     return rows, defects
 
 
@@ -422,7 +431,7 @@ def _replay(model, name, row, identity):
     request would take for its reply, or a reply to an exchange the driver never reached."""
     first = model['identity']['operation']
     replies = {'operations': {first: identity, name: row['replies']}}
-    script, _ = _script(model, replies, name, row['replies']['parameters'], b'\n')
+    script, _ = _script(model, replies, name, row['replies']['parameters'], b'\n', declared=True)
     declared = len(script)
     if row['answer'] == 'silent' or len(row['replies']['steps']) < len(_exchange_steps(model['operations'][name])):
         step = _exchange_steps(model['operations'][name])[len(row['replies']['steps'])]
@@ -481,7 +490,8 @@ def _sends(parts, specs, data, start=0, index=0, found=None):
         if form in _FORMATS and specs[name]['type'] == 'integer' and type(value[name]) is not int:
             return False
         return _sends(parts, specs, data, end, index + 1, {**value, **found})
-    for end in range(start + 1, min(len(data), start + 64) + 1):
+    longest = specs[name]['max_length'] if form == 'raw' else 64
+    for end in range(start + 1, min(len(data), start + longest) + 1):
         chunk = data[start:end]
         try:
             values = [chunk.hex()] if form == 'raw' else _candidates(chunk.decode('ascii'), specs[name])

@@ -576,8 +576,8 @@ def _behaviour(stage, assignment, events, accepted, tables):
       held is an open question instead, so a table that stays wrong never spends a second repair.
     - The ledger (`behaviour_ledger`), started from the latest handoff's marks when it names the same model and
       table, with the marks of this stage's device calls that named a row. Rows left untested are an open question.
-    - `behaviour_changes`, at the probe of a repaired model: the rows added, removed and changed against the table
-      of the interpretation before.
+    - `behaviour_changes`, at the probe of a repaired model: the rows added, removed, changed and moved against the
+      table of the interpretation before.
     - `device_answers`: the rejections and silences the table predicts (`_device_answers`).
     Nothing here stops a run."""
     from . import behaviour_ledger
@@ -3348,6 +3348,14 @@ class Controller:
                                            if (Path(raw) / 'model.json').is_file()), None)
             if arguments['model_dir'] is None:
                 raise ValueError('No model is assigned to this stage, so there is no behaviour ledger')
+            try:
+                assigned = digest(arguments['model_dir']) == assignment['inputs'][arguments['model_dir']]
+            except (OSError, ValueError):
+                assigned = False
+            if not assigned:
+                # The marks are of the bytes the configurator hashed; a row edited since has none.
+                raise ValueError('The model in the workspace is not the one assigned, so it has no ledger. Restore '
+                                 'the assigned model.json and behaviour.json')
         workspace = Path(assignment['workspace'])
         from .toolkit import _PATH_ARGUMENTS
         for key in _PATH_ARGUMENTS & arguments.keys():

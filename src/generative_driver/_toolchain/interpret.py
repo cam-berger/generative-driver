@@ -207,13 +207,13 @@ def _behaviour_checked(model_dir):
         return {"ok": False, "defects": [{"where": name, "what": what}], "rows": [], **more, "_exit": 1}
     try:
         model, model_sha = read_json_hashed(folder / "model.json", 1048576)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         return failed("model.json", "missing" if isinstance(exc, FileNotFoundError) else f"not valid JSON: {exc}")
     if not (folder / BEHAVIOUR).is_file():
         return failed(BEHAVIOUR, "missing", missing=True, model_sha256=model_sha)
     try:
         table, table_sha = read_json_hashed(folder / BEHAVIOUR, 1048576)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         return failed(BEHAVIOUR, f"not valid JSON: {exc}", model_sha256=model_sha)
     result = check(model, table)
     return {**result, "table": {"name": BEHAVIOUR, "sha256": table_sha}, "model_sha256": model_sha,

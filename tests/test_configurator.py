@@ -705,7 +705,8 @@ class DeviceRepairTests(unittest.TestCase):
                          ('behaviour', ['read_temperature.cold']))
         self.assertNotIn('behaviour_changes', first)
         # Rev 1: another table, so every mark starts afresh, and the row that was dropped is named.
-        self.assertEqual(second['behaviour_changes'], {'added': [], 'removed': ['read_temperature.cold'], 'changed': []})
+        self.assertEqual(second['behaviour_changes'],
+                         {'added': [], 'removed': ['read_temperature.cold'], 'changed': [], 'moved': []})
         marked = {row['id']: row for row in second['behaviour']['rows']}
         self.assertEqual((marked['read_temperature.ok']['checked'], len(marked['read_temperature.ok']['dispatches'])),
                          ('agreed', 1))
@@ -915,6 +916,27 @@ class DeviceRepairTests(unittest.TestCase):
         [notes] = self.stage_notes(result, 'probe')
         self.assertEqual(notes['configurator']['behaviour'], after)
 
+    def test_pilot02_D20_behaviour_status_is_refused_while_the_assigned_model_is_not_the_bytes_assigned(self):
+        # The marks are of the bytes the configurator hashed. A table edited in the workspace has no ledger.
+        from test_behaviour_table import Firmware
+        got, refused = {}, []
+        def probe(call, assigned, workspace):
+            call('interface_execute', model_dir=assigned, operation='read_level', row='read_level.ok')
+            table = Path(assigned) / 'behaviour.json'
+            original = table.read_bytes()
+            table.write_bytes(original + b'\n')
+            try:
+                call('behaviour_status')
+            except ValueError as error:
+                refused.append(str(error))
+            table.write_bytes(original)
+            got['restored'] = call('behaviour_status')
+        result, events, seen = self.dimmer_stage(Firmware(), {'probe': probe})
+        self.assertEqual(result['status'], 'completed', result)
+        self.assertEqual(len(refused), 1, refused)
+        self.assertIn('is not the one assigned', refused[0])
+        self.assertEqual(got['restored']['behaviour']['counts']['agreed'], 1)
+
     TESTING = ('Call behaviour_status first', 'Name the row on every device call', 'Where it reports no table',
                'Test each row of a read operation and each accepts row of a write once; then stop',
                'under unresolved, with the reason', 'Never send a write to provoke a rejection or silence',
@@ -942,6 +964,9 @@ class DeviceRepairTests(unittest.TestCase):
         self.assertEqual({key: answer[key] for key in ('source', 'operation', 'answer', 'rows')},
                          {'source': 'probe_run', 'operation': 'identify', 'answer': 'rejects', 'rows': ['identify.busy']})
         self.assertIn('not a defect', seen['context']['device_answers_meaning'])
+        # A later call may still contradict the same row, and that difference is the repair's to act on.
+        self.assertIn('no reason to change', seen['context']['device_answers_meaning'])
+        self.assertNotIn('Keep those operations and rows as they are', seen['context']['device_answers_meaning'])
         self.assertIn('device_answers', seen['context']['instructions'])
 
     def test_pilot02_A1_interpret_texts_say_an_operation_sends_only_its_own_tasks_commands(self):

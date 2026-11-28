@@ -274,6 +274,15 @@ class ImplementedTests(unittest.TestCase):
         self.assertEqual([entry['implemented'] for entry in result['rows'] if entry['operation'] == 'store'],
                          [False, True])
 
+    def test_pilot02_C32_a_reply_given_as_lines_is_scripted_with_the_newline_its_step_declares(self):
+        # A row's lines carry no terminators. A step that declares CRLF is answered with CRLF.
+        model = dimmer()
+        for operation in model['operations'].values():
+            for step in operation['steps']:
+                step['rx']['newline'] = 'crlf'
+        result = check(model, behaviour())
+        self.assertEqual((result['ok'], result['defects']), (True, []), result)
+
     def test_pilot02_C26_a_model_whose_channel_resets_when_opened_is_checked_like_any_other(self):
         # The scripted device is no device: nothing is reset, so the check needs no reset grant.
         model = dimmer()
@@ -375,7 +384,7 @@ class OtherTaskTests(unittest.TestCase):
         started = time.monotonic()
         result = check(model, table)
         self.assertLess(time.monotonic() - started, 5)
-        self.assertEqual([defect for defect in result['defects'] if 'steps' in defect['where']], [], result)
+        self.assertEqual((result['ok'], result['defects']), (True, []), result)
 
     def spaced(self, word, names):
         """The request `<word> <a> <b> ...`, one number for each of `names`."""
@@ -428,6 +437,18 @@ class OtherTaskTests(unittest.TestCase):
         self.assertEqual([defect['where'] for defect in result['defects']], ['operations.mix.steps.0'], result)
         self.assertIn("'burst'", result['defects'][0]['what'])
         self.assertNotIn('inconclusive', result)
+
+    def test_pilot02_C33_a_request_another_operation_sends_through_a_long_bytes_field_is_a_defect(self):
+        # `load` sends `W ` and 1 to 100 bytes. The step put in front of `set_level` sends `W ` and 70 bytes.
+        model, table = self.forced([{'text': 'W ' + 'a' * 70 + '\n'}])
+        load = command('W', parameters={'data': {'type': 'bytes', 'min_length': 1, 'max_length': 100}})
+        load['steps'][0]['tx'][1]['format'] = 'raw'
+        model['operations']['load'] = load
+        model['provenance'].append({'item': 'operations.load', 'source': 'made-up protocol fixture'})
+        table['operations']['load'] = {'rows': [row('load.ok', 'accepts', [['W DONE']], parameters={'data': '00'})]}
+        result = check(model, table)
+        self.assertEqual([defect['where'] for defect in result['defects']], ['operations.set_level.steps.0'], result)
+        self.assertIn("'load'", result['defects'][0]['what'])
 
     def test_pilot02_C17_a_task_the_firmware_splits_into_commands_is_no_defect(self):
         value = {'value': {'type': 'integer', 'minimum': 0, 'maximum': 9}}
@@ -483,6 +504,16 @@ class ShippedCheckTests(unittest.TestCase):
                              'a table that passes': []}[name]
                     self.assertEqual([defect.get('row', defect['where']) for defect in result['defects']], named)
                     self.assertIs(result['ok'], code == 0)
+
+    def test_pilot02_B14_a_table_nested_too_deep_to_read_is_one_defect_at_its_file(self):
+        from generative_driver.toolkit import call_tool
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            folder = self.folder(root)
+            (folder / 'behaviour.json').write_text('[' * 100000 + ']' * 100000, encoding='utf-8')
+            checked = call_tool('behaviour_check', {'run_dir': str(root / 'run'), 'model_dir': str(folder)})
+            self.assertEqual((checked['ok'], [defect['where'] for defect in checked['defects']], checked['rows']),
+                             (False, ['behaviour.json'], []), checked)
 
     def test_pilot02_B2_the_kit_tool_checks_the_table_in_a_model_folder_and_names_what_it_read(self):
         import hashlib
@@ -585,8 +616,8 @@ MODE, LEVEL = observe('read_mode', 'mode'), observe('read_level', 'level')
 
 
 class RowCallTests(unittest.TestCase):
-    """A device call that names a row: the tool reads the row's condition, sends only when the row applies, and says
-    whether the device answered as the row predicts (part D)."""
+    """A device call that names a row: the tool reads the row's condition, does not send when another row applies,
+    and says whether the device answered as the row predicts (part D)."""
 
     def call(self, firmware, operation, name, *, tool='interface_execute', table=None, parameters=None, model=None,
              **more):
@@ -725,6 +756,19 @@ class RowCallTests(unittest.TestCase):
         self.assertEqual((held['ok'], held['results'], held['transport_open_attempted'], self.records),
                          (False, [], False, []), held)
         self.assertEqual((held['error_code'], held['row']['holds']), ('condition_not_met', 'set_level.running'))
+
+    def test_pilot02_D19_a_row_behind_one_that_is_not_valid_is_not_sent(self):
+        # The firmware stops at the first row that holds. A row that is not valid cannot be tested for that, so a row
+        # after it is not sent; rows before it are tested as ever.
+        table = live_behaviour()
+        del table['operations']['set_level']['rows'][0]['description']    # `set_level.running`, in front of the rest.
+        del table['operations']['read_level']['rows'][1]['description']   # `read_level.ok`, behind `.running`.
+        result = self.call(Firmware(mode=3), 'set_level', 'set_level.ok', table=table, parameters={'level': 40})
+        self.assertEqual(result['row']['id'], 'set_level.ok')
+        self.assertIn('operations.set_level.rows.0', result['row']['refused'])
+        self.assertEqual(self.seen, [])
+        before = self.call(Firmware(mode=3), 'read_level', 'read_level.running', table=table)
+        self.assertEqual((before['row']['condition'], before['row']['mark']), ('met', 'agreed'), before)
 
     def test_pilot02_D10_a_row_is_tested_on_a_live_call_never_on_a_replay(self):
         from generative_driver.toolkit import call_tool

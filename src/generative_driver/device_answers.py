@@ -13,7 +13,8 @@ REPAIRING = ("A device rejection or silence that the firmware explains is the de
              'send a command that belongs to another task so that a request succeeds: the caller owns that step.')
 
 ANSWERED = ('device_answers lists the rejections and silences the device gave that rows of the behaviour table '
-            "predict: the device's answers, not a defect. Keep those operations and rows as they are.")
+            "predict: the device's answers, not a defect. On their own they are no reason to change those "
+            'operations or rows; a difference listed for the same row still is.')
 
 TESTING = ("Call behaviour_status first: it lists the rows of the model's behaviour table and what is already "
            'checked. Name the row on every device call. Where it reports no table, make the device calls without '

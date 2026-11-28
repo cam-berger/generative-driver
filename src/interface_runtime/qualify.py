@@ -48,10 +48,13 @@ def _require(condition, message):
         raise QualifyError(message)
 
 
-def _rejection_lines(step, prefix):
+def _rejection_lines(step, prefix, newline=b'\n'):
     """Smallest declared error prefix/completion witness, without invented message text, within the step's
-    `max_lines`: where the bound leaves no room for a separate completion line, the rejection line is the reply."""
-    return _rejection_witness(step, prefix)[:step['rx'].get('max_lines', 4096)]
+    `max_lines` and, ended with `newline`, its `max_bytes`: where a bound leaves no room for a separate completion
+    line, the rejection line is the reply."""
+    lines = _rejection_witness(step, prefix)[:step['rx'].get('max_lines', 4096)]
+    size = lambda lines: sum(len(line.encode('utf-8')) + len(newline) for line in lines)
+    return lines[:1] if size(lines) > step['rx']['max_bytes'] >= size(lines[:1]) else lines
 
 
 def _rejection_witness(step, prefix):
@@ -176,8 +179,8 @@ def _reject_prefix(step):
     return (rejects[0], True) if rejects else ('Error:', False)
 
 
-def fault_reply(lines, fault, step, decoders, capture):
-    """Return (lines, applicable, note) for one fault against one positive reply."""
+def fault_reply(lines, fault, step, decoders, capture, newline=b'\n'):
+    """Return (lines, applicable, note) for one fault against one positive reply; `newline` ends each line sent."""
     completion = _completion(lines)
     if fault == 'unrelated':
         return ['UNRELATED_DEVICE', completion], True, ''
@@ -203,7 +206,7 @@ def fault_reply(lines, fault, step, decoders, capture):
         return [''], True, 'the only line emptied'
     if fault == 'error':
         prefix, declared = _reject_prefix(step)
-        lines = (_rejection_lines(step, prefix) if step['rx']['mode'] == 'lines'
+        lines = (_rejection_lines(step, prefix, newline) if step['rx']['mode'] == 'lines'
                  else [prefix + ' synthetic rejected request', completion])
         return lines, True, ('' if declared else 'model declares no reject_line_prefix; generic Error: used')
     if fault == 'malformed':
@@ -582,8 +585,9 @@ class ScriptedStream:
                 'attempted_tx': self.attempted_tx, 'fault_applied': self.fault_applied}
 
 
-def _script(model, replies, operation, parameters, newline, fault=None, fault_phase=None):
-    """(raw bytes, fault) per exchange, identity first; the fault lands on the phase's first exchange.
+def _script(model, replies, operation, parameters, newline, fault=None, fault_phase=None, declared=False):
+    """(raw bytes, fault) per exchange, identity first; the fault lands on the phase's first exchange. Lines end with
+    `newline`, or with CRLF at a step that declares it when `declared` is set.
     On a usb channel each entry also says whether the step receives, and a `padded` diagnostic pads every
     up_to reply to its bound."""
     identity = model['identity']['operation']
@@ -624,10 +628,11 @@ def _script(model, replies, operation, parameters, newline, fault=None, fault_ph
                 script.append((raw, applied))
                 continue
             if applied is not None:
-                lines, applicable, _ = fault_reply(lines, applied, step, op['outputs'], step.get('capture'))
+                lines, applicable, _ = fault_reply(lines, applied, step, op['outputs'], step.get('capture'), newline)
                 if not applicable:
                     return None, expected_tx
-            raw = b'' if applied in ('timeout', 'disconnect') else newline.join(s.encode('ascii') for s in lines) + newline
+            end = b'\r\n' if declared and step['rx'].get('newline') == 'crlf' else newline
+            raw = b'' if applied in ('timeout', 'disconnect') else end.join(s.encode('ascii') for s in lines) + end
             script.append((raw, applied))
     return script, expected_tx
 

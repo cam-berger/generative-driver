@@ -108,3 +108,11 @@ declare a rejection.
   line that arrives as the deadline passes is still a timeout, with its bytes (`test_pilot01_B13`).
 - 2026-11-28, implementing agent: `main` took PR 49, a second implementation of this ticket. PR 50 merges `main` and
   keeps this one; see the comments of ticket 02.
+- 2026-11-28, implementing agent: fourth review of PR 50, four findings on this ticket, all fixed with tests.
+  - A rejection line that fills `max_bytes` is the reply, though `max_lines` allows more: nothing can follow it
+    (`test_pilot01_B15`).
+  - A transport that fails to close after a failed exchange still reports that failure and its bytes; the failed
+    close is a note on it (`B16`).
+  - A USB frame that completes as the deadline passes is kept with the timeout (`B17`).
+  - Qualification sends the rejection line alone where the rejection and the completion line together exceed
+    `max_bytes` (`B18`).

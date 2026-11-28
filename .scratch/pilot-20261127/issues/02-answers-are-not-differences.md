@@ -314,3 +314,23 @@ interpret once.
     (`F13`). Tests are compared one with one: what only several tests together give is not found.
   - The other-task check tries each combination once, so none is left out when there are exactly as many as it
     tries (`C31`).
+- 2026-11-28, implementing agent: fourth review of PR 50, sixteen findings on this ticket; twelve fixed with tests.
+  - A named row that stands after a row that is not valid is not sent: the table cannot say which applies first
+    (`D19`). Rows before the invalid one are tested as ever.
+  - The offline check sends a reply given as lines with the newline its step declares (`C32`), and matches a
+    request sent through a bytes field up to the parameter's `max_length`, not 64 bytes (`C33`).
+  - A table nested too deep to parse is one defect at its file (`B14`), and a task-mode repair takes such an
+    earlier table as absent (`B15`).
+  - `behaviour_changes` also lists the rows a repair `moved` among those it kept (`E14`).
+  - `behaviour_status` is refused while the model in the workspace is not the bytes assigned (`D20`).
+  - The repair brief no longer says to keep answered rows as they are: a predicted answer alone is no reason to
+    change a row, and a difference listed for the same row still is (`G3`).
+  - On a supplied device, probe gets the table bytes that were checked against their hash (`B12`), and emit gets
+    the table beside the model, so its handoff keeps the ledger (`B13`).
+  - Wording: a named call is not sent when another row applies; a condition the device cannot show does not hold
+    it back. `C25` now requires the check to pass, so it cannot pass without reaching the matcher.
+  - Not changed, with the reason on each review thread: each new table defect still starts a repair (part C: "each
+    defect is raised once per run"); a row's reply parameters are checked against its own input tests only; the
+    scripted worker's interpret handoff already carries `behaviour.json` beside `model.json`, and probe and ground
+    of a smoke run keep its ledger with no repair; `run_samples` is given the session's own model by its only
+    callers.

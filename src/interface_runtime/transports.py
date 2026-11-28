@@ -194,12 +194,17 @@ class _Handle:
     def control(self, setup, tx, rx, timeout_ms):
         _fail('control is supported only by USB', 'unsupported')
     def _error(self, exc, received=b''):
-        self.close()
-        if isinstance(exc, TransportError):
-            exc.received = bytes(received)
-            raise exc
-        error = TransportError('timeout' if _timed_out(exc) else 'io', str(exc))
+        """Close the transport and raise `exc` as a TransportError that holds the bytes `received`. The exchange's
+        own failure is the result: a close that fails too is noted on it and never replaces it."""
+        error = exc if isinstance(exc, TransportError) else TransportError('timeout' if _timed_out(exc) else 'io',
+                                                                           str(exc))
         error.received = bytes(received)
+        try:
+            self.close()
+        except Exception as failed:
+            error.add_note('closing the transport also failed: ' + type(failed).__name__ + ': ' + str(failed))
+        if error is exc:
+            raise exc
         raise error from exc
 
 
@@ -272,9 +277,10 @@ class _Stream(_Handle):
                                      f'discarded {discarded + len(self.buffer)} bytes') from None
     def _line_end(self, rx, bound, rejects=(), expired=False):
         """Byte count through the line that ends the reply, else None: the first complete line satisfying rx['end'],
-        or, once a line starting with one of `rejects` has arrived, the last of rx['max_lines'] lines; when the
-        deadline has `expired`, the last complete line of a reply that holds a rejection, and None for any other: a
-        completion line that arrives late is still late. A device may answer a refused request with its rejection
+        or, once a line starting with one of `rejects` has arrived, the last of rx['max_lines'] lines or the line
+        that fills `bound`, after which nothing can follow; when the deadline has `expired`, the last complete line
+        of a reply that holds a rejection, and None for any other: a completion line that arrives late is still
+        late. A device may answer a refused request with its rejection
         line in place of its completion line (.scratch/pilot-20261127/spec.md, ticket 01, which reverses the
         2026-10-27 rule that a rejection counts only with its completion line).
         Framing violations and bound overruns fail the transaction."""
@@ -287,7 +293,7 @@ class _Stream(_Handle):
         while True:
             cut = self.buffer.find(b'\n', start)
             if cut < 0:
-                if rejected and expired:
+                if rejected and (expired or start == bound):
                     return start
                 if len(self.buffer) >= bound:
                     _fail('completion line not found within max_bytes', 'limit')
@@ -501,7 +507,7 @@ class _USB(_Handle):
         size = (self.packet_size[self.in_endpoint] if mode == 'frame' else
                 self._read_size(mode, bound) if bound else 0)
         deadline = time.monotonic() + timeout_ms / 1000
-        received = b''
+        received = frame = b''
         try:
             if tx:
                 count = self.device.write(self.out_endpoint, tx, timeout=_millis(deadline))
@@ -513,6 +519,7 @@ class _USB(_Handle):
                     total = checks.frame_total(self.buffer, frame_spec)
                     if total is not None and len(self.buffer) >= total:
                         result = checks.verify_frame(self.buffer[:total], frame_spec)
+                        frame = bytes(self.buffer[:total])
                         del self.buffer[:total]
                         break
                     if len(self.buffer) >= bound or reads >= rx['max_reads']:
@@ -535,8 +542,9 @@ class _USB(_Handle):
         except checks.FrameError as exc:
             self._error(TransportError(exc.code, str(exc)), self.buffer)
         except Exception as exc:
-            # What the device sent before the failure is evidence: a frame's bytes so far, or the one read.
-            self._error(exc, received or self.buffer)
+            # What the device sent before the failure is evidence: the one read, or a frame's bytes, those of a
+            # frame already taken from the buffer included.
+            self._error(exc, received or frame + bytes(self.buffer))
     def control(self, setup, tx, rx, timeout_ms):
         mode, bound, _ = _request(tx, rx, timeout_ms, ('exact','up_to'))
         if len(tx) > 65535 or bound > 65535:

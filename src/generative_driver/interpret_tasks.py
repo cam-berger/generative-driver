@@ -271,7 +271,7 @@ class _Attempt:
         if (final / BEHAVIOUR).is_file():
             try:
                 table = json.loads((final / BEHAVIOUR).read_text(encoding='utf-8'))
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):    # RecursionError: nested too deep to parse.
                 table = None
             if isinstance(table, dict) and isinstance(table.get('operations'), dict):
                 files[BEHAVIOUR] = table

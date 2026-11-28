@@ -128,14 +128,30 @@ class ChangesTests(unittest.TestCase):
         row = lambda identifier, answer='accepts': {'id': identifier, 'when': {}, 'answer': answer}
         repaired = self.table(set_level=[row('set_level.ok')], sleep=[row('sleep.ok', 'silent'), row('sleep.late')])
         self.assertEqual(behaviour_ledger.changes(self.table(), repaired),
-                         {'added': ['sleep.late'], 'removed': ['set_level.running'], 'changed': ['sleep.ok']})
+                         {'added': ['sleep.late'], 'removed': ['set_level.running'], 'changed': ['sleep.ok'],
+                          'moved': []})
         self.assertEqual(behaviour_ledger.changes(self.table(), self.table()),
-                         {'added': [], 'removed': [], 'changed': []})
+                         {'added': [], 'removed': [], 'changed': [], 'moved': []})
+
+    def test_pilot02_E14_a_repaired_table_lists_the_rows_it_moved_among_those_it_kept(self):
+        # The first row that holds applies, so an order that changed is a change, though no row did. A row added or
+        # removed moves no other.
+        from generative_driver import behaviour_ledger
+        row = lambda identifier, answer='accepts': {'id': identifier, 'when': {}, 'answer': answer}
+        kept = [row('set_level.running', 'rejects'), row('set_level.low', 'rejects'), row('set_level.ok')]
+        before = self.table(set_level=kept)
+        moved = self.table(set_level=[kept[2], kept[0], kept[1]])
+        self.assertEqual(behaviour_ledger.changes(before, moved),
+                         {'added': [], 'removed': [], 'changed': [], 'moved': ['set_level.ok']})
+        grown = self.table(set_level=[row('set_level.first'), kept[0], kept[2]])
+        self.assertEqual(behaviour_ledger.changes(before, grown),
+                         {'added': ['set_level.first'], 'removed': ['set_level.low'], 'changed': [], 'moved': []})
 
     def test_pilot02_E10_a_table_that_is_missing_or_unreadable_counts_as_no_rows(self):
         from generative_driver import behaviour_ledger
         self.assertEqual(behaviour_ledger.changes(None, self.table()),
-                         {'added': ['set_level.running', 'set_level.ok', 'sleep.ok'], 'removed': [], 'changed': []})
+                         {'added': ['set_level.running', 'set_level.ok', 'sleep.ok'], 'removed': [], 'changed': [],
+                          'moved': []})
         self.assertEqual(behaviour_ledger.changes(self.table(), {'operations': 'nonsense'})['removed'],
                          ['set_level.running', 'set_level.ok', 'sleep.ok'])
 

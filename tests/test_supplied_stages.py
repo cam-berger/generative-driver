@@ -409,6 +409,29 @@ class DevelopmentConditionTests(StageCase):
             self.prepare('probe', interpreted, self.device())
         self.assertEqual(type(caught.exception).__name__, 'IntegrityError')
 
+    def test_pilot02_B12_probe_gets_the_table_bytes_that_were_checked_against_their_hash(self):
+        from unittest.mock import patch
+        interpreted = [self.handoff('interpret', {'model.json': json.dumps(MODEL), 'behaviour.json': '{}'})]
+        table = next(Path(a['path']) for a in interpreted[0]['artifacts'] if a['path'].endswith('behaviour.json'))
+        real = self.stages._verified
+        def verified(found, what):
+            content = real(found, what)
+            if Path(found[0]) == table:
+                table.write_text('{"changed": true}', encoding='utf-8')    # Rewritten right after the check.
+            return content
+        with patch.object(self.stages, '_verified', verified):
+            self.prepare('probe', interpreted, self.device())
+        self.assertEqual((self.root / 'probe/model/behaviour.json').read_text(encoding='utf-8'), '{}')
+
+    def test_pilot02_B13_the_behaviour_table_reaches_emit_beside_the_model_it_packages(self):
+        table = json.dumps({'schema': 'interface-behaviour/1', 'operations': {}})
+        self.prepare('emit', self.probed(**{'behaviour.json': table}), self.device())
+        self.assertEqual((self.root / 'emit/model/behaviour.json').read_text(encoding='utf-8'), table)
+        # A probe that handed on no table leaves none.
+        self.root.joinpath('emit/model/behaviour.json').unlink()
+        self.prepare('emit', self.probed(), self.device())
+        self.assertFalse((self.root / 'emit/model/behaviour.json').exists())
+
     def test_pilot02_A2_a_repair_of_a_supplied_run_is_told_to_keep_an_operation_the_device_answered(self):
         from generative_driver.supplied.candidate_context import repair_sources
         workspace = self.root / 'repair'

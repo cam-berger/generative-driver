@@ -296,6 +296,8 @@ elif (workspace / 'CROSS_CHECK.md').is_file():
         write('model.json', 'not a model')
     elif action == 'break_replies':
         write('replies.json', '{not valid json')
+    elif action == 'nest_table':
+        write('behaviour.json', '[' * 100000 + ']' * 100000)
     elif action == 'bad_replies_steps':
         write('replies.json', {'schema': 'interface-replies/1', 'operations': {'measure': {'steps': 1}}})
     write('NOTES.md', 'Cross-check notes.\n')

@@ -112,6 +112,13 @@ def _verified(found, what):
     return content
 
 
+def _table(handoff, what):
+    """The bytes of the behaviour table `handoff` carries beside its model, checked against their recorded hash, or
+    None when it carries none. The caller writes these bytes: a second read could find others."""
+    found = _artifact(handoff, BEHAVIOUR)
+    return None if found is None else _verified(found, what)
+
+
 def _observed(artifacts, checks, dropped=(), scope='Truth-free stage evidence; nothing here is graded'):
     """The configurator's checked contract: what the stage hands on, with its checks as notes."""
     artifacts = [str(path) for path in dict.fromkeys(artifacts)]
@@ -157,9 +164,9 @@ def adapt(run_dir, ws, accepted, options):
     if adaptation['original_model_sha256'] != found[1]:
         raise IntegrityError('Accepted interpretation bytes changed while adapting the model')
     # The candidate's behaviour table stands beside the model it describes: the wiring changes the channel alone.
-    table = _candidate_files(accepted, found[1]).get(BEHAVIOUR)
+    table = _table(_handoff_with(accepted, ('interpret',), 'model.json', found[1]), 'interpretation')
     if table is not None:
-        (ws/'model'/BEHAVIOUR).write_bytes(Path(table).read_bytes())
+        (ws/'model'/BEHAVIOUR).write_bytes(table)
     binding = _binding(options)
     if binding is None:
         return {'blocked': NO_DEVICE}
@@ -241,6 +248,10 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         (ws/'model').mkdir(exist_ok=True)
         (ws/'model/model.json').write_bytes(content)
         model_sha = hashlib.sha256(content).hexdigest()
+        # The table probe handed on with this model stands beside it, so the emit handoff keeps its ledger.
+        table = _table(_handoff_with(accepted, ('probe',), 'model.json', model_sha), 'probe')
+        if table is not None:
+            (ws/'model'/BEHAVIOUR).write_bytes(table)
         # The latest successful probe record a worker made of this model, from probe or ground.
         for handoff in reversed(accepted or []):
             if handoff.get('stage') not in ('probe', 'ground'):

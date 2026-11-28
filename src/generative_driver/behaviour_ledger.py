@@ -11,6 +11,7 @@ no call has tested the row. Marks belong to one model digest and one table diges
 same bytes keeps them, and other bytes start `not_tested` (decision of the user, 2026-11-28).
 """
 import copy
+import difflib
 import json
 
 from interface_runtime.behaviour import UNCERTAIN_WRITE
@@ -105,11 +106,30 @@ def _rows(table):
     return found
 
 
+def _order(table):
+    """The row ids of each operation of a table, in the table's order."""
+    operations = table.get('operations') if isinstance(table, dict) else None
+    return {name: list(dict.fromkeys(row['id'] for row in entry['rows']
+                                     if isinstance(row, dict) and isinstance(row.get('id'), str)))
+            for name, entry in (operations.items() if isinstance(operations, dict) else ())
+            if isinstance(entry, dict) and isinstance(entry.get('rows'), list)}
+
+
 def changes(previous, current):
-    """The row ids a repaired table added, removed and changed against the one before it, each in its table's order,
-    so that a row cannot be dropped unseen. A table that is missing or not a table has no rows."""
+    """The row ids a repaired table added, removed, changed and moved against the one before it, each in its table's
+    order, so that a row cannot be dropped or passed over unseen. `moved` are rows an operation kept but put in
+    another order among those it kept: the first row that holds applies, so the order is part of the table. A table
+    that is missing or not a table has no rows."""
     before, after = _rows(previous), _rows(current)
+    then, moved = _order(previous), []
+    for name, now in _order(current).items():
+        kept = [identifier for identifier in now if identifier in then.get(name, ())]
+        earlier = [identifier for identifier in then.get(name, ()) if identifier in kept]
+        blocks = difflib.SequenceMatcher(None, earlier, kept, autojunk=False).get_matching_blocks()
+        still = {identifier for block in blocks for identifier in kept[block.b:block.b + block.size]}
+        moved += [identifier for identifier in kept if identifier not in still]
     return {'added': [identifier for identifier in after if identifier not in before],
             'removed': [identifier for identifier in before if identifier not in after],
             'changed': [identifier for identifier in after
-                        if identifier in before and after[identifier] != before[identifier]]}
+                        if identifier in before and after[identifier] != before[identifier]],
+            'moved': moved}

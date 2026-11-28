@@ -1611,6 +1611,74 @@ class BehaviourGatewayTests(ScriptedCase):
         self.assertEqual(g_by_id['read_brightness.locked'], 'agreed')
         self.assertEqual(g_by_id['read_mode.ok'], 'agreed')
 
+    def test_condition_id_is_selected_once_before_row_state_condition_check(self):
+        seen = {}
+        replies = {b'ID?': b'DIMMER-1\n', b'M?': b'M:1\n', b'B?': b'B:55\n', b'B=55': b'OK\n'}
+        device = self.device(replies=replies, conditions=CATALOG)
+        real_answer = device._answer
+        def switching_answer(method, params):
+            out = real_answer(method, params)
+            if method == 'select_condition' and params.get('condition_id') == 'low':
+                device.replies[b'M?'] = b'M:0\n'
+            return out
+        device._answer = switching_answer
+        def do_interpret(worker):
+            worker.write('model.json', _dimmer_model())
+            worker.write('behaviour.json', _dimmer_behaviour())
+        def do_probe(worker):
+            Path(worker.task['context']['capabilities_output']).write_text(json.dumps(DIMMER_MAPPING), encoding='utf-8')
+            mdir = worker.task['context']['model_dir']
+            seen['res'] = worker.tool('interface_execute', model_dir=mdir, operation='set_brightness',
+                                      parameters={'brightness': 55}, row='set_brightness.ok', condition_id='low')
+        start = self.supplied(device, mission=copy.deepcopy(DIMMER_MISSION), effects=['read', 'write'], max_revisions=0)
+        result = self.run_with({'acquire': acquire, 'interpret': do_interpret, 'probe': do_probe,
+                                'ground': None, 'emit': None, 'reuse': None}, **start)
+        self.assertIs(result['uncertain_effect'], False)
+        self.assertIsInstance(seen['res'], dict, seen['res'])
+        self.assertIs(seen['res']['ok'], True, seen['res'])
+        self.assertEqual(seen['res']['row']['mark'], 'agreed', seen['res'])
+        self.assertEqual(device.sent('select_condition'),
+                         [{'condition_id': 'low', 'expected_session_id': device.session_id}])
+
+    def test_row_named_probe_run_defaults_n_to_one_and_refuses_n_gt_one(self):
+        seen = {}
+        replies = {b'ID?': b'DIMMER-1\n', b'M?': b'M:0\n'}
+        def do_probe(worker, device):
+            mdir = worker.task['context']['model_dir']
+            seen['default_n'] = worker.tool('probe_run', model_dir=mdir, operation='read_mode', row='read_mode.ok')
+            before_lines = list(device.lines)
+            seen['refused_n2'] = worker.tool('probe_run', model_dir=mdir, operation='read_mode',
+                                             n=2, row='read_mode.ok')
+            seen['sent_after_refusal'] = device.lines[len(before_lines):]
+        result, _ = self._run_dimmer(replies, do_probe)
+        self.assertIs(result['uncertain_effect'], False)
+        self.assertIsInstance(seen['default_n'], dict, seen['default_n'])
+        self.assertEqual(len(seen['default_n']['results']), 1, seen['default_n'])
+        self.assertEqual(seen['default_n']['row']['mark'], 'agreed', seen['default_n'])
+        self.assertIsInstance(seen['refused_n2'], ValueError, seen['refused_n2'])
+        self.assertIn('n=1', str(seen['refused_n2']))
+        self.assertEqual(seen['sent_after_refusal'], [])
+
+    def test_failed_effect_readback_marks_inconclusive_without_bogus_diff(self):
+        seen = {}
+        replies = {b'ID?': b'DIMMER-1\n', b'M?': b'M:0\n', b'B?': b'ERR:OFF\n', b'B=55': b'OK\n'}
+        def do_probe(worker, device):
+            mdir = worker.task['context']['model_dir']
+            seen['res'] = worker.tool('interface_execute', model_dir=mdir, operation='set_brightness',
+                                      parameters={'brightness': 55}, row='set_brightness.ok')
+            seen['status'] = worker.tool('behaviour_status')
+        result, _ = self._run_dimmer(replies, do_probe)
+        self.assertIs(result['uncertain_effect'], False)
+        self.assertIsInstance(seen['res'], dict, seen['res'])
+        self.assertIs(seen['res']['ok'], True, seen['res'])
+        self.assertEqual(seen['res']['row']['mark'], 'inconclusive', seen['res'])
+        self.assertIsNone(seen['res']['row']['effects'][0]['matched'])
+        self.assertTrue(seen['res']['row']['effects'][0].get('error'))
+        by_id = {r['id']: r for r in seen['status']['rows']}
+        self.assertEqual(by_id['set_brightness.ok']['checked'], 'not_tested')
+        probe_handoff = next(h for h in result['accepted_handoffs'] if h['stage'] == 'probe')
+        self.assertIsNone(probe_handoff['notes']['inline']['configurator']['device_diff'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -329,6 +329,101 @@ class BehaviourTableTests(unittest.TestCase):
         repaired = _replaced(assembled, {'read_mode': {**fragments['read_mode'], 'behaviour': updated_row}})
         self.assertEqual(repaired['behaviour.json']['operations']['read_mode']['rows'], updated_row)
 
+    def test_02_C_huge_integer_in_input_test_returns_defect_without_overflow(self):
+        from interface_runtime.behaviour import behaviour_check
+        model = toy_behaviour_model()
+        table = toy_behaviour_table()
+        table['operations']['set_level']['rows'][1]['when']['input'][0]['value'] = 10 ** 400
+        res = behaviour_check(model, table)
+        self.assertFalse(res['ok'])
+        self.assertTrue(any('when.input.0.value' in d['where'] for d in res['defects']), res)
+
+    def test_02_C_replay_parameters_must_reach_row_and_not_be_shadowed_by_input_row(self):
+        from interface_runtime.behaviour import behaviour_check
+        model = toy_behaviour_model()
+        # Case 1: set_level.low has when.input level < 10, but fixture supplies level=40.
+        bad_own = toy_behaviour_table()
+        bad_own['operations']['set_level']['rows'][1]['replies']['parameters'] = {'level': 40}
+        res_own = behaviour_check(model, bad_own)
+        self.assertFalse(res_own['ok'], res_own)
+        self.assertTrue(any('set_level.low' in d['where'] for d in res_own['defects']), res_own)
+        # Case 2: set_level.ok uses level=5, which is shadowed by earlier input-only row set_level.low (level < 10).
+        shadowed = toy_behaviour_table()
+        shadowed['operations']['set_level']['rows'][2]['replies']['parameters'] = {'level': 5}
+        res_shadow = behaviour_check(model, shadowed)
+        self.assertFalse(res_shadow['ok'], res_shadow)
+        self.assertTrue(any('set_level.ok' in d['where'] for d in res_shadow['defects']), res_shadow)
+
+    def test_02_C_uart_boot_wait_passes_offline_replay_and_clock_stays_local(self):
+        from unittest.mock import patch
+        from interface_runtime import transports as transport_module
+        from interface_runtime.behaviour import behaviour_check
+        model = toy_behaviour_model()
+        model['channel'] = {'type': 'uart', 'baudrate': 115200, 'boot': {'line_prefix': 'BOOT:', 'timeout_ms': 1000}}
+        table = toy_behaviour_table()
+        seen_time = []
+        real_monotonic = transport_module.time.monotonic
+        res = behaviour_check(model, table)
+        self.assertTrue(res['ok'], res)
+        # Also verify transport_module.time was never globally monkeypatched during replay.
+        orig_execute = __import__('interface_runtime.behaviour', fromlist=['execute']).execute
+        def spy_execute(*args, **kwargs):
+            seen_time.append(transport_module.time.monotonic is real_monotonic)
+            return orig_execute(*args, **kwargs)
+        with patch('interface_runtime.behaviour.execute', side_effect=spy_execute):
+            res2 = behaviour_check(model, table)
+        self.assertTrue(res2['ok'], res2)
+        self.assertTrue(seen_time and all(seen_time), 'replay globally patched transport_module.time')
+
+    def test_02_C3_interior_enum_overlap_across_split_literal_prefixes_is_detected(self):
+        from interface_runtime.behaviour import behaviour_check
+        model = toy_behaviour_model()
+        model['operations']['cmd_a'] = {
+            'effect': 'write',
+            'parameters': {'arg': {'type': 'string', 'enum': ['A', 'X', 'Z']}},
+            'outputs': {},
+            'steps': [_line_step([{'text': 'SET M'}, {'arg': 'arg', 'format': 'ascii'}, {'text': '\n'}],
+                                 'reply', max_lines=1, end='OK')],
+        }
+        model['operations']['cmd_b'] = {
+            'effect': 'write',
+            'parameters': {'arg': {'type': 'string', 'enum': ['A', 'MX', 'Z']}},
+            'outputs': {},
+            'steps': [
+                _line_step([{'text': 'SET '}, {'arg': 'arg', 'format': 'ascii'}, {'text': '\n'}],
+                           'r1', max_lines=1, end='OK'),
+                _line_step([{'text': 'GO\n'}], 'r2', max_lines=1, end='OK'),
+            ],
+        }
+        model['provenance'].extend([
+            {'item': 'operations.cmd_a', 'source': 'toy'},
+            {'item': 'operations.cmd_b', 'source': 'toy'},
+        ])
+        table = toy_behaviour_table()
+        table['operations']['cmd_a'] = {'rows': [{
+            'id': 'cmd_a.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
+            'replies': {'parameters': {'arg': 'A'}, 'steps': [{'lines': ['OK']}]},
+            'evidence_refs': ['0x1'], 'description': 'A.',
+        }]}
+        table['operations']['cmd_b'] = {'rows': [{
+            'id': 'cmd_b.ok', 'when': {}, 'answer': 'accepts', 'effect': [],
+            'replies': {'parameters': {'arg': 'A'}, 'steps': [{'lines': ['OK']}, {'lines': ['OK']}]},
+            'evidence_refs': ['0x2'], 'description': 'B.',
+        }]}
+        res = behaviour_check(model, table)
+        self.assertFalse(res['ok'], res)
+        self.assertTrue(any('cmd_b' in d['where'] and 'cmd_a' in d['what'] for d in res['defects']), res)
+
+    def test_02_E_diff_tables_tolerates_malformed_non_list_rows(self):
+        import copy
+        from interface_runtime.behaviour import diff_tables
+        prev = toy_behaviour_table()
+        cur = copy.deepcopy(prev)
+        cur['operations']['set_level'] = {'rows': 42}
+        diff = diff_tables(prev, cur)
+        self.assertEqual(diff['removed'], ['set_level.low', 'set_level.ok', 'set_level.running'])
+        self.assertEqual(diff['added'], [])
+
 
 if __name__ == '__main__':
     unittest.main()

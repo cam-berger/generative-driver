@@ -5325,6 +5325,131 @@ class BehaviourLedgerAndDiffTests(unittest.TestCase):
         self.assertEqual(changes, {'added': ['read_mode.alt'], 'removed': ['set_level.low'],
                                    'changed': ['set_level.ok']})
 
+    def test_02_E_carry_ledger_matches_table_digest_and_skips_dropped_table(self):
+        import copy
+        from generative_driver.behaviour_ledger import carry_ledger, compute_ledger
+        from generative_driver.integrity import digest
+        model, table_v1 = self._fixtures()
+        table_v2 = copy.deepcopy(table_v1)
+        table_v2['operations']['read_mode']['rows'][0]['description'] = 'Updated description.'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            m1, m2, m3 = root / 'm1', root / 'm2', root / 'm3'
+            for d in (m1, m2, m3):
+                d.mkdir()
+                (d / 'model.json').write_text(json.dumps(model), encoding='utf-8')
+            (m1 / 'behaviour.json').write_text(json.dumps(table_v1), encoding='utf-8')
+            (m2 / 'behaviour.json').write_text(json.dumps(table_v2), encoding='utf-8')
+            model_sha = digest(m1 / 'model.json')
+            sha_v1 = digest(m1 / 'behaviour.json')
+            sha_v2 = digest(m2 / 'behaviour.json')
+            ledger_v1 = compute_ledger(model, table_v1, model_sha=model_sha, table_sha=sha_v1,
+                                       events=[], assignment={'inputs': {str(m1): digest(m1)}}, accepted=[])
+            interp_v1 = {'stage': 'interpret', 'artifacts': [{'path': str(m1), 'sha256': digest(m1)}]}
+            probe_v1 = {'stage': 'probe', 'notes': {'inline': {'configurator': {'behaviour': ledger_v1}}}}
+            # Same model.json with a revised behaviour.json must not reuse v1's ledger.
+            self.assertIsNone(carry_ledger([interp_v1, probe_v1], m2))
+            # A later interpret revision that dropped behaviour.json must not borrow v1's ledger either.
+            interp_v3 = {'stage': 'interpret', 'artifacts': [{'path': str(m3), 'sha256': digest(m3)}]}
+            self.assertIsNone(carry_ledger([interp_v1, probe_v1, interp_v3], m3))
+            # Once v2 has its own probe ledger, carry_ledger returns v2's ledger.
+            ledger_v2 = compute_ledger(model, table_v2, model_sha=model_sha, table_sha=sha_v2,
+                                       events=[], assignment={'inputs': {str(m2): digest(m2)}}, accepted=[])
+            interp_v2 = {'stage': 'interpret', 'artifacts': [{'path': str(m2), 'sha256': digest(m2)}]}
+            probe_v2 = {'stage': 'probe', 'notes': {'inline': {'configurator': {'behaviour': ledger_v2}}}}
+            carried = carry_ledger([interp_v1, probe_v1, interp_v2, probe_v2], m2)
+            self.assertIsNotNone(carried)
+            self.assertEqual(carried['table']['sha256'], sha_v2)
+
+    def test_02_F_device_diff_tolerates_malformed_table_entry_and_when_input(self):
+        from generative_driver.configurator import _device_diff
+        _, table = self._fixtures()
+        table['operations']['set_level'] = ['not-a-dict']
+        table['operations']['read_mode'] = {'rows': [{'id': 'read_mode.bad', 'when': {'input': 'bad'},
+                                                       'answer': 'rejects'}]}
+        assignment = {'stage': 'probe', 'inputs': {'/tmp/model': 'model-sha'}}
+        ev1 = self._rejected_event('21', 'model-sha', 'set_level', parameters={'level': 40})
+        ev2 = self._rejected_event('22', 'model-sha', 'read_mode')
+        diff = _device_diff([ev1, ev2], assignment, table=table)
+        self.assertEqual(len(diff), 2, diff)
+
+
+class GenericBehaviourGatewayTests(unittest.TestCase):
+    """Generic-run gateway safeguards for snapshot verification and effect-readback interruption."""
+
+    def _run_generic_probe(self, replies, probe_work):
+        from generative_driver import integrity
+        from input_path_fixtures import RunCase
+        from line_device import line_device
+        from test_behaviour_table import toy_behaviour_model, toy_behaviour_table
+        case = RunCase('__init__')
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        model = toy_behaviour_model()
+        table = toy_behaviour_table()
+        def do_interpret(worker):
+            worker.write('model.json', model)
+            worker.write('behaviour.json', table)
+        with line_device(replies) as binding:
+            result = case.run_with(
+                {'interpret': do_interpret, 'probe': probe_work, 'ground': None, 'emit': None, 'reuse': None},
+                binding=binding, effects=['read', 'write'], max_revisions=0,
+            )
+            return result, case
+
+    def test_02_D_row_call_reads_verified_snapshot_and_status_refuses_tampered_workspace(self):
+        from unittest.mock import patch
+        from generative_driver import configurator as cfg_module
+        seen = {}
+        replies = {b'ID': b'TOY-BEHAV\nREADY\n', b'MODE?': b'MODE:0\nREADY\n',
+                   b'LEVEL?': b'LEVEL:40\nREADY\n', b'SET 40': b'SET DONE\n'}
+        real_copy = cfg_module._copy_model
+        def do_probe(worker):
+            mdir = next(p for p in worker.task['inputs'] if (Path(p) / 'model.json').is_file())
+            def copy_then_tamper(source, target):
+                real_copy(source, target)
+                # Simulate workspace mutation immediately after the configurator copied model_dir.
+                (Path(source) / 'behaviour.json').write_text('{"schema":"interface-behaviour/1","operations":{}}',
+                                                             encoding='utf-8')
+            with patch.object(cfg_module, '_copy_model', side_effect=copy_then_tamper):
+                seen['call'] = worker.tool('interface_execute', model_dir=mdir, operation='read_mode',
+                                           row='read_mode.ok')
+            # Now workspace behaviour.json is tampered; behaviour_status must refuse it rather than read it.
+            seen['status'] = worker.tool('behaviour_status')
+        self._run_generic_probe(replies, do_probe)
+        self.assertIsInstance(seen['call'], dict, seen['call'])
+        self.assertIs(seen['call']['ok'], True, seen['call'])
+        self.assertEqual(seen['call']['row']['mark'], 'agreed', seen['call'])
+        self.assertIsInstance(seen['status'], ValueError, seen['status'])
+        self.assertIn('recorded hash', str(seen['status']))
+
+    def test_02_D_unfinished_effect_readback_reconciles_succeeded_write(self):
+        from unittest.mock import patch
+        from generative_driver import configurator as cfg_module, tool_process
+        seen = {}
+        replies = {b'ID': b'TOY-BEHAV\nREADY\n', b'MODE?': b'MODE:0\nREADY\n',
+                   b'LEVEL?': b'LEVEL:40\nREADY\n', b'SET 40': b'SET DONE\n'}
+        real_kit_tool = cfg_module.Controller._kit_tool
+        def kit_tool_interrupt_readback(ctrl, call_tool, name, arguments, **kwargs):
+            if name == 'interface_execute' and arguments.get('operation') == 'read_level':
+                raise tool_process.Unfinished('interface_execute', 'timed_out')
+            return real_kit_tool(ctrl, call_tool, name, arguments, **kwargs)
+        def do_probe(worker):
+            mdir = next(p for p in worker.task['inputs'] if (Path(p) / 'model.json').is_file())
+            with patch.object(cfg_module.Controller, '_kit_tool', kit_tool_interrupt_readback):
+                seen['res'] = worker.tool('interface_execute', model_dir=mdir, operation='set_level',
+                                          parameters={'level': 40}, row='set_level.ok')
+            seen['uncertain'] = worker.controller.dispatch_record.uncertain(worker.identity['run_id'], kind='run')
+        result, case = self._run_generic_probe(replies, do_probe)
+        self.assertIsInstance(seen['res'], dict, seen['res'])
+        self.assertIs(seen['res']['ok'], True, seen['res'])
+        self.assertEqual(seen['res'].get('row', {}).get('mark'), 'inconclusive', seen['res'])
+        self.assertIs(seen['uncertain'], False)
+        self.assertIs(result['uncertain_effect'], False)
+        finished = [e['data'] for e in case.events('tool.finished') if e['data'].get('name') == 'interface_execute']
+        self.assertTrue(any(f.get('ok') is True and f.get('effects_reconciled') is True for f in finished), finished)
+        self.assertEqual(case.events('tool.abandoned'), [])
+
 
 if __name__ == '__main__':
     unittest.main()

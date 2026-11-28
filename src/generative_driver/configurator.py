@@ -55,20 +55,21 @@ USB_SELECTING = ('acquire_classify', 'acquire_selfdescription')
 # The tool that imports a document passed with the run reads only the acquire workspace's inputs folder, which the
 # configurator names: a worker names a file in it (07-B1).
 DOCUMENT_IMPORT = 'acquire_document'
-PROBE_OBJECTIVE = ('Call behaviour_status first. Name the row on every device call. Test each row of a read '
-                   'operation and each accepts row of a write once; then stop. List rows you could not reach under '
-                   'unresolved, with the reason. Never send a write to provoke a rejection or silence. When a row '
-                   'condition is not met (condition_not_met), bring the device to the row\'s condition with the '
-                   'operations the model has, or test another row. Goal: ')
+PROBE_OBJECTIVE = ('Call behaviour_status first. When a behaviour table is present, name the row on every device call '
+                   '(omit row when no table is assigned), test each row of a read operation and each accepts row of a '
+                   'write once; then stop. List rows you could not reach under unresolved, with the reason. Never send '
+                   'a write to provoke a rejection or silence. When a row condition is not met (condition_not_met), '
+                   'bring the device to the row\'s condition with the operations the model has, or test another row. '
+                   'Goal: ')
 GROUND_OBJECTIVE = ('Test the meanings the interpreted model gives the device: units, scaling and the effects of its '
-                    'operations. Call behaviour_status first. Name the row on every device call. Test each row of a '
-                    'read operation and each accepts row of a write once; then stop. List rows you could not reach '
-                    'under unresolved, with the reason. Never send a write to provoke a rejection or silence. When a '
-                    'row condition is not met, bring the device to the row\'s condition with the operations the model '
-                    'has, or test another row. Run the model on the device with probe_run and interface_execute '
-                    'through the configurator-owned connection, compare the outputs with the probe records and with '
-                    'operator observations where given, and report what the device did that the model did not '
-                    'predict. Goal: ')
+                    'operations. Call behaviour_status first. When a behaviour table is present, name the row on every '
+                    'device call (omit row when no table is assigned), test each row of a read operation and each '
+                    'accepts row of a write once; then stop. List rows you could not reach under unresolved, with the '
+                    'reason. Never send a write to provoke a rejection or silence. When a row condition is not met, '
+                    'bring the device to the row\'s condition with the operations the model has, or test another row. '
+                    'Run the model on the device with probe_run and interface_execute through the configurator-owned '
+                    'connection, compare the outputs with the probe records and with operator observations where '
+                    'given, and report what the device did that the model did not predict. Goal: ')
 
 
 # A run on a supplied device is observed without truth: it completes awaiting its client's verdict after the run.
@@ -507,7 +508,8 @@ def _device_diff(events, assignment, contracts=None, writers=None, *, table=None
         return samples[0].get('operation') if samples and isinstance(samples[0].get('operation'), str) else None
     def predicted_rows(operation, answer, event, row_info):
         ops = table.get('operations') if isinstance(table, dict) else None
-        rows = (ops.get(operation) or {}).get('rows') if isinstance(ops, dict) else None
+        op_entry = ops.get(operation) if isinstance(ops, dict) else None
+        rows = op_entry.get('rows') if isinstance(op_entry, dict) else None
         if not isinstance(rows, list):
             return []
         args = event.get('arguments') if isinstance(event.get('arguments'), dict) else {}
@@ -515,9 +517,9 @@ def _device_diff(events, assignment, contracts=None, writers=None, *, table=None
         false_ids = set(row_info.get('false_rows') or ()) if isinstance(row_info, dict) else set()
         matched = []
         for row in rows:
-            if not isinstance(row, dict) or row.get('answer') != answer:
+            if not isinstance(row, dict) or not isinstance(row.get('id'), str) or row.get('answer') != answer:
                 continue
-            if row.get('id') in false_ids:
+            if row['id'] in false_ids:
                 continue
             if not input_holds(row, params):
                 continue
@@ -2916,7 +2918,11 @@ class Controller:
         # The configurator validates each assigned model itself, on a copy in its own run directory, so that it
         # validates the bytes it has just hashed: a model that fails validation goes back to interpret whether or not
         # the worker ran it. (The runtime refuses such a model before opening the device.)
+        from . import behaviour_ledger
         contracts = {}
+        assigned_model_dir = parsed_model = None
+        table = table_sha = model_file_sha = table_error = None
+        device_first_mode = False
         for raw, expected in (assignment.get('inputs') or {}).items():
             if not (Path(raw) / 'model.json').is_file():
                 continue
@@ -2926,6 +2932,15 @@ class Controller:
                 shutil.copytree(raw, model)
                 if digest(model) != expected:
                     return changed('Assigned model differs from its recorded hash: ' + raw)
+                if assigned_model_dir is None:
+                    assigned_model_dir = raw
+                    try:
+                        parsed_model = json.loads((model / 'model.json').read_text(encoding='utf-8'))
+                    except (OSError, ValueError):
+                        parsed_model = None
+                    table, table_sha, model_file_sha, table_error = behaviour_ledger.find_assigned_table(
+                        accepted, model)
+                    device_first_mode = behaviour_ledger.is_device_first(accepted, model)
                 validation = self._check_tool(call_tool, run_dir.name, stage, 'model_validate',
                                               {'run_dir': str(scratch), 'model_dir': str(model)})
             contracts[raw] = _replaced(validation, [(str(model), raw)])
@@ -2956,23 +2971,10 @@ class Controller:
             records.append({'name':Path(path).name,'sha256':sha,'dispatch_id':event.get('dispatch_id'),
                             'model_sha256':(event.get('argument_sha256') or {}).get('model_dir')})
         # Behaviour table check (on probe) and ledger (on probe and ground), from the configurator's own records.
-        from . import behaviour_ledger
-        assigned_model_dir = next((raw for raw in contracts), None)
-        parsed_model = None
-        if assigned_model_dir is not None:
-            try:
-                parsed_model = json.loads((Path(assigned_model_dir) / 'model.json').read_text(encoding='utf-8'))
-            except (OSError, ValueError):
-                parsed_model = None
-        table, table_sha, model_file_sha, table_error = (
-            behaviour_ledger.find_assigned_table(accepted, assigned_model_dir)
-            if assigned_model_dir is not None else (None, None, None, None)
-        )
         behaviour_diff, open_questions, checked_rows = [], [], None
         if stage == 'probe' and parsed_model is not None:
             from interface_runtime.engine import validate_model
-            skip_missing = (table is None and table_error is None
-                            and behaviour_ledger.is_device_first(accepted, assigned_model_dir))
+            skip_missing = table is None and table_error is None and device_first_mode
             if not skip_missing and (table is None or table_error is not None or validate_model(parsed_model)['ok']):
                 bcheck = behaviour_ledger.check_probe_behaviour(parsed_model, table, accepted, table_error=table_error)
                 checks.append(bcheck['check'])
@@ -3325,6 +3327,11 @@ class Controller:
         if row_requested and (name not in ('interface_execute', 'probe_run') or assignment['stage'] not in ('probe', 'ground')
                 or arguments.get('replay') or not isinstance(row_id, str) or not row_id.strip()):
             raise ValueError('row must name a behaviour row on a live probe or ground call')
+        if row_requested and name == 'probe_run':
+            if arguments.get('n') is None:
+                arguments['n'] = 1
+            elif type(arguments['n']) is not int or arguments['n'] != 1:
+                raise ValueError('Row-named probe_run requires n=1: ' + repr(arguments['n']))
         if {'run_dir','binding','allow_effects','bus_url','allow_reset','port'} & arguments.keys():
             raise ValueError('Connection, output directory and effect grants are configurator-owned')
         if name in USB_SELECTING and {'address', 'serial_number'} & arguments.keys():
@@ -3471,6 +3478,7 @@ class Controller:
                 late = "The run's budget ran out" if passed == 'budget' else "The call's deadline passed"
                 raise ValueError(late + ' before it was dispatched; nothing was dispatched')
         row_ctx = row_cond = run_observation = None
+        condition_selected = False
         if row_requested:
             row_ctx = self._prepare_row_call(run, assignment, arguments, row_id)
             in_time(None)
@@ -3498,6 +3506,9 @@ class Controller:
             from . import behaviour_ledger
             from .device_client import DeviceUnavailable
             try:
+                if condition_id is not None and device is not None:
+                    device.select_condition(condition_id, (progress.get('device') or {}).get('session_id'))
+                    condition_selected = True
                 row_cond = behaviour_ledger.evaluate_row_condition(
                     row_ctx['table'], row_ctx['operation'], row_id, row_ctx['parameters'], run_observation)
             except DeviceUnavailable as error:
@@ -3544,7 +3555,8 @@ class Controller:
         undispatched = False
         if device is not None:
             result, undispatched = self._device_call(run, assignment, name, arguments, device, invoke,
-                condition_id=condition_id, expected_session_id=(progress.get('device') or {}).get('session_id'))
+                condition_id=None if condition_selected else condition_id,
+                expected_session_id=(progress.get('device') or {}).get('session_id'))
         else:
             result = self._kit_tool(call_tool, name, arguments, run_id=run['id'], stage=assignment['stage'],
                                     limits=limits)
@@ -3582,9 +3594,18 @@ class Controller:
         if assigned_model_dir is None:
             result = {'ok': True, **empty, 'reason': 'No assigned model for this stage'}
         else:
-            parsed_model = _model_json(Path(assigned_model_dir) / 'model.json')
-            table, table_sha, model_file_sha, table_error = behaviour_ledger.find_assigned_table(
-                accepted, assigned_model_dir)
+            expected_sha = (assignment.get('inputs') or {}).get(assigned_model_dir)
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as copied:
+                snapshot = Path(copied) / Path(assigned_model_dir).name
+                try:
+                    _copy_model(assigned_model_dir, snapshot)
+                except OSError as exc:
+                    raise IntegrityError('Assigned model cannot be read: ' + assigned_model_dir) from exc
+                if expected_sha is not None and digest(snapshot) != expected_sha:
+                    raise IntegrityError('Assigned model differs from its recorded hash: ' + assigned_model_dir)
+                parsed_model = _model_json(snapshot / 'model.json')
+                table, table_sha, model_file_sha, table_error = behaviour_ledger.find_assigned_table(
+                    accepted, snapshot)
             from interface_runtime.engine import validate_model
             if table is None or table_sha is None or model_file_sha is None:
                 result = {'ok': True, **{**empty, 'model_sha256': model_file_sha},
@@ -3630,7 +3651,7 @@ class Controller:
         with self._db() as db:
             accepted = [json.loads(r['payload']) for r in db.execute(
                 'SELECT payload FROM handoffs WHERE run_id=? ORDER BY created', (run['id'],))]
-        table, _, _, table_error = behaviour_ledger.find_assigned_table(accepted, assigned_model_dir)
+        table, _, _, table_error = behaviour_ledger.find_assigned_table(accepted, model_dir)
         if table is None:
             raise ValueError(table_error or 'No behaviour table is assigned to this model')
         row_op, row_def = find_row(table, row_id)
@@ -3657,42 +3678,54 @@ class Controller:
         from interface_runtime.faults import classify_failure
         from . import behaviour_ledger
         from .device_client import DeviceUnavailable
-        sample = result
         if name == 'probe_run' and isinstance(result.get('results'), list) and result['results']:
-            sample = result['results'][-1]
-        if not isinstance(sample, dict):
+            samples = [item for item in result['results'] if isinstance(item, dict)]
+        elif isinstance(result, dict):
+            samples = [result]
+        else:
             return result
-        ran = sample.get('ok') is True or (
-            sample.get('transport_open_attempted') is True and classify_failure(sample) == 'model'
-        )
-        if not ran:
+        ran_samples = [
+            item for item in samples
+            if item.get('ok') is True or (
+                item.get('transport_open_attempted') is True and classify_failure(item) == 'model'
+            )
+        ]
+        if not ran_samples:
             return result
         row_def = row_ctx['row']
-        actual_answer = read_answer(row_ctx['operation'], sample)
+        answers = [read_answer(row_ctx['operation'], item) for item in ran_samples]
+        disagreed = [ans for ans in answers if ans != row_def['answer']]
+        actual_answer = disagreed[0] if disagreed else answers[-1]
         effects_out = []
-        if actual_answer == row_def['answer']:
-            if row_def['answer'] == 'accepts':
-                try:
-                    effects_out, all_matched = behaviour_ledger.evaluate_row_effects(
-                        row_def, row_ctx['parameters'], run_observation)
-                except DeviceUnavailable as error:
-                    self.log.error(error, tool=name, run_id=run['id'], stage=assignment['stage'])
-                    self._event(run['id'], 'device.unavailable', {
-                        'stage': assignment['stage'], 'assignment_id': assignment['id'],
-                        'name': name, 'phase': 'after', 'reason': str(error),
-                    })
-                    return result
-                mark = 'agreed' if all_matched else 'differed'
-            else:
-                mark = 'agreed'
-        else:
+        extra = {}
+        if disagreed:
             mark = 'differed'
+        elif len(ran_samples) < len(samples):
+            mark = 'inconclusive'
+        elif row_def['answer'] == 'accepts':
+            try:
+                effects_out, mark = behaviour_ledger.evaluate_row_effects(
+                    row_def, row_ctx['parameters'], run_observation)
+            except DeviceUnavailable as error:
+                self.log.error(error, tool=name, run_id=run['id'], stage=assignment['stage'])
+                self._event(run['id'], 'device.unavailable', {
+                    'stage': assignment['stage'], 'assignment_id': assignment['id'],
+                    'name': name, 'phase': 'after', 'reason': str(error),
+                })
+                return result
+            except tool_process.Unfinished as error:
+                self.log.abandoned(error, run_id=run['id'], stage=assignment['stage'], step='effect_readback')
+                mark = 'inconclusive'
+                extra['error'] = str(error)
+        else:
+            mark = 'agreed'
         row_payload = {
             'id': row_def['id'],
             'condition': cond['condition'],
             'answer': actual_answer,
             'effects': effects_out,
             'mark': mark,
+            **extra,
             **({'false_rows': cond['false_rows']} if cond.get('false_rows') else {}),
         }
         return {**result, 'row': row_payload}

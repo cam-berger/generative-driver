@@ -323,19 +323,79 @@ def compute_ledger(model, table, *, model_sha, table_sha, events, assignment, ac
     }
 
 
+def _expected_table_sha(accepted, model_dir, model_sha):
+    """Resolve `(resolved, table_sha)` for `model_dir` so `carry_ledger` matches both model and table digests."""
+    original_sha = None
+    if model_dir is not None:
+        mdir = Path(model_dir)
+        local_table = mdir / 'behaviour.json'
+        if local_table.is_file():
+            return True, digest(local_table)
+        adapt_file = mdir / 'adaptation.json'
+        if adapt_file.is_file():
+            try:
+                original_sha = json.loads(adapt_file.read_text(encoding='utf-8')).get('original_model_sha256')
+            except (OSError, ValueError):
+                original_sha = None
+    if original_sha is None and model_sha is not None:
+        for handoff in reversed(accepted or ()):
+            if handoff.get('stage') not in ('probe', 'ground'):
+                continue
+            found_model = _artifact_file(handoff, 'model.json')
+            if found_model is None:
+                continue
+            h_model_sha = found_model[1] or digest(found_model[0])
+            if h_model_sha != model_sha:
+                continue
+            found_adapt = _artifact_file(handoff, 'adaptation.json')
+            if found_adapt is not None:
+                try:
+                    original_sha = json.loads(found_adapt[0].read_text(encoding='utf-8')).get('original_model_sha256')
+                except (OSError, ValueError):
+                    original_sha = None
+            break
+    target_sha = original_sha or model_sha
+    for handoff in reversed(accepted or ()):
+        if handoff.get('stage') != 'interpret':
+            continue
+        bound = _configurator_notes(handoff).get('behaviour_table')
+        found_model = _artifact_file(handoff, 'model.json')
+        handoff_model_sha = bound.get('model_sha256') if isinstance(bound, dict) else None
+        if handoff_model_sha is None and found_model is not None:
+            handoff_model_sha = found_model[1] or digest(found_model[0])
+        if target_sha is not None and handoff_model_sha is not None and handoff_model_sha != target_sha:
+            continue
+        found = _artifact_file(handoff, 'behaviour.json')
+        if found is None:
+            return True, None
+        expected_sha = bound.get('sha256') if isinstance(bound, dict) else found[1]
+        return True, expected_sha or digest(found[0])
+    return False, None
+
+
 def carry_ledger(accepted, model_dir=None):
-    """Carry the latest matching ledger onto `emit` when the emitted model matches its digest."""
+    """Carry the latest matching ledger onto `emit` when both model and behaviour table digests match."""
     model_sha = None
     if model_dir is not None:
         mfile = Path(model_dir) / 'model.json'
         if mfile.is_file():
             model_sha = digest(mfile)
+    resolved, expected_table_sha = _expected_table_sha(accepted, model_dir, model_sha)
+    if resolved and expected_table_sha is None:
+        return None
     for handoff in reversed(accepted or ()):
         if handoff.get('stage') not in ('probe', 'ground', 'emit'):
             continue
         ledger = _configurator_notes(handoff).get('behaviour')
-        if isinstance(ledger, dict) and (model_sha is None or ledger.get('model_sha256') == model_sha):
-            return copy.deepcopy(ledger)
+        if not isinstance(ledger, dict):
+            continue
+        if model_sha is not None and ledger.get('model_sha256') != model_sha:
+            continue
+        if expected_table_sha is not None:
+            table_info = ledger.get('table')
+            if not isinstance(table_info, dict) or table_info.get('sha256') != expected_table_sha:
+                continue
+        return copy.deepcopy(ledger)
     return None
 
 
@@ -484,13 +544,19 @@ def evaluate_row_condition(table, operation, row_id, parameters, run_observation
 
 
 def evaluate_row_effects(row_def, parameters, run_observation):
-    """Run each `effect` observation of `row_def` afresh and compare with `becomes`."""
+    """Run each `effect` observation of `row_def` afresh and return `(results, status)`.
+
+    `status` is `'agreed'` when every observation succeeded and matched `becomes`, `'differed'` when any
+    observation succeeded with a different value, and `'inconclusive'` when no observation contradicted `becomes`
+    but at least one readback failed or was unavailable.
+    """
     effects = row_def.get('effect') or ()
     if not effects:
-        return [], True
+        return [], 'agreed'
     obs_cache = {}
     results = []
-    all_matched = True
+    any_mismatch = False
+    any_unavailable = False
     params = parameters or {}
     for eff in effects:
         obs = eff['observation']
@@ -507,12 +573,13 @@ def evaluate_row_effects(row_def, parameters, run_observation):
             matched = values_equal(actual, expected)
             results.append({'observation': copy.deepcopy(obs), 'expected': expected,
                             'actual': actual, 'matched': matched})
+            if not matched:
+                any_mismatch = True
         else:
             err = res.get('error') if isinstance(res, dict) else res
             msg = err.get('message') if isinstance(err, dict) else str(err)
-            matched = False
+            any_unavailable = True
             results.append({'observation': copy.deepcopy(obs), 'expected': expected,
-                            'actual': None, 'matched': False, 'error': msg})
-        if not matched:
-            all_matched = False
-    return results, all_matched
+                            'actual': None, 'matched': None, 'error': msg})
+    status = 'differed' if any_mismatch else ('inconclusive' if any_unavailable else 'agreed')
+    return results, status

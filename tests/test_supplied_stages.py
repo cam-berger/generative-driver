@@ -653,6 +653,10 @@ class BehaviourBriefTests(StageCase):
                 self.assertIn('unresolved', text)
                 self.assertIn('never send a write to provoke a rejection or silence', text.lower())
                 self.assertIn('condition is not met', text.lower())
+                self.assertIn('when a behaviour table is present', text.lower())
+                self.assertIn('omit row', text.lower())
+        # Supplied probe brief asks for probe_run with n=1 on at least one reachable accepts row for emit.
+        self.assertIn('probe_run with n=1', probe_obj)
 
 
 if __name__ == '__main__':

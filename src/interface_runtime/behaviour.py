@@ -7,11 +7,8 @@ device and reads no truth.
 import copy
 import math
 import struct
-from types import SimpleNamespace
-from unittest.mock import patch
 
 from . import checks, meanings
-from . import transports as transport_module
 from .engine import (
     _FORMATS,
     _LENGTH_FORMATS,
@@ -51,7 +48,10 @@ def _is_row_id(value):
 
 
 def _is_finite_number(value):
-    return type(value) in (int, float) and math.isfinite(value)
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _is_even_hex(value):
@@ -404,7 +404,19 @@ def _build_phase_script(op, row, parameters, usb):
     return script
 
 
-def _replay_row(model, op_name, row, identity_row):
+class _BehaviourStream(ScriptedStream):
+    """Scripted stream with a transport-local monotonic clock and optional UART boot line."""
+
+    def __call__(self, channel, binding):
+        handle = super().__call__(channel, binding)
+        handle.monotonic = lambda: 0.0
+        boot = channel.get('boot') if channel.get('type') == 'uart' else None
+        if isinstance(boot, dict) and isinstance(boot.get('line_prefix'), str):
+            handle.buffer.extend((boot['line_prefix'] + '\n').encode('utf-8'))
+        return handle
+
+
+def _replay_row(model, op_name, row, identity_row, earlier_rows=()):
     """Run `row`'s predicted replies through the real engine over qualification's scripted transport."""
     identity = model['identity']['operation']
     usb = model['channel']['type'] == 'usb'
@@ -412,17 +424,22 @@ def _replay_row(model, op_name, row, identity_row):
     parameters = row['replies'].get('parameters')
     if parameters is None:
         parameters = {} if not op['parameters'] else default_parameters(op['parameters'])
+    if not input_holds(row, parameters):
+        return False, f'row {row["id"]} replay parameters do not satisfy its own input condition'
+    for earlier in earlier_rows:
+        ewhen = earlier.get('when') or {}
+        if not ewhen.get('state') and not ewhen.get('unobservable') and input_holds(earlier, parameters):
+            return False, f'row {row["id"]} replay parameters are shadowed by earlier row {earlier["id"]}'
     script = []
     if op_name != identity:
         script.extend(_build_phase_script(model['operations'][identity], identity_row, {}, usb))
     script.extend(_build_phase_script(op, row, parameters, usb))
     if model['channel']['type'] in STREAM_CHANNELS or usb:
-        source = ScriptedStream(script, 0)
+        source = _BehaviourStream(script, 0)
     else:
         source = _ExactScriptedTransport(script)
-    with patch.object(transport_module, 'time', SimpleNamespace(monotonic=lambda: 0.0)):
-        result = execute(model, op_name, parameters, transport_factory=source, delay_fn=lambda _: None,
-                         allow_effects=('write', 'actuate', 'reset'))
+    result = execute(model, op_name, parameters, transport_factory=source, delay_fn=lambda _: None,
+                     allow_effects=('write', 'actuate', 'reset'))
     actual = read_answer(op_name, result)
     id_ok = True if op_name == identity else result.get('identity_verified') is True
     expected = row['answer']
@@ -580,22 +597,96 @@ def _setup_compatible(setup_a, params_a, setup_b, params_b):
     return True
 
 
-def _sample_arg_sets(params):
-    """A couple of valid parameter assignments (minimum/first and maximum/last) for overlap checks."""
+def _sample_arg_sets(params, limit=128):
+    """Valid parameter assignments (bounds, all enum values up to `limit`, and interior numbers) for overlap checks."""
     if not params:
         return [{}]
-    low, high = {}, {}
+    choices = {}
     for name, spec in params.items():
         if spec['type'] == 'bytes':
-            low[name] = '00' * spec['min_length']
-            high[name] = '00' * spec['max_length']
+            vals = ['00' * spec['min_length']]
+            if spec['max_length'] != spec['min_length']:
+                vals.append('00' * spec['max_length'])
         elif spec['type'] == 'string':
-            low[name] = spec['enum'][0]
-            high[name] = spec['enum'][-1]
+            vals = list(spec['enum'][:limit])
+        elif spec['type'] == 'integer':
+            lo, hi = spec['minimum'], spec['maximum']
+            vals = [lo]
+            for cand in (lo + 1, 0, (lo + hi) // 2, hi - 1, hi):
+                if lo <= cand <= hi and cand not in vals:
+                    vals.append(cand)
         else:
-            low[name] = spec['minimum']
-            high[name] = spec['maximum']
-    return [low] if low == high else [low, high]
+            lo, hi = spec['minimum'], spec['maximum']
+            vals = [lo]
+            for cand in (0.0, (lo + hi) / 2.0, hi):
+                if lo <= cand <= hi and cand not in vals:
+                    vals.append(cand)
+        choices[name] = vals
+    low = {name: vals[0] for name, vals in choices.items()}
+    high = {name: vals[-1] for name, vals in choices.items()}
+    out = [low]
+    if high != low:
+        out.append(high)
+    # Single-parameter sweeps across both base assignments catch every interior enum/number choice.
+    for base in (low, high):
+        for name, vals in choices.items():
+            for val in vals:
+                if len(out) >= limit:
+                    return out
+                cand = {**base, name: val}
+                if cand not in out:
+                    out.append(cand)
+    return out
+
+
+def _leading_literal(parts):
+    """Return `(literal_bytes, next_part_index)` for the literal prefix of `parts`."""
+    chunks = []
+    idx = 0
+    while idx < len(parts):
+        part = parts[idx]
+        if 'hex' in part:
+            chunks.append(bytes.fromhex(part['hex']))
+        elif 'text' in part:
+            chunks.append(part['text'].encode('utf-8'))
+        else:
+            break
+        idx += 1
+    return b''.join(chunks), idx
+
+
+def _guided_prefix_samples(tx_short, params_short, tx_long):
+    """Generate samples of `params_short` whose leading argument begins with the extra literal suffix of `tx_long`."""
+    lit_short, idx_short = _leading_literal(tx_short)
+    lit_long, _ = _leading_literal(tx_long)
+    if not lit_long.startswith(lit_short) or len(lit_long) == len(lit_short) or idx_short >= len(tx_short):
+        return []
+    part = tx_short[idx_short]
+    if 'arg' not in part or part.get('format') != 'ascii':
+        return []
+    suffix = lit_long[len(lit_short):]
+    try:
+        suffix_text = suffix.decode('ascii')
+    except UnicodeDecodeError:
+        return []
+    pname = part['arg']
+    pspec = params_short[pname]
+    base = default_parameters(params_short)
+    candidates = []
+    if pspec['type'] == 'string':
+        for choice in pspec['enum']:
+            if choice.startswith(suffix_text):
+                candidates.append({**base, pname: choice})
+    elif pspec['type'] == 'integer':
+        lo, hi = pspec['minimum'], pspec['maximum']
+        for pad in ('', '0', '1', '00'):
+            try:
+                val = int(suffix_text + pad)
+            except ValueError:
+                continue
+            if lo <= val <= hi and str(val).startswith(suffix_text):
+                candidates.append({**base, pname: val})
+    return candidates[:32]
 
 
 def _steps_can_send_same_request(step_a, params_a, step_b, params_b):
@@ -615,10 +706,10 @@ def _steps_can_send_same_request(step_a, params_a, step_b, params_b):
         return _matches_tx_template(_encode(tx_a, {}), tx_b, params_b)
     if not has_arg_b:
         return _matches_tx_template(_encode(tx_b, {}), tx_a, params_a)
-    for args in _sample_arg_sets(params_a):
+    for args in (*_sample_arg_sets(params_a), *_guided_prefix_samples(tx_a, params_a, tx_b)):
         if _matches_tx_template(_encode(tx_a, args), tx_b, params_b):
             return True
-    for args in _sample_arg_sets(params_b):
+    for args in (*_sample_arg_sets(params_b), *_guided_prefix_samples(tx_b, params_b, tx_a)):
         if _matches_tx_template(_encode(tx_b, args), tx_a, params_a):
             return True
     # Structural domain-intersection witness when both steps have aligned parts.
@@ -699,12 +790,16 @@ def behaviour_check(model, table):
     identity = model['identity']['operation']
     identity_row = next((row for op_name, row in valid_rows if op_name == identity and row['answer'] == 'accepts'), None)
     rows_out = []
+    seen_by_op = {}
     for op_name, row in valid_rows:
+        earlier = seen_by_op.setdefault(op_name, [])
         if op_name != identity and identity_row is None:
             rows_out.append({'id': row['id'], 'operation': op_name, 'answer': row['answer'],
                              'implemented': False, 'reason': 'identity has no valid accepts row'})
+            earlier.append(row)
             continue
-        implemented, reason = _replay_row(model, op_name, row, identity_row)
+        implemented, reason = _replay_row(model, op_name, row, identity_row, earlier_rows=earlier)
+        earlier.append(row)
         entry = {'id': row['id'], 'operation': op_name, 'answer': row['answer'], 'implemented': implemented}
         if not implemented:
             entry['reason'] = reason
@@ -738,10 +833,22 @@ def values_equal(actual, expected):
 
 def input_holds(row, parameters):
     """True when all `when.input` tests of `row` hold for `parameters`."""
-    params = parameters or {}
-    for test in (row.get('when') or {}).get('input') or ():
+    params = parameters if isinstance(parameters, dict) else {}
+    when = row.get('when') if isinstance(row, dict) else None
+    if when is None:
+        return True
+    if not isinstance(when, dict):
+        return False
+    tests = when.get('input')
+    if tests is None:
+        return True
+    if not isinstance(tests, list):
+        return False
+    for test in tests:
+        if not isinstance(test, dict) or 'parameter' not in test or 'operator' not in test or 'value' not in test:
+            return False
         pname = test['parameter']
-        if pname not in params:
+        if not isinstance(pname, str) or pname not in params:
             return False
         actual = params[pname]
         expected = test['value']
@@ -752,7 +859,7 @@ def input_holds(row, parameters):
         elif op == 'ne':
             if values_equal(actual, expected):
                 return False
-        else:
+        elif op in ('lt', 'le', 'gt', 'ge'):
             if not _is_finite_number(actual) or not _is_finite_number(expected):
                 return False
             if op == 'lt' and not (actual < expected):
@@ -763,6 +870,8 @@ def input_holds(row, parameters):
                 return False
             if op == 'ge' and not (actual >= expected):
                 return False
+        else:
+            return False
     return True
 
 
@@ -779,7 +888,10 @@ def diff_tables(previous, current):
         ops = table.get('operations') if isinstance(table, dict) else None
         if isinstance(ops, dict):
             for op_name, entry in ops.items():
-                for row in (entry.get('rows') if isinstance(entry, dict) else None) or ():
+                rows = entry.get('rows') if isinstance(entry, dict) else None
+                if not isinstance(rows, list):
+                    continue
+                for row in rows:
                     if isinstance(row, dict) and isinstance(row.get('id'), str):
                         found[row['id']] = (op_name, row)
         return found

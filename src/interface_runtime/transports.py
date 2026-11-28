@@ -160,15 +160,15 @@ def _request(tx, rx, timeout_ms, modes):
     return mode, bound, delimiter
 
 
-def _remaining(deadline):
-    remaining = deadline - time.monotonic()
+def _remaining(deadline, monotonic=None):
+    remaining = deadline - (monotonic or time.monotonic)()
     if remaining <= 0:
         _fail('transaction deadline expired', 'timeout')
     return remaining
 
 
-def _millis(deadline):
-    return max(1, math.ceil(_remaining(deadline) * 1000))
+def _millis(deadline, monotonic=None):
+    return max(1, math.ceil(_remaining(deadline, monotonic) * 1000))
 
 
 def _timed_out(exc):
@@ -187,6 +187,9 @@ def _dependency(name):
 
 class _Handle:
     closed = False
+    monotonic = None
+    def _now(self):
+        return (self.monotonic or time.monotonic)()
     def _check(self):
         if self.closed:
             _fail('transport is closed', 'closed')
@@ -200,10 +203,11 @@ class _Handle:
 
 
 class _Stream(_Handle):
-    def __init__(self, handle, kind):
+    def __init__(self, handle, kind, monotonic=None):
         self.handle, self.kind = handle, kind
         self.buffer = bytearray()
         self.closed = False
+        self.monotonic = monotonic
     def close(self):
         if not self.closed:
             self.closed = True
@@ -211,7 +215,7 @@ class _Stream(_Handle):
     def _write(self, data, deadline):
         offset = 0
         while offset < len(data):
-            remaining = _remaining(deadline)
+            remaining = _remaining(deadline, self.monotonic)
             if self.kind == 'tcp':
                 self.handle.settimeout(remaining)
                 count = self.handle.send(data[offset:])
@@ -221,9 +225,9 @@ class _Stream(_Handle):
             if not isinstance(count, int) or not 0 < count <= len(data) - offset:
                 _fail('write made no progress or returned invalid length', 'io')
             offset += count
-        _remaining(deadline)
+        _remaining(deadline, self.monotonic)
     def _read(self, size, deadline):
-        remaining = _remaining(deadline)
+        remaining = _remaining(deadline, self.monotonic)
         if self.kind == 'tcp':
             self.handle.settimeout(remaining)
             data = self.handle.recv(size)
@@ -242,12 +246,12 @@ class _Stream(_Handle):
                 _fail('serial response deadline expired', 'timeout')
         if len(data) > size:
             _fail('oversized stream read', 'io')
-        if deadline - time.monotonic() <= 0:
+        if deadline - self._now() <= 0:
             raise TransportError('timeout', 'transaction deadline expired', received=data)
         return data
     def wait_boot(self, line_prefix, timeout_ms):
         """Discard input through the first line starting with line_prefix; return the discarded byte count."""
-        deadline = time.monotonic() + timeout_ms / 1000
+        deadline = self._now() + timeout_ms / 1000
         prefix = line_prefix.encode('utf-8')
         discarded = 0
         while True:
@@ -309,7 +313,7 @@ class _Stream(_Handle):
     def exchange(self, tx, rx, timeout_ms, reject_line_prefix=()):
         mode, bound, delimiter = _request(tx, rx, timeout_ms, ('exact','until','up_to','lines','frame'))
         self._check()
-        deadline = time.monotonic() + timeout_ms / 1000
+        deadline = self._now() + timeout_ms / 1000
         writing = True
         rejected = False
         last_line_end = 0
@@ -499,11 +503,11 @@ class _USB(_Handle):
             _fail('USB buffered frame requires a framed receive before another exchange', 'framing')
         size = (self.packet_size[self.in_endpoint] if mode == 'frame' else
                 self._read_size(mode, bound) if bound else 0)
-        deadline = time.monotonic() + timeout_ms / 1000
+        deadline = self._now() + timeout_ms / 1000
         writing = True
         try:
             if tx:
-                count = self.device.write(self.out_endpoint, tx, timeout=_millis(deadline))
+                count = self.device.write(self.out_endpoint, tx, timeout=_millis(deadline, self.monotonic))
                 if count != len(tx):
                     _fail('USB short write; delivery uncertain', 'length')
             writing = False
@@ -517,7 +521,7 @@ class _USB(_Handle):
                         break
                     if len(self.buffer) >= bound or reads >= rx['max_reads']:
                         _fail('USB frame did not complete within its byte/read bounds', 'limit')
-                    chunk = bytes(self.device.read(self.in_endpoint, size, timeout=_millis(deadline)))
+                    chunk = bytes(self.device.read(self.in_endpoint, size, timeout=_millis(deadline, self.monotonic)))
                     reads += 1
                     if len(chunk) > size:
                         _fail('USB frame read exceeds the requested packet size', 'io')
@@ -526,8 +530,8 @@ class _USB(_Handle):
                     # read from the finite budget and is bounded by the deadline.
                     self.buffer.extend(chunk)
             else:
-                result = self._response(self.device.read(self.in_endpoint, size, timeout=_millis(deadline)), mode, bound) if bound else b''
-            _remaining(deadline)
+                result = self._response(self.device.read(self.in_endpoint, size, timeout=_millis(deadline, self.monotonic)), mode, bound) if bound else b''
+            _remaining(deadline, self.monotonic)
             return result
         except checks.FrameError as exc:
             self._error(TransportError(exc.code, str(exc)))
@@ -554,10 +558,10 @@ class _USB(_Handle):
         if (setup['request_type'] & 0x60) == 0 and setup['request'] in HOST_OWNED_REQUESTS:
             _fail('USB standard SET_ADDRESS, SET_CONFIGURATION and SET_INTERFACE belong to the host, never a model')
         self._check()
-        deadline = time.monotonic() + timeout_ms / 1000
+        deadline = self._now() + timeout_ms / 1000
         try:
-            data = self.device.ctrl_transfer(setup['request_type'], setup['request'], setup['value'], setup['index'], bound if incoming else tx, timeout=_millis(deadline))
-            _remaining(deadline)
+            data = self.device.ctrl_transfer(setup['request_type'], setup['request'], setup['value'], setup['index'], bound if incoming else tx, timeout=_millis(deadline, self.monotonic))
+            _remaining(deadline, self.monotonic)
             if incoming:
                 return self._response(data, mode, bound)
             if data != len(tx):

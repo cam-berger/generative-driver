@@ -34,8 +34,10 @@ def _parameter_value(value, parameter):
         return value
     if kind in ('integer', 'number'):
         numeric_value(value)
-        if kind == 'integer' and type(value) is not int:
-            raise ValueError('Integer parameter requires an integer')
+        if kind == 'integer':
+            if value != int(value):
+                raise ValueError('Integer parameter requires exact conversion')
+            value = int(value)
         if not parameter['minimum'] <= value <= parameter['maximum']:
             raise ValueError('Canonical input exceeds candidate parameter bounds')
         return value

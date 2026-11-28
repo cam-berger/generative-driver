@@ -613,7 +613,7 @@ def _end_matches(line, end):
     return line.startswith(value)
 
 
-def _response(data, rx):
+def _response(data, rx, reject_line_prefix=()):
     _require(type(data) is bytes, "rx", "transport response must be bytes")
     if rx["mode"] == "frame":
         try:
@@ -632,7 +632,8 @@ def _response(data, rx):
         lines = _lines(data)
         _require(1 <= len(lines) <= rx.get("max_lines", 4096), "rx", "line count exceeds max_lines")
         matches = [_end_matches(line, rx["end"]) for line in lines]
-        _require(matches[-1] and not any(matches[:-1]), "rx", "reply must end at the first completion line")
+        rejected = any(line.startswith(prefix) for line in lines for prefix in reject_line_prefix)
+        _require((matches[-1] or rejected) and not any(matches[:-1]), "rx", "reply must end at the first completion line")
         return
     if rx["mode"] == "exact":
         _require(len(data) == rx["length"], "rx", "exact response length mismatch")
@@ -860,17 +861,25 @@ class Session:
                     for rule in step.get("match", ()):
                         _require(len(tx) >= rule["tx_offset"] + rule["size"], "match",
                                  "encoded request is shorter than its match range")
-                    if step["op"] == "usb_control":
-                        setup = {key: arguments[value["arg"]] if type(value) is dict else value for key, value in step["setup"].items()}
-                        entry["setup"] = setup
-                        entry["dispatched"] = True
-                        data = transport.control(setup, tx, step["rx"], step["timeout_ms"])
-                    else:
-                        entry["dispatched"] = True
-                        data = transport.exchange(tx, step["rx"], step["timeout_ms"])
+                    rejects = tuple(step.get("expect", {}).get("reject_line_prefix", ())) if step["rx"]["mode"] == "lines" else ()
+                    try:
+                        if step["op"] == "usb_control":
+                            setup = {key: arguments[value["arg"]] if type(value) is dict else value for key, value in step["setup"].items()}
+                            entry["setup"] = setup
+                            entry["dispatched"] = True
+                            data = transport.control(setup, tx, step["rx"], step["timeout_ms"])
+                        else:
+                            entry["dispatched"] = True
+                            data = (transport.exchange(tx, step["rx"], step["timeout_ms"], rejects)
+                                    if rejects else transport.exchange(tx, step["rx"], step["timeout_ms"]))
+                    except Exception as exc:
+                        received = getattr(exc, "received", None)
+                        if getattr(exc, "code", None) == "timeout" and type(received) is bytes and received:
+                            entry["rx_hex"] = received.hex()
+                        raise
                     if type(data) is bytes:
                         entry["rx_hex"] = data.hex()
-                    _response(data, step["rx"])
+                    _response(data, step["rx"], rejects)
                     entry["status"] = "completed"
                     for rule in step.get("match", ()):
                         start, stop = rule["tx_offset"], rule["tx_offset"] + rule["size"]

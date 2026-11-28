@@ -21,7 +21,7 @@ MODEL_DOC = "INTERFACE_MODEL.md"
 # Personal agent directories may contain caller files, instructions and other sessions' transcripts.
 SCRATCH_TREES = tuple(str(Path.home() / name) for name in (".claude", ".codex"))
 RESERVED = {"BRIEF.md", "INTERFACE_MODEL.md", "INPUT_HASHES.json", "validate.py", "qualify.py",
-            "image_map_check.py", "defects.json", "_toolkit"}
+            "behaviour_check.py", "image_map_check.py", "defects.json", "_toolkit"}
 # defects.json is the control file the retry loop writes; a change to it is reported, never counted as tampering.
 CONTROL = {"defects.json"}
 SEAL_SCHEMA = "interpret-input-seal/1"
@@ -205,7 +205,9 @@ def _prompt(ws, mode):
     check = ("Set the process working directory to this workspace and use the configured Python 3.11+ "
              "interpreter to run `validate.py .`; fix every reported defect. If BRIEF.md asks for "
              "replies.json, write it from your own analysis and run `qualify.py . replies.json` with "
-             "the same interpreter and working directory until every operation with replies qualifies.")
+             "the same interpreter and working directory until every operation with replies qualifies. "
+             "Write `behaviour.json` (`interface-behaviour/1`) listing every firmware answer per operation "
+             "and run `behaviour_check.py . behaviour.json` until it passes.")
     return (f"Keep task evidence and generated artifacts inside {ws}. Installed Python/runtime libraries and "
             f"explicitly supplied analysis executables, including Ghidra and Java named in ANALYSIS_TOOLS.json, "
             f"may be read and executed outside this directory. Use the supplied helper and keep its project, "
@@ -312,6 +314,7 @@ def interpret_run(run_dir, front_end, inputs, attempt=1, defects=None,
     toolchain = Path(core.BENCH, "toolchain")
     shutil.copyfile(toolchain / "template/interface_validate.py", ws / "validate.py")
     shutil.copyfile(toolchain / "template/interface_qualify.py", ws / "qualify.py")
+    shutil.copyfile(toolchain / "template/interface_behaviour_check.py", ws / "behaviour_check.py")
     checker = Path(core.BENCH, "tools/workspace/image_map_check.py")
     if "image.bin" in sources and checker.is_file():  # standard-library mapping checker for a raw image
         shutil.copyfile(checker, ws / "image_map_check.py")
@@ -343,7 +346,7 @@ def interpret_run(run_dir, front_end, inputs, attempt=1, defects=None,
                 "next": "keep seal_sha256 outside the agent's reach, spawn one agent with prompt_for_agent, then call "
                         "interpret_collect with this run_dir, attempt and expected_seal_sha256", "_files": files}
     allowed = ["Read", "Write", "Edit", "Glob", "Grep", "Bash(python3 validate.py:*)",
-               "Bash(python3 qualify.py:*)", "Bash(python3 image_map_check.py:*)"]
+               "Bash(python3 qualify.py:*)", "Bash(python3 behaviour_check.py:*)", "Bash(python3 image_map_check.py:*)"]
     rc, events, cost, err = _agent(ws, prompt, allowed, timeout=int(budget_min) * 60, model=model)
     kept = host / f"attempt{attempt}.transcript.json"  # beside the seal, so it is not counted as agent output
     kept.write_text(json.dumps(events), encoding="utf-8")

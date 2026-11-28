@@ -119,7 +119,7 @@ def _candidate_files(accepted, model_sha=None):
     """The interpreted candidate's own replies and notes, hash-verified, from one interpret handoff only: the one whose
     model.json is `model_sha` (the model probed), else the latest that carries a model.json."""
     handoff, files = _handoff_with(accepted, ('interpret',), 'model.json', model_sha), {}
-    for name in ('replies.json', 'NOTES.md'):
+    for name in ('replies.json', 'behaviour.json', 'NOTES.md'):
         found = _artifact(handoff, name)
         if found is not None:
             _verified(found, 'interpretation')
@@ -189,7 +189,15 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         from .candidate_context import task_contract
         _write(ws/'TASKS.json', task_contract(mission, options.get('configured_effects', [])))
         guidance.append(str(ws/'TASKS.json'))
-        objective = ('Test the supplied immutable model over the emulator binding. Write capabilities.json with '
+        objective = ('Test the supplied immutable model over the emulator binding. '
+            'Call behaviour_status first. When a behaviour table is present, name the row on every device call '
+            '(omit row when no table is assigned), test each row of a read operation and each accepts row of a write '
+            'once; then stop. Use probe_run with n=1 for at least one reachable accepts '
+            'row so emit has a successful probe record (report why if none is reachable). List rows you could not '
+            'reach under unresolved, with the reason. Never send a write to provoke a rejection or silence. A '
+            'condition_not_met result is information: '
+            'bring the device to the row\'s condition with the operations the model has, or test another row. '
+            'Write capabilities.json with '
             'schema capabilities/2 and tasks ' + ', '.join(_required_tasks(mission)) + '. '
             'Each task declares operation, constants, inputs and outputs. Map every requested input and output '
             'in TASKS.json, including its physical unit, to the candidate model. Report unsupported capabilities honestly.')
@@ -205,7 +213,8 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         return _development_conditions({'objective': objective,
                 'inputs': [str(ws/'model'), *guidance],
                 'context': {'model_dir': str(ws/'model'), 'capabilities_output': str(ws/'capabilities.json')},
-                'allowed_tools': ['interface_describe', 'interface_execute', 'probe_run', 'probe_diff'],
+                'allowed_tools': ['interface_describe', 'interface_execute', 'probe_run', 'probe_diff',
+                                  'behaviour_status'],
                 'binding': binding, 'effects': ['write', 'actuate']}, ws, options)
     if stage == 'ground':
         from .ground import device_evidence
@@ -221,7 +230,7 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         prepared['objective'] += (' Read TASKS.json for the required observable behaviors and any public quantity '
                                   'comparisons.')
         return _development_conditions(
-            {**prepared, 'allowed_tools': ['interface_execute', 'probe_run', 'probe_diff'],
+            {**prepared, 'allowed_tools': ['interface_execute', 'probe_run', 'probe_diff', 'behaviour_status'],
              'binding': _binding(options)}, ws, options)
     if stage == 'emit':
         found = _latest(accepted, ('probe',), 'model.json')
@@ -305,7 +314,9 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         _write(ws/'TASKS.json', task_contract(mission, options.get('configured_effects', [])))
         sources['TASKS.json'] = str(ws/'TASKS.json')
         if options.get('feedback'):
-            sources.update(repair_sources(run_dir, ws, options['feedback'], readings=readings))
+            from ..behaviour_ledger import prior_device_answers
+            sources.update(repair_sources(run_dir, ws, options['feedback'], readings=readings,
+                                          device_answers=prior_device_answers(accepted)))
         attempt = int(state.get('interpret_attempt', 0)) + 1
         prepared = call_tool('interpret_run', {'run_dir': str(Path(run_dir).resolve()/'supplied/tools'),
             'front_end': 'interpret-interface', 'inputs': sources, 'mode': 'prepare', 'attempt': attempt,
@@ -408,9 +419,16 @@ def observe_stage(stage, run_dir, workspace, report, accepted=None, options=None
                   {'name': 'predicted_reply_qualification', 'passed': bool(qualified),
                    **{key: qualification[key] for key in ('status', 'uncovered') if key in qualification}}]
         kept = [p for p in sorted(out.glob('*'))
-                if intact and p.is_file() and p.name in ('model.json', 'NOTES.md', 'replies.json')]
-        return _observed(kept, checks, scope='Sealed-input integrity, executable model contract and the candidate\'s '
-                         'own predicted-reply qualification; meaning rests on the device')
+                if intact and p.is_file() and p.name in ('model.json', 'NOTES.md', 'replies.json', 'behaviour.json')]
+        observed = _observed(kept, checks, scope='Sealed-input integrity, executable model contract and the candidate\'s '
+                             'own predicted-reply qualification; meaning rests on the device')
+        if present and (out / 'behaviour.json').is_file():
+            observed['notes']['behaviour_table'] = {
+                'name': 'behaviour.json',
+                'sha256': digest(out / 'behaviour.json'),
+                'model_sha256': digest(out / 'model.json'),
+            }
+        return observed
     if stage in ('probe', 'ground'):
         from .candidate_context import remember
         _, state = _state(run_dir)

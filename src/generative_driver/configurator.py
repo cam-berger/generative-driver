@@ -41,22 +41,35 @@ STAGE_TOOLS = {
     'interpret': ['model_validate','ghidra_run','image_map_check'],
     # Probe and ground workers get no model_validate: the configurator validates each assigned model itself, on a copy
     # of the bytes it has just hashed, and notes the result.
-    'probe': ['model_qualify','probe_run','probe_diff','interface_describe','interface_execute'],
-    'ground': ['probe_run','interface_execute','probe_diff'],
+    'probe': ['model_qualify','probe_run','probe_diff','interface_describe','interface_execute','behaviour_status'],
+    'ground': ['probe_run','interface_execute','probe_diff','behaviour_status'],
     'emit': ['emit_package','emit_check'],
     # Fresh reuse gets no tool of the kit: its tools are the ones generated from the package it receives.
     'reuse': [],
 }
+# Tools served directly by the configurator gateway rather than as standalone toolkit commands.
+MANAGED_TOOLS = ('behaviour_status',)
 # Tools whose `address` and `serial_number` select a USB device (vid:pid and serial). The configurator owns that
 # selection as it owns the serial port: a worker names a transport, and only the operator's bound identity is read.
 USB_SELECTING = ('acquire_classify', 'acquire_selfdescription')
 # The tool that imports a document passed with the run reads only the acquire workspace's inputs folder, which the
 # configurator names: a worker names a file in it (07-B1).
 DOCUMENT_IMPORT = 'acquire_document'
+PROBE_OBJECTIVE = ('Call behaviour_status first. When a behaviour table is present, name the row on every device call '
+                   '(omit row when no table is assigned), test each row of a read operation and each accepts row of a '
+                   'write once; then stop. List rows you could not reach under unresolved, with the reason. Never send '
+                   'a write to provoke a rejection or silence. When a row condition is not met (condition_not_met), '
+                   'bring the device to the row\'s condition with the operations the model has, or test another row. '
+                   'Goal: ')
 GROUND_OBJECTIVE = ('Test the meanings the interpreted model gives the device: units, scaling and the effects of its '
-                    'operations. Run the model on the device with probe_run and interface_execute through the '
-                    'configurator-owned connection, compare the outputs with the probe records and with operator '
-                    'observations where given, and report what the device did that the model did not predict. Goal: ')
+                    'operations. Call behaviour_status first. When a behaviour table is present, name the row on every '
+                    'device call (omit row when no table is assigned), test each row of a read operation and each '
+                    'accepts row of a write once; then stop. List rows you could not reach under unresolved, with the '
+                    'reason. Never send a write to provoke a rejection or silence. When a row condition is not met, '
+                    'bring the device to the row\'s condition with the operations the model has, or test another row. '
+                    'Run the model on the device with probe_run and interface_execute through the configurator-owned '
+                    'connection, compare the outputs with the probe records and with operator observations where '
+                    'given, and report what the device did that the model did not predict. Goal: ')
 
 
 # A run on a supplied device is observed without truth: it completes awaiting its client's verdict after the run.
@@ -455,7 +468,7 @@ def _record_writers(accepted):
     return writers
 
 
-def _device_diff(events, assignment, contracts=None, writers=None):
+def _device_diff(events, assignment, contracts=None, writers=None, *, table=None, answers_out=None):
     """What the assigned model got wrong, from the configurator's own record of one assignment: its validation of the
     assigned model and the tool results it observed on the device connection it supplied.
 
@@ -463,7 +476,8 @@ def _device_diff(events, assignment, contracts=None, writers=None):
       path to its model_validate result) found defects. The runtime refuses such a model before any transport opens,
       so the entry is the configurator's finding about the model, never that the device did anything.
     - a probe_run or interface_execute failure of the assigned model that the runtime attributes to the model after
-      the transport opened;
+      the transport opened; when a behaviour `table` is supplied, rows govern whether a rejection, silence or
+      success counts as a difference or a predicted answer (recorded in `answers_out` when provided);
     - probe_diff defects over a probe record that such a run of the assigned model wrote, or that an earlier stage
       handed on when the assigned model wrote it (`writers` maps a record's digest to the digests of the models that
       wrote it, as the earlier stage's notes bound them).
@@ -471,6 +485,7 @@ def _device_diff(events, assignment, contracts=None, writers=None):
     the model contradicted. Records are named by content, and only records that are handed on: an input of
     this assignment, or a record this stage hands on (a record a later run replaced is not named). Never a worker
     claim, never truth."""
+    from interface_runtime.behaviour import find_row, input_holds, read_answer
     from interface_runtime.faults import classify_failure
     paths = assignment.get('inputs') or {}
     inputs = set(paths.values())
@@ -483,6 +498,33 @@ def _device_diff(events, assignment, contracts=None, writers=None):
     def record_of(event):
         probe = _result_of(event).get('probe')
         return (event.get('artifacts') or {}).get(str(Path(probe).resolve())) if isinstance(probe, str) else None
+    def operation_of(event, result):
+        if isinstance(result.get('operation'), str):
+            return result['operation']
+        args = event.get('arguments') if isinstance(event.get('arguments'), dict) else {}
+        if isinstance(args.get('operation'), str):
+            return args['operation']
+        samples = _listed(result.get('results'))
+        return samples[0].get('operation') if samples and isinstance(samples[0].get('operation'), str) else None
+    def predicted_rows(operation, answer, event, row_info):
+        ops = table.get('operations') if isinstance(table, dict) else None
+        op_entry = ops.get(operation) if isinstance(ops, dict) else None
+        rows = op_entry.get('rows') if isinstance(op_entry, dict) else None
+        if not isinstance(rows, list):
+            return []
+        args = event.get('arguments') if isinstance(event.get('arguments'), dict) else {}
+        params = args.get('parameters') if isinstance(args.get('parameters'), dict) else {}
+        false_ids = set(row_info.get('false_rows') or ()) if isinstance(row_info, dict) else set()
+        matched = []
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get('id'), str) or row.get('answer') != answer:
+                continue
+            if row['id'] in false_ids:
+                continue
+            if not input_holds(row, params):
+                continue
+            matched.append(row['id'])
+        return matched
     kept, _ = _probe_records(events)
     # Records the diff may name: those handed on to this assignment and those this stage hands on.
     named = {sha: Path(path).name for path, sha in paths.items()}
@@ -511,15 +553,57 @@ def _device_diff(events, assignment, contracts=None, writers=None):
             sha = shas.get('probe_json', shas.get('probe'))
             if sha is not None and sha in compared and result.get('source_evidence_kind', 'live') == 'live':
                 entry = {'probe': cite(sha), 'defects': result['defects']}
+        elif name in ('probe_run', 'interface_execute') and event.get('ok') and live(event) and table is not None:
+            row_info = result.get('row') if isinstance(result.get('row'), dict) else None
+            args = event.get('arguments') if isinstance(event.get('arguments'), dict) else {}
+            named_row = row_info.get('id') if row_info else args.get('row')
+            if isinstance(named_row, str):
+                op_name = operation_of(event, result)
+                row_op, row_def = find_row(table, named_row)
+                if row_info and row_info.get('mark') == 'differed':
+                    entry = {'row': named_row, 'operation': op_name, 'mark': 'differed',
+                             'what': f'row {named_row} differed on the device',
+                             'effects': row_info.get('effects')}
+                elif row_info is None and row_def is not None and row_def.get('answer') in ('rejects', 'silent'):
+                    entry = {'row': named_row, 'operation': op_name, 'mark': 'differed',
+                             'what': f'row {named_row} predicted {row_def["answer"]}, but the device accepted'}
         elif name in ('probe_run', 'interface_execute') and not event.get('ok') and live(event):
             failed = [r for r in _listed(result.get('results') if name == 'probe_run' else [result]) if r.get('ok') is False]
             model = (result.get('fault') == 'model' if name == 'probe_run' else
                      result.get('schema') == 'interface-result/1' and classify_failure(result) == 'model')
             if model and opened(failed):
                 error = result.get('error') if isinstance(result.get('error'), dict) else {'message': result.get('error')}
-                entry = {'code': result.get('error_code') or error.get('code'),
-                         'what': result.get('error_message') or error.get('message'),
-                         'probe': cite(record_of(event)) if name == 'probe_run' else None, 'failed': failed}
+                base_entry = {'code': result.get('error_code') or error.get('code'),
+                              'what': result.get('error_message') or error.get('message'),
+                              'probe': cite(record_of(event)) if name == 'probe_run' else None, 'failed': failed}
+                if table is None:
+                    entry = base_entry
+                else:
+                    op_name = operation_of(event, result)
+                    row_info = result.get('row') if isinstance(result.get('row'), dict) else None
+                    args = event.get('arguments') if isinstance(event.get('arguments'), dict) else {}
+                    named_row = row_info.get('id') if row_info else args.get('row')
+                    actual_answer = read_answer(op_name, failed[-1]) if op_name else None
+                    not_observed = bool(row_info and row_info.get('condition') == 'not_observed')
+                    if isinstance(named_row, str) and row_info is None:
+                        _, row_def = find_row(table, named_row)
+                        not_observed = bool(row_def and (row_def.get('when') or {}).get('unobservable'))
+                    if isinstance(named_row, str) and not not_observed:
+                        if row_info is not None:
+                            agreed = row_info.get('mark') == 'agreed'
+                        else:
+                            row_op, row_def = find_row(table, named_row)
+                            agreed = bool(row_def and row_op == op_name and actual_answer == row_def.get('answer'))
+                        if not agreed:
+                            entry = {**base_entry, 'row': named_row, 'mark': 'differed'}
+                    else:
+                        matched = predicted_rows(op_name, actual_answer, event, row_info) if actual_answer in ('rejects', 'silent') else []
+                        if matched:
+                            if answers_out is not None:
+                                answers_out.append({'dispatch_id': event.get('dispatch_id'),
+                                                    'operation': op_name, 'answer': actual_answer, 'rows': matched})
+                        else:
+                            entry = {**base_entry, **({'row': named_row} if isinstance(named_row, str) else {})}
         if entry is not None:
             entry = {key: value for key, value in entry.items() if value not in (None, [])}
             diff.append(_replaced({'source': name, 'dispatch_id': event.get('dispatch_id'), **entry}, replacements))
@@ -536,11 +620,14 @@ def _notes(result, checked, outcome, *, refusals=(), missing=(), undocumented=()
     says whether the kit analysis was made, or why not, and whether the stage interpreted as tasks, with the hashes of
     the records they kept.
     """
+    from . import behaviour_ledger
     report = result.get('report') if isinstance(result.get('report'), dict) else {}
     listed = lambda key: report[key] if isinstance(report.get(key), list) else []
     observed = checked.get('notes') or {}
     unresolved = [item for item in listed('unresolved') if isinstance(item, str)]
-    questions = list(missing) + unresolved
+    questions = list(missing) + unresolved + list(observed.get('open_questions') or ())
+    if observed.get('behaviour'):
+        questions.extend(behaviour_ledger.not_tested_questions(observed['behaviour']))
     if result.get('status') not in ('completed', 'skipped'):
         questions.append('Worker runtime produced no usable report: ' + str(result.get('reason')))
     elif report.get('status') in ('needs_revision', 'blocked', 'failed'):
@@ -552,6 +639,10 @@ def _notes(result, checked, outcome, *, refusals=(), missing=(), undocumented=()
             'configurator': {'checks': observed.get('checks', []), 'dropped_artifacts': observed.get('dropped_artifacts', []),
                              'records': observed.get('records', []),
                              'tool_refusals': list(refusals), 'device_diff': checked.get('device_diff'),
+                             **({'behaviour_table': observed['behaviour_table']} if observed.get('behaviour_table') else {}),
+                             **({'behaviour': observed['behaviour']} if observed.get('behaviour') else {}),
+                             **({'behaviour_changes': observed['behaviour_changes']} if observed.get('behaviour_changes') else {}),
+                             **({'device_answers': observed['device_answers']} if observed.get('device_answers') else {}),
                              **({'undocumented': list(undocumented)} if undocumented else {}),
                              **({'interpretation': interpretation} if interpretation else {})},
             'open_questions': questions, 'outcome': {'kind': outcome.kind, 'reason': outcome.reason}}
@@ -1299,7 +1390,10 @@ class Controller:
                 accepted = [json.loads(r['payload']) for r in db.execute('SELECT payload FROM handoffs WHERE run_id=? ORDER BY created', (run_id,))]
                 saved = db.execute('SELECT payload FROM progress WHERE run_id=?', (run_id,)).fetchone()
             # The final verdict and the latest notes of each stage; neither is an evaluator stage verdict.
+            from . import behaviour_ledger
+            counts = behaviour_ledger.status_counts(accepted)
             return {**out, 'equivalence': final['equivalence'] if final else None, 'stage_notes': stage_notes(accepted),
+                    **({'behaviour': counts} if counts else {}),
                     **run_status.added(row, saved['payload'] if saved else None, self._stage_workers.of(run_id),
                                        self.log.path)}
         if method == 'events':
@@ -2163,6 +2257,8 @@ class Controller:
                           *(['defects.json'] if defects else []), 'REPAIR_CONTEXT.json']
                 context = tool_run / 'repair' / 'REPAIR_CONTEXT.json'
                 context.parent.mkdir(parents=True, exist_ok=True)
+                from . import behaviour_ledger
+                prior_answers = behaviour_ledger.prior_device_answers(accepted)
                 context.write_text(json.dumps({'schema': 'device-repair-context/1', 'mode': 'repair',
                     **({'previous_candidate': 'previous-model/'} if previous else {}),
                     **({'feedback': 'defects.json', 'feedback_meaning': 'What the previous candidate got wrong, from '
@@ -2171,9 +2267,13 @@ class Controller:
                         'model_contract, defects the configurator\'s own validation found in the candidate (for an '
                         'interface model, the runtime refuses such a model before it opens the device). It is '
                         'evidence, not a grade.'} if defects else {}),
+                    **({'device_answers': prior_answers} if prior_answers else {}),
                     'sealed_inputs': sealed,
                     'instructions': ('Start from previous-model/ and change what the evidence contradicts. ' if previous else
                                      'Change what the evidence contradicts. ') +
+                                    'An answer the behaviour table predicts is not a defect: keep the operation as the '
+                                    'firmware requires it and never prepend another task\'s command so that a request '
+                                    'succeeds. ' +
                                     ', '.join(sealed[:-1]) + ' and ' + sealed[-1] + ' are sealed inputs, like every file '
                                     'supplied in this workspace: read them and leave them unchanged; changing any sealed '
                                     'input stops the run. Write the revised model.json, and replies.json when BRIEF.md '
@@ -2260,7 +2360,9 @@ class Controller:
         prior = _prior_notes(accepted, spec.get('_revision', 0)) if stage != 'reuse' else []
         if prior:
             context['prior_notes'] = prior
-        prepared = {'objective': GROUND_OBJECTIVE + spec['goal'] if stage == 'ground' else spec['goal'], 'inputs': inputs,
+        objective = (GROUND_OBJECTIVE + spec['goal'] if stage == 'ground' else
+                     PROBE_OBJECTIVE + spec['goal'] if stage == 'probe' else spec['goal'])
+        prepared = {'objective': objective, 'inputs': inputs,
                 'allowed_tools': [*STAGE_TOOLS[stage], debug_probe.TOOL] if probe_declared else STAGE_TOOLS[stage],
                 'context': context,
                 **({'input_notes': missing} if missing else {}),
@@ -2556,21 +2658,48 @@ class Controller:
                 options['emit_builds'] = _emit_builds(self._finished(run_dir.name, assignment))
             checked = observe_stage(stage, run_dir, workspace, report, accepted, options,
                                     firmware=spec['firmware'], mission=spec['mission'])
-            if checked.get('stop') or not device:
+            if checked.get('stop'):
+                return checked
+            from . import behaviour_ledger
+            if stage == 'interpret':
+                prev_table = behaviour_ledger.find_previous_interpret_table(accepted)
+                if prev_table is not None:
+                    cur_table = None
+                    for art in checked.get('artifacts') or ():
+                        p = Path(art)
+                        if p.is_file() and p.name == 'behaviour.json':
+                            try:
+                                cur_table, _ = behaviour_ledger.load_table_file(p)
+                            except (OSError, ValueError):
+                                cur_table = None
+                            break
+                    checked.setdefault('notes', {})['behaviour_changes'] = behaviour_ledger.table_changes(
+                        prev_table, cur_table or {})
+            if stage == 'emit':
+                ledger = behaviour_ledger.carry_ledger(accepted, workspace / 'model')
+                if ledger is not None:
+                    checked.setdefault('notes', {})['behaviour'] = ledger
+            if not device:
                 return checked
             from .supplied.instrument_evidence import discrepancies
             device['device_diff'].extend(discrepancies(spec['mission'], assignment, mine))
             checks, notes = [*checked['checks'], *device['checks']], checked.get('notes') or {}
+            merged_notes = {'checks': checks, 'records': device['records'],
+                            'dropped_artifacts': [*notes.get('dropped_artifacts', []), *device['dropped']]}
+            for key in ('behaviour', 'device_answers', 'open_questions'):
+                if device.get(key):
+                    merged_notes[key] = device[key]
             return {**checked, 'artifacts': list(dict.fromkeys([*checked['artifacts'], *device['artifacts']])),
-                    'checks': checks, 'notes': {'checks': checks, 'records': device['records'],
-                                                'dropped_artifacts': [*notes.get('dropped_artifacts', []), *device['dropped']]},
+                    'checks': checks, 'notes': merged_notes,
                     **({'device_diff': device['device_diff']} if device['device_diff'] else {})}
         # Generic checks use only run evidence. Failures become notes and the stage hands off what was
         # observed; only a recorded or observed hash that changed stops the run.
         def handed(selected, checks, dropped=(), scope='Observed tool outputs and executable artifact contracts; '
-                   'physical meaning requires independent ground evidence', diff=None, records=()):
+                   'physical meaning requires independent ground evidence', diff=None, records=(), extra_notes=None):
+            notes = {'checks':checks,'dropped_artifacts':list(dropped),'records':list(records),
+                     **(extra_notes or {})}
             return {'ok':True,'artifacts':list(dict.fromkeys(selected)),'checks':checks,
-                    'notes':{'checks':checks,'dropped_artifacts':list(dropped),'records':list(records)},
+                    'notes':notes,
                     'validation_scope':scope, **({'device_diff':diff} if diff else {})}
         def changed(reason):
             return {'stop':{'category':'integrity','reason':reason}}
@@ -2591,13 +2720,30 @@ class Controller:
             present = bool((result.get('ok') or result.get('sealed_inputs_unchanged') is True) and (model / 'model.json').is_file())
             validation = self._check_tool(call_tool, run_dir.name, stage, 'model_validate',
                                           {'run_dir':str(workspace/'checks'),'model_dir':str(model)}) if present else {}
-            return handed([str(model)] if present else [], [
+            out = handed([str(model)] if present else [], [
                 {'name':'sealed_model_collection','passed':bool(result.get('ok')),**({} if result.get('ok') else {'reason':reason})},
                 {'name':'executable_model_contract','passed':bool(validation.get('ok')),
                  **({'defects':validation['defects']} if validation.get('defects') else {}),
                  **({'reason':validation['error']} if validation.get('unfinished') else {}),
                  **({} if present else {'reason':'No model.json to validate'})}],
                 scope='Sealed-input integrity and executable model contract; meaning requires probe and independent ground evidence')
+            if present and (model / 'behaviour.json').is_file():
+                out['notes']['behaviour_table'] = {
+                    'name': 'behaviour.json',
+                    'sha256': digest(model / 'behaviour.json'),
+                    'model_sha256': digest(model / 'model.json'),
+                }
+            from . import behaviour_ledger
+            prev_table = behaviour_ledger.find_previous_interpret_table(accepted)
+            if prev_table is not None:
+                cur_table = None
+                if present and (model / 'behaviour.json').is_file():
+                    try:
+                        cur_table, _ = behaviour_ledger.load_table_file(model / 'behaviour.json')
+                    except (OSError, ValueError):
+                        cur_table = None
+                out['notes']['behaviour_changes'] = behaviour_ledger.table_changes(prev_table, cur_table or {})
+            return out
         report = report if isinstance(report, dict) else {}
         paths, dropped, named = [], [], []
         for artifact in report.get('artifacts') if isinstance(report.get('artifacts'), list) else []:
@@ -2648,8 +2794,10 @@ class Controller:
             device = self._observe_device(stage, assignment, mine, accepted, run_dir, workspace)
             if device.get('stop'):
                 return device
+            extra = {k: device[k] for k in ('behaviour', 'device_answers', 'open_questions') if device.get(k)}
             return handed(device['artifacts'], device['checks'], [*dropped, *device['dropped']], diff=device['device_diff'],
-                          records=device['records'], **({} if stage == 'probe' else {'scope': 'Observed device tests of the '
+                          records=device['records'], extra_notes=extra,
+                          **({} if stage == 'probe' else {'scope': 'Observed device tests of the '
                           'model and their differences from it; physical meaning rests on operator observations where given'}))
         elif stage == 'emit':
             from .toolkit import call_tool
@@ -2729,6 +2877,11 @@ class Controller:
                            'basis':"The final verdict's rule for fresh reuse, over this attempt's live operations",
                            **({'evidence':selected} if executed else
                               {'reason':'; '.join(d['reason'] for d in live) or 'No live operation of the package'})})
+        if stage == 'emit':
+            from . import behaviour_ledger
+            model_dir = next((Path(p) for p in (assignment.get('inputs') or {}) if (Path(p) / 'model.json').is_file()), None)
+            ledger = behaviour_ledger.carry_ledger(accepted, model_dir)
+            return handed(selected, checks, dropped, extra_notes={'behaviour': ledger} if ledger else None)
         return handed(selected, checks, dropped)
 
     def _finished(self, run_id, assignment):
@@ -2765,7 +2918,11 @@ class Controller:
         # The configurator validates each assigned model itself, on a copy in its own run directory, so that it
         # validates the bytes it has just hashed: a model that fails validation goes back to interpret whether or not
         # the worker ran it. (The runtime refuses such a model before opening the device.)
+        from . import behaviour_ledger
         contracts = {}
+        assigned_model_dir = parsed_model = None
+        table = table_sha = model_file_sha = table_error = None
+        device_first_mode = False
         for raw, expected in (assignment.get('inputs') or {}).items():
             if not (Path(raw) / 'model.json').is_file():
                 continue
@@ -2775,6 +2932,15 @@ class Controller:
                 shutil.copytree(raw, model)
                 if digest(model) != expected:
                     return changed('Assigned model differs from its recorded hash: ' + raw)
+                if assigned_model_dir is None:
+                    assigned_model_dir = raw
+                    try:
+                        parsed_model = json.loads((model / 'model.json').read_text(encoding='utf-8'))
+                    except (OSError, ValueError):
+                        parsed_model = None
+                    table, table_sha, model_file_sha, table_error = behaviour_ledger.find_assigned_table(
+                        accepted, model)
+                    device_first_mode = behaviour_ledger.is_device_first(accepted, model)
                 validation = self._check_tool(call_tool, run_dir.name, stage, 'model_validate',
                                               {'run_dir': str(scratch), 'model_dir': str(model)})
             contracts[raw] = _replaced(validation, [(str(model), raw)])
@@ -2804,8 +2970,29 @@ class Controller:
             selected.append(path)
             records.append({'name':Path(path).name,'sha256':sha,'dispatch_id':event.get('dispatch_id'),
                             'model_sha256':(event.get('argument_sha256') or {}).get('model_dir')})
+        # Behaviour table check (on probe) and ledger (on probe and ground), from the configurator's own records.
+        behaviour_diff, open_questions, checked_rows = [], [], None
+        if stage == 'probe' and parsed_model is not None:
+            from interface_runtime.engine import validate_model
+            skip_missing = table is None and table_error is None and device_first_mode
+            if not skip_missing and (table is None or table_error is not None or validate_model(parsed_model)['ok']):
+                bcheck = behaviour_ledger.check_probe_behaviour(parsed_model, table, accepted, table_error=table_error)
+                checks.append(bcheck['check'])
+                behaviour_diff = bcheck['device_diff']
+                open_questions = bcheck['open_questions']
+                checked_rows = bcheck['rows']
+        ledger = None
+        if parsed_model is not None and table is not None and table_sha is not None and model_file_sha is not None:
+            from interface_runtime.engine import validate_model
+            if validate_model(parsed_model)['ok']:
+                ledger = behaviour_ledger.compute_ledger(
+                    parsed_model, table, model_sha=model_file_sha, table_sha=table_sha,
+                    events=mine, assignment=assignment, accepted=accepted, checked_rows=checked_rows)
         # What the assigned model got wrong, by its validation or on the device, is the diff that drives repair.
-        diff = _device_diff(mine, assignment, contracts, _record_writers(accepted))
+        device_answers = []
+        diff = _device_diff(mine, assignment, contracts, _record_writers(accepted),
+                            table=table, answers_out=device_answers)
+        diff.extend(behaviour_diff)
         device = [e for e in observed if e.get('connected') is True]
         replaced = {'superseded':superseded} if superseded else {}
         if stage == 'probe':
@@ -2829,7 +3016,10 @@ class Controller:
                            **({'other_model_runs':others} if others else {}), **replaced,
                            **({} if evidence or executions else {'reason':'No observed successful device test of the assigned '
                                                                          'model through the owned connection'})})
-        return {'artifacts': selected, 'checks': checks, 'dropped': dropped, 'records': records, 'device_diff': diff}
+        return {'artifacts': selected, 'checks': checks, 'dropped': dropped, 'records': records, 'device_diff': diff,
+                **({'behaviour': ledger} if ledger is not None else {}),
+                **({'device_answers': device_answers} if device_answers else {}),
+                **({'open_questions': open_questions} if open_questions else {})}
 
     def _accept(self, run_id, assignment, checked, run_dir, workspace, progress, notes=None, *, revise=None, recovery=None):
         """Accept what the stage observed, even nothing, with hashed notes. A revise (its reason) commits the
@@ -3092,6 +3282,12 @@ class Controller:
         condition_ids = [condition['id'] for condition in conditions]
         allowed=assignment['allowed_tools']
         contracts = [copy.deepcopy(t) for t in list_tools() if t['name'] in allowed]
+        if 'behaviour_status' in allowed:
+            contracts.append({
+                'name': 'behaviour_status',
+                'description': 'Return the configurator-owned behaviour ledger for the assigned model.',
+                'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False},
+            })
         for contract in contracts:
             schema = contract['inputSchema']
             if condition_ids and contract['name'] in ('interface_execute', 'probe_run'):
@@ -3099,6 +3295,9 @@ class Controller:
                     'description': 'Select a fixed public development source before this live call. It does not '
                                    'acquire a sample. Compare a new acquisition with its instrument observation; '
                                    'omit to retain the current source.'}
+            if assignment['stage'] in ('probe', 'ground') and contract['name'] in ('interface_execute', 'probe_run'):
+                schema['properties']['row'] = {'type': 'string',
+                    'description': "Row id of the assigned model's behaviour table tested by this live call."}
             owned = ('run_dir','binding','allow_effects','bus_url','port','allow_reset')
             if contract['name'] in USB_SELECTING:
                 owned += ('address', 'serial_number')
@@ -3116,11 +3315,23 @@ class Controller:
         if name not in [c['name'] for c in contracts]:
             raise ValueError('Tool is not assigned to this worker')
         arguments = dict(params.get('arguments', {}))
+        if name == 'behaviour_status':
+            return self._behaviour_status(run, assignment, arguments)
         condition_requested = 'condition_id' in arguments
         condition_id = arguments.pop('condition_id', None)
         if condition_requested and (name not in ('interface_execute', 'probe_run') or arguments.get('replay')
                 or not isinstance(condition_id, str) or condition_id not in condition_ids):
             raise ValueError('Select a catalog condition only for a live sampled-sensor probe or ground call')
+        row_requested = 'row' in arguments
+        row_id = arguments.pop('row', None)
+        if row_requested and (name not in ('interface_execute', 'probe_run') or assignment['stage'] not in ('probe', 'ground')
+                or arguments.get('replay') or not isinstance(row_id, str) or not row_id.strip()):
+            raise ValueError('row must name a behaviour row on a live probe or ground call')
+        if row_requested and name == 'probe_run':
+            if arguments.get('n') is None:
+                arguments['n'] = 1
+            elif type(arguments['n']) is not int or arguments['n'] != 1:
+                raise ValueError('Row-named probe_run requires n=1: ' + repr(arguments['n']))
         if {'run_dir','binding','allow_effects','bus_url','allow_reset','port'} & arguments.keys():
             raise ValueError('Connection, output directory and effect grants are configurator-owned')
         if name in USB_SELECTING and {'address', 'serial_number'} & arguments.keys():
@@ -3255,7 +3466,8 @@ class Controller:
                  **({'device_session_id': (progress.get('device') or {}).get('session_id'),
                      'operation': arguments.get('operation'), 'parameters': copy.deepcopy(arguments.get('parameters', {}))}
                     if device is not None else {}),
-                 **({'condition_id': condition_id} if condition_requested else {})}
+                 **({'condition_id': condition_id} if condition_requested else {}),
+                 **({'row': row_id} if row_requested else {})}
         # A generic run's kit tool runs in a child process within the call's limits, when the service turned that on.
         kit_tool = device is None
         limits = self._limits(run['id'], spec, run['created'], marker['expires']) if kit_tool else None
@@ -3265,6 +3477,74 @@ class Controller:
                 # Refused, never started: nothing is marked, so the call leaves no uncertain effect.
                 late = "The run's budget ran out" if passed == 'budget' else "The call's deadline passed"
                 raise ValueError(late + ' before it was dispatched; nothing was dispatched')
+        row_ctx = row_cond = run_observation = None
+        condition_selected = False
+        if row_requested:
+            row_ctx = self._prepare_row_call(run, assignment, arguments, row_id)
+            in_time(None)
+            if (dispatch_record.marks(effects) or condition_requested) and self.dispatch_record.uncertain(run['id'], kind='run'):
+                raise ValueError('Outstanding effect is uncertain; nothing that would change the device is sent until '
+                                 'the operator resolves it')
+            def run_observation(obs):
+                obs_op = obs['operation']
+                obs_spec = row_ctx['model']['operations'].get(obs_op)
+                if not isinstance(obs_spec, dict) or obs_spec.get('effect') != 'read' or obs_spec.get('preconditions'):
+                    return {'ok': False, 'error': f'observation operation is not a precondition-free read: {obs_op}'}
+                obs_args = {
+                    'run_dir': arguments['run_dir'],
+                    'model_dir': arguments['model_dir'],
+                    'operation': obs_op,
+                    'parameters': copy.deepcopy(obs.get('parameters') or {}),
+                    'binding': arguments['binding'],
+                    'allow_effects': ['read'],
+                }
+                if device is not None:
+                    with device.window():
+                        return call_tool('interface_execute', obs_args)
+                return self._kit_tool(call_tool, 'interface_execute', obs_args,
+                                      run_id=run['id'], stage=assignment['stage'], limits=limits)
+            from . import behaviour_ledger
+            from .device_client import DeviceUnavailable
+            try:
+                if condition_id is not None and device is not None:
+                    device.select_condition(condition_id, (progress.get('device') or {}).get('session_id'))
+                    condition_selected = True
+                row_cond = behaviour_ledger.evaluate_row_condition(
+                    row_ctx['table'], row_ctx['operation'], row_id, row_ctx['parameters'], run_observation)
+            except DeviceUnavailable as error:
+                self.log.error(error, tool=name, run_id=run['id'], stage=assignment['stage'])
+                self._event(run['id'], 'device.unavailable', {'stage': assignment['stage'],
+                    'assignment_id': assignment['id'], 'name': name, 'phase': 'before', 'reason': str(error)})
+                item = {'schema': 'interface-result/1', 'ok': False, 'transport_open_attempted': False, 'outputs': {},
+                        'units': {}, 'transcript': [], 'error': {'fault': 'operator', 'code': 'device_unavailable',
+                        'message': 'The device provider is unavailable; nothing was dispatched: ' + str(error)}}
+                unavailable = ({'ok': False, 'results': [item], 'error': item['error']} if name == 'probe_run' else item)
+                not_sent_facts = {**facts, 'connected': False}
+                dispatch_id = self.dispatch_record.begin(run['id'], kind='run', name=name, actor='worker', effects=set(),
+                    stage=assignment['stage'], assignment_id=assignment['id'], facts=not_sent_facts)
+                self.dispatch_record.finish(run['id'], dispatch_id, unavailable, kind='run', name=name, actor='worker',
+                    undispatched=True, stage=assignment['stage'], assignment_id=assignment['id'], facts=not_sent_facts)
+                return unavailable
+            if row_cond['status'] == 'condition_not_met':
+                item = {
+                    'schema': 'interface-result/1', 'ok': False, 'operation': row_ctx['operation'],
+                    'transport_open_attempted': False, 'outputs': {}, 'units': {}, 'transcript': [],
+                    'error': {'fault': 'operator', 'code': 'condition_not_met', 'message': row_cond['reason']},
+                    'holding_row': row_cond['holding_row'], 'readings': row_cond['readings'],
+                    'row': {'id': row_id, 'condition': 'not_met', 'holding_row': row_cond['holding_row'],
+                            'readings': row_cond['readings'], 'mark': 'condition_not_met'},
+                }
+                not_met = ({'ok': False, 'operation': row_ctx['operation'], 'results': [item],
+                            'error': item['error'], 'error_code': 'condition_not_met',
+                            'error_message': row_cond['reason'], 'holding_row': row_cond['holding_row'],
+                            'readings': row_cond['readings'], 'row': item['row']}
+                           if name == 'probe_run' else item)
+                not_sent_facts = {**facts, 'connected': False}
+                dispatch_id = self.dispatch_record.begin(run['id'], kind='run', name=name, actor='worker', effects=set(),
+                    stage=assignment['stage'], assignment_id=assignment['id'], facts=not_sent_facts)
+                self.dispatch_record.finish(run['id'], dispatch_id, not_met, kind='run', name=name, actor='worker',
+                    undispatched=True, stage=assignment['stage'], assignment_id=assignment['id'], facts=not_sent_facts)
+                return not_met
         # The record checks the assignment again where the dispatch is marked: one whose stage was accepted, superseded
         # or left since the call arrived dispatches nothing, so no call runs outside the stage that observes it.
         # The facts go on the start too: a dispatch that raises before it finishes is still known to the verdict.
@@ -3275,10 +3555,13 @@ class Controller:
         undispatched = False
         if device is not None:
             result, undispatched = self._device_call(run, assignment, name, arguments, device, invoke,
-                condition_id=condition_id, expected_session_id=(progress.get('device') or {}).get('session_id'))
+                condition_id=None if condition_selected else condition_id,
+                expected_session_id=(progress.get('device') or {}).get('session_id'))
         else:
             result = self._kit_tool(call_tool, name, arguments, run_id=run['id'], stage=assignment['stage'],
                                     limits=limits)
+        if row_requested and not undispatched:
+            result = self._grade_row_result(run, assignment, name, result, row_ctx, row_cond, run_observation)
         observed_artifacts = {}
         kept = [workspace, *([records.resolve()] if records else [])]
         for key in ('artifact','provenance','pages','pages_dir','manifest','package_dir','probe','model_dir','transcript'):
@@ -3296,6 +3579,156 @@ class Controller:
             undispatched=undispatched, stage=assignment['stage'], assignment_id=assignment['id'], facts=facts,
             artifacts=observed_artifacts)
         return result
+
+    def _behaviour_status(self, run, assignment, arguments):
+        """Return the configurator-owned behaviour ledger for this assignment's assigned model."""
+        if arguments:
+            raise ValueError('behaviour_status takes no arguments')
+        with self._db() as db:
+            accepted = [json.loads(r['payload']) for r in db.execute(
+                'SELECT payload FROM handoffs WHERE run_id=? ORDER BY created', (run['id'],))]
+        assigned_model_dir = next((p for p in (assignment.get('inputs') or {}) if (Path(p) / 'model.json').is_file()), None)
+        from . import behaviour_ledger
+        empty = {'table': None, 'model_sha256': None, 'rows': [],
+                 'counts': {'listed': 0, 'implemented': 0, 'agreed': 0, 'differed': 0, 'not_tested': 0}}
+        if assigned_model_dir is None:
+            result = {'ok': True, **empty, 'reason': 'No assigned model for this stage'}
+        else:
+            expected_sha = (assignment.get('inputs') or {}).get(assigned_model_dir)
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as copied:
+                snapshot = Path(copied) / Path(assigned_model_dir).name
+                try:
+                    _copy_model(assigned_model_dir, snapshot)
+                except OSError as exc:
+                    raise IntegrityError('Assigned model cannot be read: ' + assigned_model_dir) from exc
+                if expected_sha is not None and digest(snapshot) != expected_sha:
+                    raise IntegrityError('Assigned model differs from its recorded hash: ' + assigned_model_dir)
+                parsed_model = _model_json(snapshot / 'model.json')
+                table, table_sha, model_file_sha, table_error = behaviour_ledger.find_assigned_table(
+                    accepted, snapshot)
+            from interface_runtime.engine import validate_model
+            if table is None or table_sha is None or model_file_sha is None:
+                result = {'ok': True, **{**empty, 'model_sha256': model_file_sha},
+                          'reason': table_error or 'No behaviour table for the assigned model'}
+            elif not validate_model(parsed_model)['ok']:
+                result = {'ok': True, **{**empty, 'model_sha256': model_file_sha},
+                          'reason': 'Assigned model failed validation'}
+            else:
+                ledger = behaviour_ledger.compute_ledger(
+                    parsed_model, table, model_sha=model_file_sha, table_sha=table_sha,
+                    events=self._finished(run['id'], assignment), assignment=assignment, accepted=accepted)
+                result = {'ok': True, **ledger}
+        facts = {'connected': False, 'argument_sha256': {}}
+        dispatch_id = self.dispatch_record.begin(
+            run['id'], kind='run', name='behaviour_status', actor='worker', effects=set(),
+            stage=assignment['stage'], assignment_id=assignment['id'], facts=facts)
+        self.dispatch_record.finish(
+            run['id'], dispatch_id, result, kind='run', name='behaviour_status', actor='worker',
+            stage=assignment['stage'], assignment_id=assignment['id'], facts=facts)
+        return result
+
+    def _prepare_row_call(self, run, assignment, arguments, row_id):
+        """Validate a named behaviour `row` before contacting the device and return `{model, table, operation, row, parameters}`."""
+        from interface_runtime.behaviour import find_row
+        from interface_runtime.engine import ModelError, _arguments, validate_model
+        from . import behaviour_ledger
+        model_dir = arguments.get('model_dir')
+        if not isinstance(model_dir, str):
+            raise ValueError('row requires model_dir of the assigned model')
+        model_dir_sha = digest(model_dir)
+        assigned_model_dir = next((p for p, sha in (assignment.get('inputs') or {}).items()
+                                   if sha == model_dir_sha and (Path(p) / 'model.json').is_file()), None)
+        if assigned_model_dir is None:
+            raise ValueError('row applies only to the assigned model')
+        operation = arguments.get('operation')
+        if not isinstance(operation, str) or not operation:
+            raise ValueError('row requires an explicit operation name')
+        parsed_model = _model_json(Path(model_dir) / 'model.json')
+        checked = validate_model(parsed_model)
+        if not checked['ok']:
+            raise ValueError('The model fails validation, so row cannot be evaluated; nothing was dispatched: '
+                             + str(checked['defects']))
+        with self._db() as db:
+            accepted = [json.loads(r['payload']) for r in db.execute(
+                'SELECT payload FROM handoffs WHERE run_id=? ORDER BY created', (run['id'],))]
+        table, _, _, table_error = behaviour_ledger.find_assigned_table(accepted, model_dir)
+        if table is None:
+            raise ValueError(table_error or 'No behaviour table is assigned to this model')
+        row_op, row_def = find_row(table, row_id)
+        if row_def is None:
+            raise ValueError('Unknown behaviour row id: ' + row_id)
+        if row_op != operation:
+            raise ValueError(f'Behaviour row {row_id} belongs to operation {row_op}, not {operation}')
+        op_spec = parsed_model['operations'].get(row_op)
+        if not isinstance(op_spec, dict):
+            raise ValueError('Unknown operation: ' + row_op)
+        if op_spec.get('effect') in ('write', 'actuate') and row_def.get('answer') in ('rejects', 'silent'):
+            raise ValueError(f'Behaviour row {row_id} is a {row_def["answer"]} {op_spec["effect"]} and cannot be '
+                             f'sent on the device: {behaviour_ledger.WRITE_UNCERTAIN_REASON}')
+        call_params = dict(arguments.get('parameters') or {})
+        try:
+            _arguments(op_spec['parameters'], call_params)
+        except ModelError as error:
+            raise ValueError('Invalid parameters for behaviour row ' + row_id + ': ' + str(error)) from None
+        return {'model': parsed_model, 'table': table, 'operation': row_op, 'row': row_def, 'parameters': call_params}
+
+    def _grade_row_result(self, run, assignment, name, result, row_ctx, cond, run_observation):
+        """Read the device's answer for a named behaviour row, check any `accepts` effects, and attach `result['row']`."""
+        from interface_runtime.behaviour import read_answer
+        from interface_runtime.faults import classify_failure
+        from . import behaviour_ledger
+        from .device_client import DeviceUnavailable
+        if name == 'probe_run' and isinstance(result.get('results'), list) and result['results']:
+            samples = [item for item in result['results'] if isinstance(item, dict)]
+        elif isinstance(result, dict):
+            samples = [result]
+        else:
+            return result
+        ran_samples = [
+            item for item in samples
+            if item.get('ok') is True or (
+                item.get('transport_open_attempted') is True and classify_failure(item) == 'model'
+            )
+        ]
+        if not ran_samples:
+            return result
+        row_def = row_ctx['row']
+        answers = [read_answer(row_ctx['operation'], item) for item in ran_samples]
+        disagreed = [ans for ans in answers if ans != row_def['answer']]
+        actual_answer = disagreed[0] if disagreed else answers[-1]
+        effects_out = []
+        if disagreed:
+            mark = 'differed'
+        elif len(ran_samples) < len(samples):
+            mark = 'inconclusive'
+        elif row_def['answer'] == 'accepts':
+            def effect_observation(obs):
+                try:
+                    return run_observation(obs)
+                except tool_process.Unfinished as error:
+                    self.log.abandoned(error, run_id=run['id'], stage=assignment['stage'], step='effect_readback')
+                    return {'ok': False, 'error': str(error)}
+            try:
+                effects_out, mark = behaviour_ledger.evaluate_row_effects(
+                    row_def, row_ctx['parameters'], effect_observation)
+            except DeviceUnavailable as error:
+                self.log.error(error, tool=name, run_id=run['id'], stage=assignment['stage'])
+                self._event(run['id'], 'device.unavailable', {
+                    'stage': assignment['stage'], 'assignment_id': assignment['id'],
+                    'name': name, 'phase': 'after', 'reason': str(error),
+                })
+                return result
+        else:
+            mark = 'agreed'
+        row_payload = {
+            'id': row_def['id'],
+            'condition': cond['condition'],
+            'answer': actual_answer,
+            'effects': effects_out,
+            'mark': mark,
+            **({'false_rows': cond['false_rows']} if cond.get('false_rows') else {}),
+        }
+        return {**result, 'row': row_payload}
 
     def close(self, timeout=10):
         with self._lock:

@@ -36,7 +36,7 @@ MAX_COMMANDS = 64
 EVIDENCE = ('serial-listen.json', 'BINDING_CONTEXT.json')
 # What a handler task and the cross-check get of the single worker's kit: the model document, and the validator and
 # qualifier with the runtime they import.
-KIT = ('INTERFACE_MODEL.md', 'validate.py', 'qualify.py', '_toolkit')
+KIT = ('INTERFACE_MODEL.md', 'validate.py', 'qualify.py', 'behaviour_check.py', '_toolkit')
 FRAGMENT_SCHEMA = 'interpret-fragment/1'
 RECORD_SCHEMA = 'interpret-task-record/1'
 
@@ -242,7 +242,14 @@ class _Attempt:
         model = _model(frame, kept)
         replies = {'schema': 'interface-replies/1',
                    'operations': {fragment['operation']: fragment['replies'] for fragment in kept}}
-        return {'model.json': model, 'replies.json': _replies_schema(replies)}, _validation(model)
+        out = {'model.json': model, 'replies.json': _replies_schema(replies)}
+        if any(isinstance(fragment.get('behaviour'), list) for fragment in kept):
+            out['behaviour.json'] = {
+                'schema': 'interface-behaviour/1',
+                'operations': {fragment['operation']: {'rows': fragment['behaviour']}
+                               for fragment in kept if isinstance(fragment.get('behaviour'), list)},
+            }
+        return out, _validation(model)
 
     def repair(self):
         """A repair from the previous attempt's final, cross-checked model: the handler task of each operation a
@@ -262,6 +269,13 @@ class _Attempt:
                 files['replies.json'] = json.loads((final / 'replies.json').read_text(encoding='utf-8'))
             else:
                 self.notes.append('The previous attempt\'s replies.json could not be read; it is treated as absent.')
+        if (final / 'behaviour.json').is_file():
+            try:
+                loaded_beh = json.loads((final / 'behaviour.json').read_text(encoding='utf-8'))
+                if isinstance(loaded_beh, dict) and isinstance(loaded_beh.get('operations'), dict):
+                    files['behaviour.json'] = loaded_beh
+            except (OSError, ValueError):
+                pass
         model, differences = files['model.json'], self.plan.get('differences') or []
         named = _named_operations(differences)
         frame = {'schema': _schema(), 'device': model.get('device'), 'channel': model.get('channel'),
@@ -330,7 +344,7 @@ class _Attempt:
             **{'notes/' + name + '.md': text for name, text in self.task_notes.items()},
             'TASKS.json': self.tasks_json, **self.kit(), **(repair or {}), **documents,
             'TASK.json': {'schema': 'interpret-task/1', 'kind': 'cross-check', 'repair': bool(repair),
-                          'writes': ['model.json', 'replies.json', 'NOTES.md'], **entry}},
+                          'writes': ['model.json', 'replies.json', 'behaviour.json', 'NOTES.md'], **entry}},
             editable=assembled, with_seal=True)
         try:
             defects = _validation(json.loads((workspace / 'model.json').read_text(encoding='utf-8')))['defects']
@@ -550,6 +564,10 @@ def _replaced(files, fragments):
                                + fragment['provenance'])
         if isinstance((files.get('replies.json') or {}).get('operations'), dict):
             files['replies.json']['operations'][name] = fragment['replies']
+        if isinstance(fragment.get('behaviour'), list):
+            if not isinstance((files.get('behaviour.json') or {}).get('operations'), dict):
+                files['behaviour.json'] = {'schema': 'interface-behaviour/1', 'operations': {}}
+            files['behaviour.json']['operations'][name] = {'rows': fragment['behaviour']}
     if 'replies.json' in files:
         files['replies.json'] = _replies_schema(files['replies.json'])
     return files

@@ -22,9 +22,9 @@ Every file here is a sealed input: read it and leave it unchanged. Changing one 
 - `DOCUMENTS.json` and the `documents/` pages your command's evidence cites, when supplied: supplementary documents,
   evidence of meanings, units and framing as `TASKS.json` describes them; the firmware wins where they disagree.
   `TASK.json` names any cited page its size bound left out.
-- `INTERFACE_MODEL.md`: the model document. It says how an operation is written: its wire steps, and beside them
-  what it means. `validate.py` and `qualify.py`, with the `_toolkit/` they use: the model's validator and offline
-  qualifier.
+- `INTERFACE_MODEL.md`: the model document. It says how an operation is written: its wire steps, its behaviour table
+  rows, and beside them what it means. `validate.py`, `qualify.py` and `behaviour_check.py`, with the `_toolkit/` they
+  use: the model's validator, offline qualifier and behaviour-table checker.
 - `PREVIOUS_FRAGMENT.json`, `PREVIOUS_OPERATION.json` and `DIFFERENCES.json`, in a repair: the fragment this command's
   task wrote before, the operation as the previous final model has it, and what the device did that contradicts it.
   Start from the previous operation and change what the differences contradict.
@@ -55,10 +55,14 @@ Every file here is a sealed input: read it and leave it unchanged. Changing one 
 - `provenance`: the model's provenance entries for this operation, at least one for `operations.<name>`.
 - `replies`: the operation's entry in `replies.json`: the reply you predict from the code for each exchange step,
   independently of the model.
+- `behaviour` (list of rows): this operation's rows for `behaviour.json` (`interface-behaviour/1`, as
+  `INTERFACE_MODEL.md` describes them): every answer (`accepts`, `rejects`, `silent`) this handler can give, in the
+  order the handler checks conditions, with `replies` and `evidence_refs`. The assembly joins every fragment's rows
+  into `behaviour.json`.
 
-Write no precondition: a precondition spans operations, and you see one. The assembly takes your operation without
-`preconditions`. If the code shows that the device refuses your command unless another command reports a given value,
-name it in `NOTES.md`; the last worker, which sees the whole model, writes it.
+An operation sends the commands the firmware requires for that task and nothing else (several exchanges belong in one operation only where the firmware itself splits the task into commands, as arm, load, commit). Where the firmware rejects or ignores the request, the operation still sends it and the device's answer is the result: never send a command that belongs to another task so that a request succeeds, and say in the operation's `description` when the firmware rejects or ignores it. A mode or state the firmware requires is a row of the behaviour table, never a command to prepend.
+
+Write no precondition: a precondition spans operations, and you see one. The assembly takes your operation without `preconditions`. If the code shows that the device refuses your command unless another command reports a given value, name it in `NOTES.md`; the last worker, which sees the whole model, writes it.
 
 Check it before you finish. In a folder of your own, such as `check/`, write `model.json` with the schema, device and
 channel of `MODEL_FRAME.json`, an `identity` naming the identity operation, that operation (yours if your command

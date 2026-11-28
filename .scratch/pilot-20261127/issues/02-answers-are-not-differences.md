@@ -1,0 +1,250 @@
+# The driver reproduces the firmware's answers, tracked row by row
+
+Status: ready-for-agent
+
+Seams: configurator/workers (interpret output, gateway, difference rule, briefs); runtime/package (one pure check).
+Model format, package format and `preconditions` do not change.
+
+Rewritten 2026-11-28 after the user chose a behaviour table with formal tracking. The earlier text of this ticket
+called a rejection an answer once the operation had succeeded before; that rule is dropped.
+
+## Problem
+
+Two paths turn a faithful driver into one that forces requests through.
+
+**Interpret adds commands.** On two pilot devices the worker noted that the firmware rejects a request in some mode,
+then put a mode change in front of it so the request succeeds. Its notes: "To fulfill setting regardless of initial
+mode the operation explicitly enters [the mode] first". The brief invites this:
+`resources/toolchain/skills/interpret-interface/SKILL.md:12` says "Implement required transactions, including multiple
+exchanges when needed", and `resources/interpret_tasks/CROSS_CHECK.md:32` lists "modes the firmware must be put in
+first".
+
+**Repair removes correct answers.** A third device's first draft sent each request as the firmware expects and said in
+its notes where the firmware rejects or ignores it. Probe happened to send two such requests. The device answered as
+the notes predicted. `_device_diff` (`src/generative_driver/configurator.py:458`) counts every live failure the runtime
+attributes to the model, so `_outcome` (`:366`) returned "Run evidence contradicts the model", twice. Each repair added
+a forced mode change. The draft scored 1455/1457 regraded; the repaired driver 1397.
+
+In both cases the worker knew the firmware's behaviour and wrote it as prose in `NOTES.md`. No later stage reads that
+prose, so nothing checked the driver against it and nothing tested it.
+
+## Behaviour
+
+### A. Operations reproduce the firmware
+
+Rule for every text that tells a worker how to write or repair a model:
+
+> An operation sends the commands the firmware requires for that task and nothing else. Where the firmware rejects or
+> ignores the request, the operation still sends it, and the device's answer is the result. Never send a command that
+> belongs to another task so that a request succeeds: the caller owns that step. Say in the operation's `description`
+> when the firmware rejects or ignores it.
+
+Several exchanges belong in one operation only where the firmware itself splits the task into commands, as arm, load,
+commit.
+
+Texts to change, each in its own voice:
+
+- `resources/toolchain/skills/interpret-interface/SKILL.md`: step 1 and "Model rules".
+- `resources/interpret_tasks/HANDLER.md:59` and `CROSS_CHECK.md:32–37`: a mode the firmware requires is a row of the
+  behaviour table (part B), never a command to prepend.
+- Repair briefs, `configurator.py:2176` and `supplied/candidate_context.py:97`: an answer the table predicts is not a
+  defect; keep the operation.
+
+### B. Interpret hands on a behaviour table
+
+`behaviour.json`, schema `interface-behaviour/1`, beside `model.json` and `replies.json`. It is a required interpret
+output, sealed and hashed with them. The configurator binds it in the interpret handoff's notes to the digest of the
+model it describes, as it binds probe records.
+
+```json
+{"schema": "interface-behaviour/1",
+ "operations": {
+  "set_level": {"rows": [
+   {"id": "set_level.running",
+    "when": {"state": [{"observation": {"operation": "read_mode", "parameters": {}, "output": "mode"},
+                        "operator": "eq", "expected": 3}]},
+    "answer": "rejects", "effect": [],
+    "replies": {"parameters": {"level": 40}, "steps": [{"lines": ["SET FAIL"]}]},
+    "evidence_refs": ["0x080003e0"], "description": "Refused while running."},
+   {"id": "set_level.low",
+    "when": {"input": [{"parameter": "level", "operator": "lt", "value": 10}]},
+    "answer": "rejects", "effect": [], "replies": {"parameters": {"level": 9}, "steps": [{"lines": ["SET FAIL"]}]},
+    "evidence_refs": ["0x080003f4"], "description": "Below the lower bound."},
+   {"id": "set_level.ok", "when": {},
+    "answer": "accepts",
+    "effect": [{"observation": {"operation": "read_level", "parameters": {}, "output": "level"},
+                "becomes": {"parameter": "level"}}],
+    "replies": {"parameters": {"level": 40}, "steps": [{"lines": ["SET DONE"]}]},
+    "evidence_refs": ["0x08000410"], "description": "Stores the level."}]}}}
+```
+
+- Every operation of the model has at least one row. A row's `id` is unique in the table and stays the same across
+  repairs while the row means the same thing.
+- **Rows are read in order, and the first whose `when` holds applies**, as the handler's own checks run. An empty
+  `when` always holds.
+- `when` holds any of: `state`, a list of equality tests on a read operation of the same model (the `observation`
+  shape `preconditions` use; operators `eq`, `ne`); `input`, a list of tests on the operation's own parameters
+  (`lt`, `le`, `gt`, `ge`, `eq`, `ne`); `unobservable`, text naming a condition no read operation reports, such as a
+  pending flag. All listed tests must hold.
+- `answer` is `accepts`, `rejects` or `silent`.
+- `effect` lists what a read shows afterwards: `becomes` is `{"value": v}` or `{"parameter": name}`. Empty means no
+  read operation changes. An effect no read shows goes in `description`.
+- `replies` is the reply the firmware gives in this row, in the shape of one `replies.json` operation entry, with the
+  parameters that reach the row. A `silent` row's requested command has no reply.
+- `evidence_refs` cites the code the row was read from, as the model's provenance does.
+
+Task mode: a handler's fragment carries its operation's rows, the assembly joins them, and the cross-check reviews
+conditions that span commands.
+
+### C. The pure check: listed and implemented
+
+`behaviour_check(model, table)` in `interface_runtime`, shipped to the interpret workspace as `behaviour_check.py`
+beside `validate.py` and `qualify.py`. It needs no device and reads no truth. It returns `{ok, defects, rows}`.
+
+1. **Listed.** The table is valid: the schema above, every operation covered, every `observation` a read operation of
+   the model without a precondition, every `parameter` and `output` one the model declares.
+2. **Implemented.** Each row's `replies` are run through the real engine over the scripted device that qualification
+   uses. The result must be the row's answer:
+   - `accepts`: the call succeeds;
+   - `rejects`: the call fails and the requested operation's last transcript entry is `completed` with
+     `device_rejected: true`;
+   - `silent`: error code `timeout`, that entry `attempted` with empty `rx_hex`.
+3. **No other task's command.** A step of an operation before its last must not send a request that another
+   operation's last step can send: equal bytes when both are literal; otherwise the other request's literal parts
+   match in place and each argument field holds a value its parameter allows. A match is a defect naming both
+   operations.
+
+The interpret brief runs it before submitting. The configurator runs the same check on the handed-on files when it
+prepares probe, where it runs the `capability_mapping` check (`supplied/stages.py:463`) and `model_validate`.
+
+A defect, or a missing table, adds one `device_diff` entry `{source: 'behaviour', defects}` and so starts a repair.
+Each defect is raised once per run: one already in the previous repair's feedback becomes an open question instead.
+A run whose table is still missing goes on with today's difference rule.
+
+### D. Device calls name a row
+
+`probe_run` and `interface_execute` take an optional `row`, a row id of the assigned model's table, on live calls.
+The gateway, before it sends:
+
+1. Refuses an unknown id, or a row of another operation, as a tool refusal.
+2. Refuses a `rejects` or `silent` row of a write or actuate operation: sending it would leave an uncertain effect
+   (`docs/adr/0011`). The ledger records `not_tested`, reason `would leave a write uncertain`.
+3. Evaluates the operation's rows in order: `input` tests from the call's parameters, `state` tests by running each
+   observation afresh. Rows with `unobservable` are passed over and recorded as not observed. When the first row that
+   holds is not the named one, nothing is sent and the result is `condition_not_met`, naming the row that holds and
+   the values read.
+
+Then it sends the request, reads the answer as in part C, and for an `accepts` row runs each `effect` observation and
+compares. The tool result gains `row: {id, condition, answer, effects, mark}` where `condition` is `met` or
+`not_observed` and `mark` is `agreed` or `differed`.
+
+Reads need no grant and leave no uncertain effect, so every row of a read operation can be tested, rejections and
+silence included.
+
+`behaviour_status`, a managed call with no arguments, returns the ledger (part E) of the assigned model. Probe and
+ground get it and `row` in `STAGE_TOOLS` and in the supplied stages' tool lists (`supplied/stages.py:196–204`,
+`supplied/ground.py:72–80`).
+
+### E. The ledger
+
+The configurator computes it from its own records: the check of part C and the tool results of part D. A worker's
+report never sets a mark. It is `configurator.behaviour` in `stage-notes/1`, handed on:
+
+```json
+{"table": {"name": "behaviour.json", "sha256": "…"}, "model_sha256": "…",
+ "rows": [{"id": "set_level.ok", "operation": "set_level", "answer": "accepts",
+           "implemented": true, "checked": "agreed", "condition": "met",
+           "evidence_kind": "live", "dispatches": ["41", "43"]},
+          {"id": "set_level.running", "operation": "set_level", "answer": "rejects",
+           "implemented": true, "checked": "not_tested", "reason": "would leave a write uncertain"}],
+ "counts": {"listed": 3, "implemented": 3, "agreed": 1, "differed": 0, "not_tested": 2}}
+```
+
+- `checked` is `agreed`, `differed`, `condition_not_met` or `not_tested`. The newest result for a row wins, except
+  that `differed` is kept until the model is repaired.
+- Marks belong to one model digest and one table digest. A stage starts from the marks of the handoff before it when
+  both digests are the same; a repaired model starts with every row `not_tested`.
+- The ledger of the emit handoff is the run's final one. Run status shows its counts. The verdict does not change.
+- When interpret hands on a repaired table, the configurator lists the row ids added, removed and changed against the
+  previous one as `configurator.behaviour_changes`, so a row cannot be dropped unseen.
+- Nothing in the ledger stops a run. Rows left `not_tested` are open questions in the notes.
+
+### F. What counts as a device difference
+
+In `_device_diff`, for a live failure of the assigned model that the runtime attributes to the model after the
+transport opened:
+
+- The call named a row: `differed` is a difference and names the row; `agreed` is not.
+- The call named no row, or the named row was passed as `not_observed`: when the answer is a rejection or silence and
+  a row of that operation has that answer and was not shown false by the reads of part D, it is a **predicted
+  answer**, not a difference. It is listed as `configurator.device_answers`, each
+  `{dispatch_id, operation, answer, rows}`, and given to a later repair as context.
+- A call that succeeds where the named row says `rejects` or `silent` is `differed`: a difference.
+- Everything else is a difference as today: any other failure, `probe_diff` defects, `model_contract` defects.
+
+What leaves an effect uncertain is unchanged (`docs/adr/0011`).
+
+### G. Probe and ground briefs
+
+- Call `behaviour_status` first. Name the `row` on every device call.
+- Test each row of a read operation and each `accepts` row of a write once; then stop. List rows you could not reach
+  under `unresolved`, with the reason.
+- Never send a write to provoke a rejection or silence.
+- A `condition_not_met` result is information: bring the device to the row's condition with the operations the model
+  has, or test another row.
+
+## Red tests
+
+Made-up devices only. One test red, then green, per behaviour.
+
+- `tests/test_behaviour_table.py` (new), runtime/package seam:
+  - a valid table passes; a table missing an operation, naming an unknown output, or with a duplicate id has a defect;
+  - an `accepts`, a `rejects` and a `silent` row each replay to their answer; a `rejects` row whose reply the model's
+    reject list does not name is not implemented;
+  - a two-step operation whose first step is another operation's literal command has the defect; so does a literal
+    step that another operation's request with an argument can produce; a firmware-split arm, load, commit has none.
+- `tests/test_configurator.py`, over recorded tool events:
+  - a call naming an `accepts` row that the device rejects, no other row predicting it: a difference naming the row;
+  - a call naming no row, rejected, and the table has a `rejects` row with an `unobservable` condition: no
+    difference, one `device_answers` entry, outcome `advance`;
+  - a read naming a `rejects` row that succeeds: a difference;
+  - a missing table gives one `behaviour` entry and outcome `revise`; the same defect after one repair is an open
+    question and the outcome is `advance`;
+  - the ledger appears in the notes with counts, carries to ground for the same digests and resets after a repair;
+  - a repaired table with a row removed lists it in `behaviour_changes`.
+- Gateway (`tests/test_supplied_runs.py` or `tests/test_package_tools.py`), over a scripted device:
+  - `row` naming a row whose state test does not hold: nothing dispatched, `condition_not_met` with the values read;
+  - `row` naming a `rejects` row of a write: refused before contact, nothing uncertain;
+  - `row` naming an `accepts` row: effect read back; a wrong read-back gives `differed`;
+  - `behaviour_status` returns the ledger.
+- Briefs: assert the rule of part A and the lines of part G where `tests/test_supplied_stages.py` and
+  `tests/test_supplied_stage_files.py` already assert brief text.
+
+## Also change
+
+- `resources/docs/INTERFACE_MODEL.md`: a short "Behaviour table" section with the format and the check.
+- `docs/design.md`, amendment item "The device drives repair" (line 82), and `CONTEXT.md`: define *answer*,
+  *behaviour table* and *ledger* once; say a predicted answer is not a difference. `CONTEXT.md`'s "Outcome" stays a
+  dispatch's outcome.
+- `docs/client-interface.md` if it lists the keys of `stage-notes/1`.
+- `.scratch/learning-loop/spec.md`, open question 3: note that the hypothesis is a declarative table, per operation.
+
+## Order inside the ticket
+
+A, then B with C (format and pure check), then E and F over recorded events, then D, then G. Commit each.
+
+## Not in this ticket
+
+- Testing a rejection or silence of a write on the device. It needs `docs/adr/0011` to say that a declared rejection,
+  or a predicted silence confirmed by read-back, leaves no uncertain effect. Future work, by the user's decision.
+- Checking that the table is complete against the kit analysis: every rejection reply, branch and written variable
+  mapped to a row.
+- Sequences from reset and the conformance suite of `.scratch/learning-loop/spec.md`.
+- Shipping the table and ledger inside the package: it changes the package format (`docs/adr/0010`).
+- Making task mode the default.
+
+## Done when
+
+The red tests pass and the engine, configurator and supplied-stage suites pass. A run whose probe meets a rejection
+the table predicts advances without a repair, and a model that prepends another task's command is sent back to
+interpret once.

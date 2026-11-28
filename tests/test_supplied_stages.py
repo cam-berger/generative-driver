@@ -563,6 +563,103 @@ class OwnCopiesTests(TemporaryDirectoryCase):
         self.assertEqual(given.read_bytes(), Path(rules.__file__).read_bytes())
         self.assertEqual(Path(rules.__file__).parent.name, 'supplied')
 
+    def test_03_copy_binding_to_integer_parameter_accepts_whole_float_and_refuses_fractional(self):
+        rules = stage_module(self, 'capabilities')
+        model = {
+            'channel': {'type': 'tcp'},
+            'operations': {
+                'configure': {
+                    'parameters': {
+                        'level': {'type': 'integer', 'minimum': 0, 'maximum': 100},
+                        'gain': {'type': 'number', 'minimum': 0.0, 'maximum': 10.0},
+                        'mode': {'type': 'string', 'enum': ['low', 'high']},
+                    },
+                    'outputs': {},
+                },
+            },
+        }
+        mapping = {
+            'schema': 'capabilities/2',
+            'tasks': {
+                'set_all': {
+                    'operation': 'configure',
+                    'constants': {},
+                    'inputs': {
+                        'level': {'parameter': 'level', 'kind': 'copy'},
+                        'gain': {'parameter': 'gain', 'kind': 'copy'},
+                        'mode': {'parameter': 'mode', 'kind': 'copy'},
+                    },
+                    'outputs': {},
+                },
+            },
+        }
+        self.assertEqual(rules.validate_capabilities(mapping, model, ('set_all',)), {'ok': True, 'errors': []})
+        bound = rules.bind_task(mapping, 'set_all', {'level': 24.0, 'gain': 2.5, 'mode': 'high'}, model)
+        self.assertEqual(bound, {'operation': 'configure', 'parameters': {'level': 24, 'gain': 2.5, 'mode': 'high'}})
+        self.assertIs(type(bound['parameters']['level']), int)
+        with self.assertRaisesRegex(ValueError, '^Integer parameter requires exact conversion$'):
+            rules.bind_task(mapping, 'set_all', {'level': 24.5, 'gain': 2.5, 'mode': 'high'}, model)
+        for outside in (101.0, -1.0):
+            with self.subTest(outside=outside), self.assertRaisesRegex(ValueError, 'bounds'):
+                rules.bind_task(mapping, 'set_all', {'level': outside, 'gain': 2.5, 'mode': 'high'}, model)
+        # validate_capabilities agrees on integer constants too.
+        const_mapping = lambda val: {
+            'schema': 'capabilities/2',
+            'tasks': {
+                'set_fixed': {
+                    'operation': 'configure',
+                    'constants': {'level': val, 'gain': 1.5, 'mode': 'low'},
+                    'inputs': {},
+                    'outputs': {},
+                },
+            },
+        }
+        self.assertTrue(rules.validate_capabilities(const_mapping(24.0), model, ('set_fixed',))['ok'])
+        self.assertFalse(rules.validate_capabilities(const_mapping(24.5), model, ('set_fixed',))['ok'])
+        self.assertFalse(rules.validate_capabilities(const_mapping(101.0), model, ('set_fixed',))['ok'])
+
+
+class BehaviourBriefTests(StageCase):
+    """Probe and ground briefs tell workers to track behaviour rows with `behaviour_status` (Ticket 02 part G)."""
+
+    def test_02_G_probe_and_ground_briefs_name_behaviour_status_rows_and_write_safety(self):
+        from generative_driver.configurator import GROUND_OBJECTIVE, Controller
+        options = {'device': {'session_id': 'supplied', 'binding': BINDING}}
+        probe_obj = self.prepare('probe', self.interpreted(), options)['objective']
+        ground_obj = self.prepare('ground', self.probed(), options)['objective']
+        for label, text in (('supplied probe', probe_obj), ('supplied ground', ground_obj)):
+            with self.subTest(stage=label):
+                self.assertIn('behaviour_status', text)
+                self.assertIn('row', text.lower())
+                self.assertIn('accepts', text)
+                self.assertIn('unresolved', text)
+                self.assertIn('never send a write to provoke a rejection or silence', text.lower())
+                self.assertIn('condition_not_met', text)
+                self.assertIn('when a behaviour table is present', text.lower())
+                self.assertIn('omit row', text.lower())
+        # Generic probe and ground briefs also include the Part G rules.
+        cfg = Controller(self.root / 'home-generic')
+        self.addCleanup(cfg.close)
+        ws = self.root / 'generic-probe'
+        ws.mkdir()
+        model_dir = self.root / 'generic-model'
+        model_dir.mkdir()
+        (model_dir / 'model.json').write_text(json.dumps(MODEL), encoding='utf-8')
+        accepted = [{'stage': 'interpret', 'artifacts': [{'path': str(model_dir), 'sha256': digest(model_dir)}]}]
+        generic_probe = cfg._prepare({'goal': 'Probe the device', 'effects': ['read'], 'binding': BINDING},
+                                     'probe', self.root / 'run-g', ws, accepted)['objective']
+        for label, text in (('generic probe', generic_probe), ('generic ground', GROUND_OBJECTIVE)):
+            with self.subTest(stage=label):
+                self.assertIn('behaviour_status', text)
+                self.assertIn('accepts', text)
+                self.assertIn('unresolved', text)
+                self.assertIn('never send a write to provoke a rejection or silence', text.lower())
+                self.assertIn('condition is not met', text.lower())
+                self.assertIn('when a behaviour table is present', text.lower())
+                self.assertIn('omit row', text.lower())
+        # Supplied probe brief asks for probe_run with n=1 on at least one reachable accepts row for emit.
+        self.assertIn('probe_run with n=1', probe_obj)
+
 
 if __name__ == '__main__':
     unittest.main()

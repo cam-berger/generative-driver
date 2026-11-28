@@ -56,7 +56,7 @@ The evaluator's reference state machine (`expected_state`, about 30 lines) could
 
 1. History: how much earlier behavior must keep working after consolidation, versus living only in git.
 2. Who runs the loop: a configurator-owned loop with agent steps (recommended, since it keeps device ownership, durability and comparability) or one host-agent session.
-3. Hypothesis format: executable code or a declarative transition table; parameter value classes; timing and unsolicited output; devices without reset (homing sequences, power cycling).
+3. Hypothesis format: settled as a declarative behaviour table, per operation (`interface-behaviour/1`, see `.scratch/pilot-20261127/issues/02-answers-are-not-differences.md`); still open: parameter value classes, timing and unsolicited output, and devices without reset (homing sequences, power cycling).
 4. A revision budget replacing the fixed two repairs.
 5. Whether the package ships the learned model, so applications can simulate the device and the driver can detect deviations.
 6. Mapper-library format and admission.

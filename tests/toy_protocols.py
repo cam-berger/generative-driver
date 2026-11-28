@@ -160,7 +160,7 @@ class ToyTransport:
         else:
             raise AssertionError(f"unknown scripted protocol step: {label!r}")
 
-    def exchange(self, tx, rx, timeout_ms):
+    def exchange(self, tx, rx, timeout_ms, reject_line_prefix=()):
         if not self.script:
             raise AssertionError(f"unexpected extra command: {tx!r}")
         label, reply = self.script.pop(0)

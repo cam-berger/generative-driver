@@ -138,7 +138,7 @@ class InventoryTests(TaskCase):
         self.assertEqual([record['task'] for record in seen(folder)], ['acquire', 'inventory'])
 
 
-KIT = {'TASKS.json', 'INTERFACE_MODEL.md', 'validate.py', 'qualify.py'}
+KIT = {'TASKS.json', 'INTERFACE_MODEL.md', 'validate.py', 'qualify.py', 'behaviour_check.py'}
 
 
 class HandlerTests(TaskCase):
@@ -552,7 +552,7 @@ class OneFormatTaskTests(TaskCase):
                 if record['task'] != 'inventory':
                     self.assertEqual(texts['INTERFACE_MODEL.md'].encode('utf-8'), model_document().read_bytes())
         check = records[-1]
-        self.assertEqual(check['TASK.json']['writes'], ['model.json', 'replies.json', 'NOTES.md'])
+        self.assertEqual(check['TASK.json']['writes'], ['model.json', 'replies.json', 'behaviour.json', 'NOTES.md'])
         self.assertTrue({'model.json', 'replies.json'} <= set(check['files']))
         # The handler's guide: meanings are fields of the model, and a needed precondition goes into the notes.
         guide = ' '.join(texts_of(records[1]['workspace'])['HANDLER.md'].split())

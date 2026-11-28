@@ -79,7 +79,7 @@ Streams handle partial reads/writes and retain bytes beyond delimiters. Short ex
 
 All supplied positive forms must hold. Byte forms: `equals_hex` (whole reply), `prefix_hex`, `contains_text` (substring anywhere, including errors). Line forms, only with `lines`/`until`: `contains_line`, `line_prefix_present`, `first_line_prefix`, `final_line_equals`, `final_line_token` (first whitespace token of last line). Literals are nonempty, within receive bounds; line literals are printable ASCII and token forms a single token. JSON keys cannot repeat; choose different forms to pin different identity fields.
 
-`reject_line_prefix` names 1–16 distinct nonempty printable ASCII prefixes. Any matching error line fails even when positives hold. Every `lines` step needs this rejection list and at least one positive guard.
+`reject_line_prefix` names 1–16 distinct nonempty printable ASCII prefixes. Any matching error line fails even when positives hold. Every `lines` step needs this rejection list and at least one positive guard. In a `lines` exchange, a complete line starting with one of these prefixes marks a device rejection and ends the reply at the first of the completion line, `max_lines` complete lines, or the deadline, without timing out.
 
 | Decoder | Fields / result |
 |---|---|
@@ -110,9 +110,9 @@ UART/TCP only. Read through the first completion line, retaining later bytes for
 {"mode":"lines","max_bytes":256,"end":{"line_token":"ok"},"newline":"crlf","max_lines":8}
 ```
 
-`end` has exactly one nonempty printable ASCII form: `line_equals`, `line_token` (single first word), or `line_prefix`. `newline` is `auto` (default), `lf` or `crlf`; `max_lines` is 1–4096, default 4096. Split on LF and remove one trailing CR. Auto accepts LF/CRLF per line; mismatched explicit policy fails `framing`.
+`end` has exactly one nonempty printable ASCII form: `line_equals`, `line_token` (single first word), or `line_prefix`. `newline` is `auto` (default), `lf` or `crlf`; `max_lines` is 1–4096, default 4096, and is the most lines the firmware sends in one reply, error replies included. A one-line reply takes `max_lines: 1`. Split on LF and remove one trailing CR. Auto accepts LF/CRLF per line; mismatched explicit policy fails `framing`.
 
-The complete reply, including final newline, must fit byte/line bounds. Missing completion at a bound fails `limit`; expired deadline `timeout`; early TCP close `disconnect`. The engine repeats shape checks for replay/injected transports: final LF, bounds, newline policy, and last line being the first completion match.
+The complete reply, including final newline, must fit byte/line bounds. Once a complete line matches `reject_line_prefix`, the read ends at the first of the `end` line, `max_lines` complete lines, or the deadline, returning through the last complete line as a completed `device_rejected` transcript entry (`execution_error`); with `max_lines: 1` it returns at once. Otherwise, missing completion at a bound fails `limit`; expired deadline `timeout` (keeping any bytes received in `rx_hex`, with status `attempted`); early TCP close `disconnect`. The engine repeats shape checks for replay/injected transports: final LF, bounds, newline policy, no completion match before the last line, and the reply ending at completion or holding a declared rejection line.
 
 Use completion-aware `lines`, never `up_to` or newline-only `until`, for multi-line replies: either can leave a tail that contaminates the next exchange. Pin acknowledgments with `final_line_equals`/`final_line_token` plus error prefixes; substring `ok` also matches `not ok` and `token`. Pin identity family/version/type separately, including token boundaries (trailing space or whole-line `contains_line`). Status must pin its own line shape.
 
@@ -204,6 +204,32 @@ Use `interface-replies/2`, one hex reply per exchange/control in order, excludin
 Fault the first identity transfer and first requested-operation transfer: changed first byte, truncation before required guard/decoder bytes (exact loses last byte), over-bound reply, declared error prefix padded with zeros, changed positive literal and timeout. Inapplicable faults are marked so. Every applicable fault must fail at that step before later TX.
 
 The padding diagnostic zero-pads `up_to` replies and compares outputs; differing outputs expose length-sensitive decoding but do not affect verdict. Qualification checks predicted bytes/guards, never device truth.
+
+## Behaviour table
+
+Write `behaviour.json` (`interface-behaviour/1`) beside `model.json` and `replies.json` to list every answer the firmware gives for each operation, one row per condition:
+
+```json
+{"schema": "interface-behaviour/1",
+ "operations": {
+  "set_level": {"rows": [
+   {"id": "set_level.running",
+    "when": {"state": [{"observation": {"operation": "read_mode", "parameters": {}, "output": "mode"},
+                        "operator": "eq", "expected": 3}]},
+    "answer": "rejects", "effect": [],
+    "replies": {"parameters": {"level": 40}, "steps": [{"lines": ["SET FAIL"]}]},
+    "evidence_refs": ["0x080003e0"], "description": "Refused while running."},
+   {"id": "set_level.ok", "when": {},
+    "answer": "accepts",
+    "effect": [{"observation": {"operation": "read_level", "parameters": {}, "output": "level"},
+                "becomes": {"parameter": "level"}}],
+    "replies": {"parameters": {"level": 40}, "steps": [{"lines": ["SET DONE"]}]},
+    "evidence_refs": ["0x08000410"], "description": "Stores the level."}]}}}
+```
+
+Every operation of the model has at least one row, and each row `id` is unique across the table and kept across repairs while the row means the same thing. Rows are read in order and the first whose `when` holds applies; an empty `when` always holds. `when` holds any of `state` (`observation` of a read operation without preconditions, operator `eq` or `ne`, `expected`), `input` (`parameter`, operator `lt`/`le`/`gt`/`ge`/`eq`/`ne`, `value`), and `unobservable` (text naming a condition no read reports). `answer` is `accepts`, `rejects` or `silent`. `effect` lists read observations whose output becomes `{"value": v}` or `{"parameter": name}` afterwards. `replies` holds `steps` (`{"lines": [...]}` or `{"hex": ...}`, omitting or marking the silent step for `silent`) and optional `parameters`. `evidence_refs` cites the code the row was read from.
+
+Run `python3 behaviour_check.py . behaviour.json` before submitting. It verifies offline that the table is valid, that every row's replies replay to its declared answer through the real runtime (`accepts` succeeds, `rejects` completes with `device_rejected: true`, `silent` times out with empty `rx_hex`), and that no operation prepends another operation's command before its own last step.
 
 ## Meanings
 

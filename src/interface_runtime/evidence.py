@@ -62,7 +62,7 @@ class ReplayFactory:
         parent = self
         class Handle:
             closed = False
-            def exchange(self, tx, rx, timeout_ms):
+            def exchange(self, tx, rx, timeout_ms, reject_line_prefix=()):
                 return self._call(tx, rx, timeout_ms)
             def control(self, setup, tx, rx, timeout_ms):
                 return self._call(tx, rx, timeout_ms, setup)
@@ -93,16 +93,18 @@ class RecordingFactory:
         handle = self.factory(channel, binding)
         parent = self
         class Recorder:
-            def exchange(self, tx, rx, timeout_ms):
-                return self._call(tx, rx, timeout_ms)
+            def exchange(self, tx, rx, timeout_ms, reject_line_prefix=()):
+                return self._call(tx, rx, timeout_ms, reject_line_prefix=reject_line_prefix)
             def control(self, setup, tx, rx, timeout_ms):
                 return self._call(tx, rx, timeout_ms, setup)
-            def _call(self, tx, rx, timeout_ms, setup=None):
+            def _call(self, tx, rx, timeout_ms, setup=None, reject_line_prefix=()):
                 entry = {'tx_hex':tx.hex(),'rx':copy.deepcopy(rx),'timeout_ms':timeout_ms}
                 if setup is not None:
                     entry['setup'] = copy.deepcopy(setup)
                 # Only completed responses are replayable. Engine transcript retains failed attempts.
-                data = (handle.exchange(tx, rx, timeout_ms) if setup is None else
+                data = (handle.exchange(tx, rx, timeout_ms, reject_line_prefix)
+                        if setup is None and reject_line_prefix else
+                        handle.exchange(tx, rx, timeout_ms) if setup is None else
                         handle.control(setup, tx, rx, timeout_ms))
                 if type(data) is not bytes:
                     raise TransportError('invalid_response','transport must return bytes')

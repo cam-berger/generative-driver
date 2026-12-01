@@ -613,6 +613,44 @@ def live_behaviour():
 
 
 MODE, LEVEL = observe('read_mode', 'mode'), observe('read_level', 'level')
+LATCH = 'the armed latch at 0x20000014'
+
+
+class LatchFirmware(Firmware):
+    """The dimmer with a latch that no query reports: `ARM` sets it, and the next accepted `SET` also enters mode 1
+    and clears it."""
+
+    def __init__(self, armed=False, **more):
+        super().__init__(**more)
+        self.armed = armed
+
+    def get(self, line):
+        if line == b'ARM':
+            self.armed = True
+            return b'ARM DONE\n'
+        reply = super().get(line)
+        if line.startswith(b'SET ') and reply == b'SET DONE\n' and self.armed:
+            self.mode, self.armed = 1, False
+        return reply
+
+
+def latch_model():
+    return dimmer(arm=command('ARM'))
+
+
+def latch_behaviour(*, armed_first=False, plain_mode=None):
+    """The latch dimmer's table: `set_level.armed` holds a condition the device cannot show. `armed_first` puts that
+    row in front of the others; `plain_mode` makes `set_level.ok` say which mode a plain `SET` leaves."""
+    table = live_behaviour()
+    table['operations']['arm'] = {'rows': [row('arm.ok', 'accepts', [['ARM DONE']])]}
+    rows = table['operations']['set_level']['rows']
+    stored = {'observation': LEVEL, 'becomes': {'parameter': 'level'}}
+    armed = row('set_level.armed', 'accepts', [['SET DONE']], when={'unobservable': LATCH}, parameters={'level': 40},
+                effect=[stored, {'observation': MODE, 'becomes': {'value': 1}}])
+    rows.insert(0 if armed_first else len(rows) - 1, armed)
+    if plain_mode is not None:
+        rows[-1]['effect'].append({'observation': MODE, 'becomes': {'value': plain_mode}})
+    return table
 
 
 class RowCallTests(unittest.TestCase):
@@ -747,6 +785,60 @@ class RowCallTests(unittest.TestCase):
                 report = result['row']
                 self.assertEqual((report['condition'], report['answer'], report['mark'], report.get('predicted_by')),
                                  ('not_observed', answer, mark, predicted), result)
+
+    def latch(self, firmware, name, *, table=None, **more):
+        return self.call(firmware, 'set_level', name, table=table or latch_behaviour(), model=latch_model(),
+                         parameters={'level': 40}, **more)['row']
+
+    def test_unobserved01_A1_a_hidden_condition_that_was_not_established_leaves_the_row_unmarked(self):
+        # The latch is not set, so the device does what `set_level.ok` says: the call says nothing about `.armed`.
+        report = self.latch(LatchFirmware(), 'set_level.armed')
+        self.assertEqual((report['condition'], report['answer'], report['mark']), ('not_observed', 'accepts', None))
+        self.assertEqual(report['unobserved'], [{'row': 'set_level.armed', 'unobservable': LATCH}])
+        self.assertEqual([effect['agreed'] for effect in report['effects']], [True, False])
+        # The row that gives the device's answer is named, so the call reads as an answer of the table.
+        self.assertEqual(report.get('predicted_by'), ['set_level.ok'])
+
+    def test_unobserved01_A2_a_hidden_condition_that_was_established_marks_the_row_agreed(self):
+        report = self.latch(LatchFirmware(armed=True), 'set_level.armed')
+        self.assertEqual((report['condition'], report['mark']), ('not_observed', 'agreed'))
+        self.assertNotIn('unobserved', report)
+
+    def test_unobserved01_A4_another_answer_that_a_later_row_gives_is_predicted_by_it(self):
+        # While running the firmware rejects the request, as `set_level.running`, behind the named row, says.
+        report = self.latch(LatchFirmware(mode=3), 'set_level.armed', table=latch_behaviour(armed_first=True))
+        self.assertEqual((report['condition'], report['answer'], report['mark']), ('not_observed', 'rejects', None))
+        self.assertEqual(report['predicted_by'], ['set_level.running'])
+        self.assertEqual(report['unobserved'], [{'row': 'set_level.armed', 'unobservable': LATCH}])
+
+    def test_unobserved01_A5_an_answer_that_no_row_which_may_apply_gives_still_marks_the_row_differed(self):
+        # Neither `set_level.armed` nor `set_level.ok` says the firmware rejects level 40 outside running.
+        report = self.latch(LatchFirmware(faults=('locked',)), 'set_level.armed')
+        self.assertEqual((report['condition'], report['answer'], report['mark']), ('not_observed', 'rejects', 'differed'))
+        self.assertNotIn('unobserved', report)
+
+    def test_unobserved01_A6_an_effect_that_a_row_passed_as_hidden_explains_leaves_the_named_row_unmarked(self):
+        # The latch is set, so the device does what `set_level.armed`, in front of the named row, says.
+        report = self.latch(LatchFirmware(armed=True), 'set_level.ok', table=latch_behaviour(plain_mode=0))
+        self.assertEqual((report['condition'], report['answer'], report['mark']), ('not_observed', 'accepts', None))
+        self.assertEqual(report['unobserved'], [{'row': 'set_level.armed', 'unobservable': LATCH}])
+        self.assertEqual(report.get('predicted_by'), ['set_level.armed'])
+
+    def test_unobserved01_A7_a_state_read_that_failed_is_named_as_the_condition_not_observed(self):
+        table = latch_behaviour()
+        rows = table['operations']['set_level']['rows']
+        del rows[-2]['when']['unobservable']
+        rows[-2]['when']['state'] = [{'observation': LEVEL, 'operator': 'eq', 'expected': 20}]
+        report = self.latch(LatchFirmware(faults=('level query fails',)), 'set_level.armed', table=table)
+        self.assertEqual((report['condition'], report['mark']), ('not_observed', None))
+        (hidden,) = report['unobserved']
+        self.assertEqual((hidden['row'], hidden['observation']), ('set_level.armed', LEVEL))
+        self.assertTrue(hidden['error'])
+
+    def test_unobserved01_A8_the_rows_that_may_apply_instead_are_read_before_the_request_is_sent(self):
+        self.latch(LatchFirmware(mode=3), 'set_level.armed', table=latch_behaviour(armed_first=True))
+        self.assertIn(b'MODE?', self.seen)
+        self.assertLess(self.seen.index(b'MODE?'), self.seen.index(b'SET 40'), self.seen)
 
     def test_pilot02_D9_a_probe_run_naming_a_row_runs_one_sample_and_writes_its_record_only_when_sent(self):
         sent = self.call(Firmware(), 'set_level', 'set_level.ok', tool='probe_run', parameters={'level': 40}, n=3)

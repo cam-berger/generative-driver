@@ -748,6 +748,52 @@ class DeviceRepairTests(unittest.TestCase):
         self.assertEqual((kept['checked'], len(kept['dispatches'])), ('agreed', 1))
         self.assertEqual(second['counts'], first['counts'])
 
+    def probe_of_a_silent_row(self, **when):
+        """A probe stage that tests, once, a row saying the thermometer ignores a read `when` its condition holds, on
+        a device that answers every read. With a condition, the row that answers follows it; without one the row
+        always applies and is the only one. Returns the result, the events and the row report of the call."""
+        held = ('read_temperature.held', 'silent', [], when)
+        answers = [('read_temperature.ok', 'accepts', [['21.5']])] if when else []
+        table = json.dumps(thermometer_table(read_temperature=[held, *answers]))
+        reports = []
+        def probe(call, assigned, workspace):
+            if not reports:
+                reports.append(call('probe_run', model_dir=assigned, operation='read_temperature', n=1,
+                                    row='read_temperature.held')['row'])
+        with tempfile.TemporaryDirectory() as directory, line_device(dict(self.THERMOMETER)) as binding:
+            result, events, _, _ = self.run_device_stage(
+                Path(directory) / 'home', {'probe': probe, 'ground': lambda *_: None}, None, stage=('probe', 'ground'),
+                binding=binding, real=('probe_run',), extra={'behaviour.json': table})
+        self.assertEqual(result['status'], 'completed', result)
+        return result, events, reports[0]
+
+    def test_unobserved01_C1_a_test_the_device_cannot_confirm_starts_no_repair_and_leaves_the_row_not_tested(self):
+        # Decision of the user, 2026-11-30: the row's condition is hidden and was not established, and the device did
+        # what the next row says. That says nothing about the named row: no difference, no repair.
+        result, events, report = self.probe_of_a_silent_row(unobservable='the hold latch')
+        self.assertEqual((report['condition'], report['mark'], report.get('predicted_by')),
+                         ('not_observed', None, ['read_temperature.ok']))
+        self.assertEqual(report['unobserved'], [{'row': 'read_temperature.held', 'unobservable': 'the hold latch'}])
+        self.assertEqual([e for e in events if e['kind'] == 'run.revision'], [])
+        [notes] = self.stage_notes(result, 'probe')
+        self.assertEqual((notes['outcome']['kind'], notes['configurator']['device_diff']), ('advance', None))
+        row = next(row for row in notes['configurator']['behaviour']['rows'] if row['id'] == 'read_temperature.held')
+        self.assertEqual((row['checked'], row['condition'], len(row['dispatches'])),
+                         ('condition_not_observed', 'not_observed', 1))
+        self.assertEqual(notes['configurator']['behaviour']['counts']['differed'], 0)
+        [question] = [q for q in notes['open_questions'] if q.startswith('Behaviour rows not tested on the device')]
+        self.assertIn('read_temperature.held (its condition could not be observed)', question)
+
+    def test_unobserved01_C2_a_row_whose_condition_the_device_showed_and_that_differs_still_starts_a_repair(self):
+        result, events, report = self.probe_of_a_silent_row()
+        self.assertEqual((report['condition'], report['mark']), ('met', 'differed'))
+        self.assertNotIn('unobserved', report)
+        self.assertEqual(len([e for e in events if e['kind'] == 'run.revision']), 1)
+        first, _ = self.stage_notes(result, 'probe')
+        [entry] = first['configurator']['device_diff']
+        self.assertEqual((first['outcome']['kind'], entry['source'], entry['row']['id']),
+                         ('revise', 'probe_run', 'read_temperature.held'))
+
     def test_pilot02_E12_the_emit_ledger_is_the_one_of_the_model_and_table_emit_was_given(self):
         # Emit may be given an earlier model, when the latest wrote no successful record. Its ledger is the latest
         # one that names that model and that table; a model no ledger names has none.

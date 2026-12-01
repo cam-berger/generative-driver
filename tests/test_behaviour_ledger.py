@@ -79,6 +79,39 @@ class LedgerTests(unittest.TestCase):
         self.mark(ledger, '46', unmet)
         self.assertEqual((marks(ledger)['read_level.busy'], ledger['rows'][2]['condition']), ('agreed', 'met'))
 
+    def unconfirmed(self, identifier='set_level.ok'):
+        """The report of a call the device could not confirm (`interface_runtime.behaviour.row_call`)."""
+        return {**sent(identifier, None, condition='not_observed'),
+                'unobserved': [{'row': identifier, 'unobservable': 'the armed latch'}]}
+
+    def test_unobserved01_B1_a_call_the_device_could_not_confirm_is_recorded_and_the_row_stays_untested(self):
+        from generative_driver import behaviour_ledger
+        ledger = self.start(checked(), writes={'set_level'})
+        self.mark(ledger, '51', self.unconfirmed())
+        row = ledger['rows'][1]
+        self.assertEqual((row['checked'], row.get('condition'), row.get('dispatches')),
+                         ('condition_not_observed', 'not_observed', ['51']))
+        self.assertEqual(ledger['counts'], {'listed': 3, 'implemented': 2, 'agreed': 0, 'differed': 0, 'not_tested': 3})
+        self.assertIn('set_level.ok (its condition could not be observed)', behaviour_ledger.untested(ledger))
+
+    def test_unobserved01_B2_a_call_the_device_could_not_confirm_never_replaces_a_mark_the_device_gave(self):
+        for mark in ('agreed', 'differed'):
+            with self.subTest(mark=mark):
+                ledger = self.start(checked(), writes={'set_level'})
+                self.mark(ledger, '41', sent('set_level.ok', mark))
+                self.mark(ledger, '51', self.unconfirmed())
+                self.assertEqual((marks(ledger)['set_level.ok'], ledger['rows'][1]['condition']), (mark, 'met'))
+
+    def test_unobserved01_B3_the_newer_of_not_met_and_not_observed_is_the_one_recorded(self):
+        ledger = self.start(checked(), writes={'set_level'})
+        unmet = {'id': 'set_level.ok', 'condition': 'not_met', 'holds': 'set_level.running', 'readings': []}
+        self.mark(ledger, '51', self.unconfirmed())
+        self.mark(ledger, '52', unmet)
+        self.assertEqual(marks(ledger)['set_level.ok'], 'condition_not_met')
+        self.mark(ledger, '53', self.unconfirmed())
+        self.assertEqual((marks(ledger)['set_level.ok'], ledger['rows'][1]['dispatches']),
+                         ('condition_not_observed', ['51', '52', '53']))
+
     def test_pilot02_E6_a_refused_row_and_a_call_that_showed_no_answer_leave_the_row_untested(self):
         ledger = self.start(checked(), writes={'set_level'})
         before = copy.deepcopy(ledger)

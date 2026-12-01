@@ -96,6 +96,17 @@ def _status(row, parameters, reading):
     return None if unknown else True
 
 
+def _hidden(row, reading):
+    """The conditions of a listed row that the device cannot show, each `{row, unobservable}` with the row's own text
+    or `{row, observation, error}` for a state read that failed."""
+    found = [{'row': row['id'], 'unobservable': row['when']['unobservable']}] if 'unobservable' in row['when'] else []
+    for test in row['when'].get('state', ()):
+        seen = reading(test['observation'])
+        if 'value' not in seen and not any(entry.get('observation') == seen['observation'] for entry in found):
+            found.append({'row': row['id'], 'observation': seen['observation'], 'error': seen['error']})
+    return found
+
+
 def row_call(model, table, operation, parameters, identifier, read, send):
     """One device call of `operation` that names the row `identifier` of the valid `model`'s `table`:
     `(result, report)`.
@@ -114,10 +125,18 @@ def row_call(model, table, operation, parameters, identifier, read, send):
       when the row or one before it has a condition the device cannot show. `answer` is what `answer_of` reads from
       the result. `mark` is `agreed` when the device gave the row's answer and every effect of an `accepts` row read
       back as listed, `differed` when it gave another answer or an effect read back otherwise, and None when the
-      result shows no answer, when an effect could not be read back, or when the answer is that of a row passed over
-      as not observed, whose ids are then `predicted_by`. Each reading is `{observation, value}` or
+      result shows no answer or an effect could not be read back. Each reading is `{observation, value}` or
       `{observation, error}`; each effect is `{observation, expected, observed, agreed}` or
-      `{observation, expected, error}`."""
+      `{observation, expected, error}`.
+
+    A condition that is `not_observed` leaves candidate rows: the rows that may have applied instead, as far as the
+    device shows. They are the rows before the named one that were passed over as not observed and, when the named
+    row's own condition is not observed, the rows after it up to and including the first that holds. Their conditions
+    are read before the request is sent. When the device did not do what the named row says and a candidate row gives
+    the device's answer, the call says nothing about the named row: `mark` is None, `predicted_by` names the
+    candidate rows that give the device's answer, and `unobserved` lists each condition the device could not show,
+    in table order, as `{row, unobservable}` or `{row, observation, error}`. A difference that no candidate row
+    explains is still `differed` (`.scratch/unobserved-conditions/spec.md`, decision of the user, 2026-11-30)."""
     listed, defects = listed_rows(model, table)
     refused = lambda reason: (None, {'id': identifier, 'refused': reason})
     owner = next((name for name, rows in listed.items() if any(row['id'] == identifier for row in rows)), None)
@@ -149,7 +168,7 @@ def row_call(model, table, operation, parameters, identifier, read, send):
         readings.append(seen)
         return seen
 
-    passed, condition = [], None
+    candidates, hidden, condition = [], [], None
     for index, candidate in enumerate(rows):
         status = _status(candidate, parameters, reading)
         if candidate is row:
@@ -157,12 +176,22 @@ def row_call(model, table, operation, parameters, identifier, read, send):
                 holds = next((later['id'] for later in rows[index + 1:]
                               if _status(later, parameters, reading) is True), None)
                 return None, {'id': identifier, 'condition': 'not_met', 'holds': holds, 'readings': readings}
-            condition = 'met' if status is True and not passed else 'not_observed'
+            condition = 'met' if status is True and not candidates else 'not_observed'
+            if status is None:
+                hidden.extend(_hidden(candidate, reading))
+                # The rows that apply if this one does not: read now, before the request changes what they read.
+                for later in rows[index + 1:]:
+                    holds = _status(later, parameters, reading)
+                    if holds is not False:
+                        candidates.append(later['id'])
+                    if holds is True:
+                        break
             break
         if status is True:
             return None, {'id': identifier, 'condition': 'not_met', 'holds': candidate['id'], 'readings': readings}
         if status is None:
-            passed.append(candidate['id'])
+            candidates.append(candidate['id'])
+            hidden.extend(_hidden(candidate, reading))
     result = send()
     given = answer_of(result)
     effects = []
@@ -183,17 +212,14 @@ def row_call(model, table, operation, parameters, identifier, read, send):
                                 'error': str((after.get('error') or {}).get('message'))})
     report = {'id': identifier, 'condition': condition, 'answer': given, 'mark': None, 'readings': readings,
               'effects': effects}
-    if given == row['answer']:
-        if any(effect.get('agreed') is False for effect in effects):
-            report['mark'] = 'differed'
-        elif all(effect.get('agreed') is True for effect in effects):
-            report['mark'] = 'agreed'
-    elif given is not None:
-        predicted = [other['id'] for other in rows if other['id'] in passed and other['answer'] == given]
-        if predicted:
-            report['predicted_by'] = predicted
+    explained = [other['id'] for other in rows if other['id'] in candidates and other['answer'] == given]
+    if given is not None and (given != row['answer'] or any(effect.get('agreed') is False for effect in effects)):
+        if explained:
+            report['predicted_by'], report['unobserved'] = explained, hidden
         else:
             report['mark'] = 'differed'
+    elif given == row['answer'] and all(effect.get('agreed') is True for effect in effects):
+        report['mark'] = 'agreed'
     return result, report
 
 

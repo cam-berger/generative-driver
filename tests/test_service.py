@@ -58,7 +58,8 @@ print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':
                 tools = call('tools', identity, home)['tools']
                 contract = next(tool for tool in tools if tool['name'] == 'probe_diff')
                 self.assertIn('probe_json', contract['inputSchema']['required'])
-                for evidence in (str(outside), 'outside-probe.json'):
+                # A relative path is read against the stage workspace; this one leaves it.
+                for evidence in (str(outside), '../outside-probe.json'):
                     refused = call('tool', {**identity, 'name':'probe_diff',
                         'arguments':{'model_dir':model, 'probe_json':evidence}}, home)
                     self.assertFalse(refused.get('ok'), refused)

@@ -3354,9 +3354,14 @@ class Controller:
             value = arguments[key]
             if value is None:
                 continue
-            path = Path(value).resolve()
+            # A worker runs in its stage workspace, so a relative path names a place there, never one under the
+            # configurator's working directory; the tool is given the absolute path.
+            relative = not Path(value).is_absolute()
+            path = (workspace / value if relative else Path(value)).resolve()
             if not path.is_relative_to(workspace):
                 raise ValueError('Tool path is outside this stage workspace: ' + key)
+            if relative:
+                arguments[key] = str(path)
         if 'inputs' in arguments:
             if not isinstance(arguments['inputs'],dict) or any(not isinstance(p,str) or not Path(p).is_absolute() or not Path(p).resolve().is_relative_to(workspace) for p in arguments['inputs'].values()):
                 raise ValueError('Every tool input must be inside this stage workspace')

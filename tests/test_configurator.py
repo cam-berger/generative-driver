@@ -794,6 +794,35 @@ class DeviceRepairTests(unittest.TestCase):
         self.assertEqual((first['outcome']['kind'], entry['source'], entry['row']['id']),
                          ('revise', 'probe_run', 'read_temperature.held'))
 
+    def test_unobserved02_A1_to_A3_a_relative_tool_path_names_a_place_in_the_stage_workspace(self):
+        # A worker runs in its stage workspace, so a relative path is its own folder there, not one under the
+        # configurator's working directory (`.scratch/unobserved-conditions/spec.md`, section 5).
+        got = {'refused': []}
+        def probe(call, assigned, workspace):
+            record = workspace / 'record.json'
+            record.write_text('{}', encoding='utf-8')
+            got['paths'] = (assigned, str(record))
+            def attempt(**arguments):
+                try:
+                    call('probe_diff', **arguments)
+                except ValueError as refusal:
+                    got['refused'].append(str(refusal))
+            attempt(model_dir=Path(assigned).relative_to(workspace).as_posix(), probe_json='record.json')
+            attempt(model_dir=assigned, probe_json=str(record))
+            attempt(model_dir=assigned, probe_json='../record.json')
+            attempt(model_dir='inputs/../../elsewhere', probe_json=str(record))
+        respond = lambda name, arguments: {'ok': True, 'defects': [], '_exit': 0}
+        with tempfile.TemporaryDirectory() as directory:
+            result, _, _, calls = self.run_device_stage(Path(directory) / 'home', {'probe': probe}, respond,
+                                                        stage='probe')
+        self.assertEqual(result['status'], 'completed', result)
+        # A1 and A3: the tool is given the absolute path, whichever way the worker named it.
+        self.assertEqual([(arguments['model_dir'], arguments['probe_json'])
+                          for name, arguments in calls if name == 'probe_diff'], [got['paths'], got['paths']])
+        # A2: a relative path that leaves the workspace is refused, with the reason an absolute one gets.
+        self.assertEqual(got['refused'], ['Tool path is outside this stage workspace: probe_json',
+                                          'Tool path is outside this stage workspace: model_dir'])
+
     def test_pilot02_E12_the_emit_ledger_is_the_one_of_the_model_and_table_emit_was_given(self):
         # Emit may be given an earlier model, when the latest wrote no successful record. Its ledger is the latest
         # one that names that model and that table; a model no ledger names has none.

@@ -23,8 +23,9 @@ two runs, spent both runs' whole repair allowance and left a wrong `differed` ma
 
 Interfaces: [spec](../spec.md), sections 1–4.
 
-1. **Row report.** `row_call` sets a mismatch aside when a candidate row gives the device's answer: no mark,
-   `predicted_by` naming those rows and `unobserved` naming each hidden condition. A mismatch that no candidate row
+1. **Row report.** `row_call` sets a mismatch aside when a candidate row explains the device (its answer and, for
+   an accepted request, its listed effects): no mark, `predicted_by` naming those rows and `unobserved` naming each
+   hidden condition. A mismatch that no candidate row
    explains stays `differed`.
 2. **Ledger.** A report with `unobserved` records `condition_not_observed`, by the rule `condition_not_met`
    follows.
@@ -50,6 +51,8 @@ Runtime (`tests/test_behaviour_table.py`):
   no mark, and `unobserved` names the earlier row.
 - A7. A state read that fails: `unobserved` holds `{row, observation, error}`.
 - A8. The candidate rows' conditions are read before the request is sent.
+- A9. A later candidate row with a hidden condition of its own: `unobserved` lists both conditions, in table order.
+- A10. Every candidate row lists an effect that reads back otherwise: `differed`, whichever row is named.
 
 Ledger (`tests/test_behaviour_ledger.py`):
 

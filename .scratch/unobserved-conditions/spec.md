@@ -53,14 +53,17 @@ in the cases below. Nothing changes for a call that was refused or not sent.
 | What the device did | `condition: met` | `condition: not_observed` |
 |---|---|---|
 | The row's answer; every listed effect read back as listed | `agreed` | `agreed` |
-| The row's answer; an effect read back otherwise | `differed` | a candidate row gives that answer: no mark, `predicted_by`, `unobserved`. Otherwise `differed` |
-| Another answer | `differed` | a candidate row gives that answer: no mark, `predicted_by`, `unobserved`. Otherwise `differed` |
+| The row's answer; an effect read back otherwise | `differed` | a candidate row explains the device: no mark, `predicted_by`, `unobserved`. Otherwise `differed` |
+| Another answer | `differed` | a candidate row explains the device: no mark, `predicted_by`, `unobserved`. Otherwise `differed` |
 | No answer shown, or an effect could not be read back | no mark | no mark |
 
+- A candidate row explains the device when it gives the device's answer and, for an accepted request, none of the
+  effects it lists reads back otherwise. Its effects are read back for this, each observation once. An effect that
+  cannot be read back does not count against it.
 - `unobserved` is present exactly when the call says nothing about the named row because a candidate row may have
-  applied. It lists each hidden condition, in table order: `{row, unobservable}` with the row's own text, or
+  applied. It lists each hidden condition, the candidate rows' included, in table order: `{row, unobservable}` with the row's own text, or
   `{row, observation, error}` for a state read that failed.
-- `predicted_by` names the candidate rows that give the device's answer, those after the named row included. It is
+- `predicted_by` names the candidate rows that explain the device, those after the named row included. It is
   present whenever `unobserved` is, so the configurator reads the call as an answer of the table.
 - Ordering: every condition, the candidate rows' included, is read before the request is sent. Effects are read
   after it, as today.

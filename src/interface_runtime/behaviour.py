@@ -132,11 +132,13 @@ def row_call(model, table, operation, parameters, identifier, read, send):
     A condition that is `not_observed` leaves candidate rows: the rows that may have applied instead, as far as the
     device shows. They are the rows before the named one that were passed over as not observed and, when the named
     row's own condition is not observed, the rows after it up to and including the first that holds. Their conditions
-    are read before the request is sent. When the device did not do what the named row says and a candidate row gives
-    the device's answer, the call says nothing about the named row: `mark` is None, `predicted_by` names the
-    candidate rows that give the device's answer, and `unobserved` lists each condition the device could not show,
-    in table order, as `{row, unobservable}` or `{row, observation, error}`. A difference that no candidate row
-    explains is still `differed` (`.scratch/unobserved-conditions/spec.md`, decision of the user, 2026-11-30)."""
+    are read before the request is sent. A candidate row explains the device when it gives the device's answer and,
+    for an accepted request, none of the effects it lists reads back otherwise; its effects are read back for that,
+    each observation once. When the device did not do what the named row says and a candidate row explains it, the
+    call says nothing about the named row: `mark` is None, `predicted_by` names the candidate rows that explain the
+    device, and `unobserved` lists each condition the device could not show, the candidate rows' included, in table
+    order, as `{row, unobservable}` or `{row, observation, error}`. A difference that no candidate row explains is
+    still `differed` (`.scratch/unobserved-conditions/spec.md`, decision of the user, 2026-11-30)."""
     listed, defects = listed_rows(model, table)
     refused = lambda reason: (None, {'id': identifier, 'refused': reason})
     owner = next((name for name, rows in listed.items() if any(row['id'] == identifier for row in rows)), None)
@@ -184,6 +186,8 @@ def row_call(model, table, operation, parameters, identifier, read, send):
                     holds = _status(later, parameters, reading)
                     if holds is not False:
                         candidates.append(later['id'])
+                    if holds is None:
+                        hidden.extend(_hidden(later, reading))
                     if holds is True:
                         break
             break
@@ -194,26 +198,46 @@ def row_call(model, table, operation, parameters, identifier, read, send):
             hidden.extend(_hidden(candidate, reading))
     result = send()
     given = answer_of(result)
-    effects = []
-    if given == 'accepts' and row['answer'] == 'accepts':
-        for effect in row['effect']:
+    shown = []    # Each read made after the request, `(operation, parameters, result)`: one read serves every row.
+
+    def after(observation):
+        for operation, arguments, found in shown:
+            if (operation, arguments) == (observation['operation'], observation['parameters']):
+                return found
+        try:
+            found = read(observation['operation'], observation['parameters'])
+        except Exception as exc:
+            found = {'ok': False, 'error': {'message': type(exc).__name__ + ': ' + str(exc)}}
+        shown.append((observation['operation'], observation['parameters'], found))
+        return found
+
+    def read_back(listed):
+        """The effects a row lists, as the device shows them after an accepted request."""
+        effects = []
+        for effect in listed['effect']:
             becomes = effect['becomes']
             expected = becomes['value'] if 'value' in becomes else parameters.get(becomes['parameter'])
-            try:
-                after = read(effect['observation']['operation'], effect['observation']['parameters'])
-            except Exception as exc:
-                after = {'ok': False, 'error': {'message': type(exc).__name__ + ': ' + str(exc)}}
-            if after.get('ok') is True:
-                observed = after['outputs'][effect['observation']['output']]
+            found = after(effect['observation'])
+            if found.get('ok') is True:
+                observed = found['outputs'][effect['observation']['output']]
                 effects.append({'observation': effect['observation'], 'expected': expected, 'observed': observed,
                                 'agreed': observed == expected})
             else:
                 effects.append({'observation': effect['observation'], 'expected': expected,
-                                'error': str((after.get('error') or {}).get('message'))})
+                                'error': str((found.get('error') or {}).get('message'))})
+        return effects
+
+    def fits(other):
+        """Whether a candidate row says what the device did: its answer and, for an accepted request, no listed effect
+        that reads back otherwise. An effect that cannot be read back does not count against it."""
+        return other['answer'] == given and not (
+            given == 'accepts' and any(effect.get('agreed') is False for effect in read_back(other)))
+
+    effects = read_back(row) if given == 'accepts' and row['answer'] == 'accepts' else []
     report = {'id': identifier, 'condition': condition, 'answer': given, 'mark': None, 'readings': readings,
               'effects': effects}
-    explained = [other['id'] for other in rows if other['id'] in candidates and other['answer'] == given]
     if given is not None and (given != row['answer'] or any(effect.get('agreed') is False for effect in effects)):
+        explained = [other['id'] for other in rows if other['id'] in candidates and fits(other)]
         if explained:
             report['predicted_by'], report['unobserved'] = explained, hidden
         else:

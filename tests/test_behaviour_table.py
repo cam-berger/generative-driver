@@ -840,6 +840,31 @@ class RowCallTests(unittest.TestCase):
         self.assertIn(b'MODE?', self.seen)
         self.assertLess(self.seen.index(b'MODE?'), self.seen.index(b'SET 40'), self.seen)
 
+    def test_unobserved01_A9_the_hidden_condition_of_a_later_row_that_may_apply_is_listed_too(self):
+        # The named row and the row behind it both hold a condition the device cannot show; the device rejects, as
+        # the second says.
+        lock = 'the lock flag at 0x20000010'
+        table = latch_behaviour(armed_first=True)
+        table['operations']['set_level']['rows'].insert(1, row(
+            'set_level.locked', 'rejects', [['SET FAIL']], when={'unobservable': lock}, parameters={'level': 40}))
+        report = self.latch(LatchFirmware(faults=('locked',)), 'set_level.armed', table=table)
+        self.assertEqual((report['condition'], report['mark'], report.get('predicted_by')),
+                         ('not_observed', None, ['set_level.locked']))
+        self.assertEqual(report['unobserved'], [{'row': 'set_level.armed', 'unobservable': LATCH},
+                                                {'row': 'set_level.locked', 'unobservable': lock}])
+
+    def test_unobserved01_A10_a_row_whose_own_effects_read_back_otherwise_does_not_explain_the_device(self):
+        # The faulty build stores one more than the level it was given. Every row that may have applied says the
+        # level becomes 40, so none of them explains the 41 read back: the table is wrong whichever applied.
+        for name, named, table in (('the named row is hidden', 'set_level.armed', latch_behaviour()),
+                                   ('a row before it is hidden', 'set_level.ok', latch_behaviour(plain_mode=0))):
+            with self.subTest(case=name):
+                report = self.latch(LatchFirmware(faults=('stores one more',)), named, table=table)
+                self.assertEqual((report['condition'], report['answer'], report['mark']),
+                                 ('not_observed', 'accepts', 'differed'), report)
+                self.assertNotIn('unobserved', report)
+                self.assertNotIn('predicted_by', report)
+
     def test_pilot02_D9_a_probe_run_naming_a_row_runs_one_sample_and_writes_its_record_only_when_sent(self):
         sent = self.call(Firmware(), 'set_level', 'set_level.ok', tool='probe_run', parameters={'level': 40}, n=3)
         self.assertEqual((sent['ok'], len(sent['results']), sent['row']['mark'], self.records),

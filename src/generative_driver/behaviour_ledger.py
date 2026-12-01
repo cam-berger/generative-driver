@@ -5,10 +5,13 @@ tracked row by row, and the configurator computes the marks from its own records
 handed-on model and table, and the `row` report of each device call it dispatched. A worker's report never sets a
 mark. The ledger is `configurator.behaviour` in `stage-notes/1`. Nothing in it stops a run or withholds a driver.
 
-A row's `checked` is `agreed`, `differed`, `condition_not_met` or `not_tested`. The newest call that tested a row
-wins, except that `differed` is kept until the model is repaired; a condition that was not met is recorded only while
-no call has tested the row. Marks belong to one model digest and one table digest: a repair that hands back the
-same bytes keeps them, and other bytes start `not_tested` (decision of the user, 2026-11-28).
+A row's `checked` is `agreed`, `differed`, `condition_not_met`, `condition_not_observed` or `not_tested`. The newest
+call that tested a row wins, except that `differed` is kept until the model is repaired. Two values say why a call
+did not test its row, and are recorded only while no call has tested it, the newer replacing the other:
+`condition_not_met`, the device showed that another row applies, and `condition_not_observed`, the device could not
+show which row applied and did otherwise (`.scratch/unobserved-conditions/spec.md`, decision of the user,
+2026-11-30). Marks belong to one model digest and one table digest: a repair that hands back the same bytes keeps
+them, and other bytes start `not_tested` (decision of the user, 2026-11-28).
 """
 import copy
 import difflib
@@ -19,11 +22,12 @@ from interface_runtime.behaviour import UNCERTAIN_WRITE
 _MARKS = ('agreed', 'differed')
 _CARRIED = ('checked', 'condition', 'evidence_kind', 'dispatches')
 _NAMED = 40
+_WHY = {'condition_not_met': 'its condition was not met', 'condition_not_observed': 'its condition could not be observed'}
 
 
 def counts(rows):
     """`{listed, implemented, agreed, differed, not_tested}`: `not_tested` counts every row no call agreed or differed
-    on, a row whose condition was not met included."""
+    on, a row whose condition was not met or could not be observed included."""
     marked = {mark: sum(row['checked'] == mark for row in rows) for mark in _MARKS}
     return {'listed': len(rows), 'implemented': sum(row['implemented'] for row in rows), **marked,
             'not_tested': len(rows) - sum(marked.values())}
@@ -65,19 +69,21 @@ def carry(ledger, previous):
 
 def mark(ledger, dispatch_id, report, evidence_kind='live'):
     """Record what one dispatched device call showed about the row it named: `report` is the `row` of its tool result
-    (`interface_runtime.behaviour.row_call`). A refused row, a call that showed no answer or an answer another row
-    predicts, and a row the ledger does not list change nothing."""
+    (`interface_runtime.behaviour.row_call`). A refused row, a call that showed no answer, and a row the ledger does
+    not list change nothing. A call that was not sent because another row applies, or that the device could not
+    confirm (its report holds `unobserved`), says why the row is not tested and never replaces a mark."""
     if not isinstance(report, dict):
         return
     row = next((row for row in ledger['rows'] if row['id'] == report.get('id')), None)
-    unmet = report.get('condition') == 'not_met'
-    if row is None or 'refused' in report or not (unmet or report.get('mark') in _MARKS):
+    unmet, unseen = report.get('condition') == 'not_met', 'unobserved' in report
+    if row is None or 'refused' in report or not (unmet or unseen or report.get('mark') in _MARKS):
         return
     row.setdefault('dispatches', []).append(dispatch_id)
-    if unmet:
+    if unmet or unseen:
         if row['checked'] in _MARKS:
             return
-        row.update(checked='condition_not_met', condition='not_met', evidence_kind=evidence_kind)
+        row.update(checked='condition_not_met' if unmet else 'condition_not_observed',
+                   condition=report.get('condition'), evidence_kind=evidence_kind)
     elif row['checked'] != 'differed':
         row.update(checked=report['mark'], condition=report.get('condition'), evidence_kind=evidence_kind)
     ledger['counts'] = counts(ledger['rows'])
@@ -89,8 +95,7 @@ def untested(ledger):
     left = [row for row in (ledger or {}).get('rows', ()) if row['checked'] not in _MARKS]
     if not left:
         return None
-    unmet = lambda row: 'its condition was not met' if row['checked'] == 'condition_not_met' else ''
-    why = lambda row: row.get('reason') or unmet(row)
+    why = lambda row: row.get('reason') or _WHY.get(row['checked'], '')
     named = [row['id'] + (' (' + why(row) + ')' if why(row) else '') for row in left[:_NAMED]]
     more = f' and {len(left) - _NAMED} more' if len(left) > _NAMED else ''
     return 'Behaviour rows not tested on the device: ' + ', '.join(named) + more

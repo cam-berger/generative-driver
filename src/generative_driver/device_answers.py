@@ -6,7 +6,8 @@ firmware when it sends the request and reports the answer. The interpret skill a
 the rule to the workers that write a model. `REPAIRING` gives it to the worker that repairs one from a device
 difference, so a repair does not force a request through; `ANSWERED` says what the answers listed beside that
 difference are. `TESTING` tells a probe or ground worker how to test the rows of the model's behaviour table
-(`.scratch/pilot-20261127/issues/02-answers-are-not-differences.md`, part G)."""
+(`.scratch/pilot-20261127/issues/02-answers-are-not-differences.md`, part G), and what a test needs that the device
+could not confirm (`.scratch/unobserved-conditions/spec.md`, section 4)."""
 
 REPAIRING = ("A device rejection or silence that the firmware explains is the device's answer, not a defect: keep the "
              'operation as it is and say in its description when the firmware rejects or ignores the request. Never '
@@ -21,7 +22,10 @@ TESTING = ("Call behaviour_status first: it lists the rows of the model's behavi
            '`row`. Test each row of a read operation and each accepts row of a '
            'write once; then stop. List the rows you could not reach under unresolved, with the reason. Never send a '
            'write to provoke a rejection or silence. A condition_not_met result is information: bring the device to '
-           "the row's condition with the operations the model has, or test another row.")
+           "the row's condition with the operations the model has, or test another row. A result whose `row` holds "
+           '`unobserved` did not count: the device cannot show the condition it names. Bring the device into that '
+           "state by a known sequence of the model's operations and name the row again. If you cannot, list the row "
+           'under unresolved with that reason.')
 
 
 def listed(accepted, revision):

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from test_supplied_runs import FullRunCase
-from worker_texts import earlier_names, gone_names, texts_of
+from worker_texts import earlier_names, gone_names, model_document, texts_of
 
 # Words of the three emit tools' descriptions that told of a package with code of its own.
 OUTDATED = ('driver entry', 'copy of the runtime', 'runtime currency', 'standalone', 'archived runtime', 'bundled',
@@ -94,6 +94,28 @@ class WorkerTextTests(unittest.TestCase):
         self.assertEqual(result['status'], 'completed', result)
         self.assertEqual([stage for stage, _ in prompts], ['acquire', 'interpret', 'probe', 'ground', 'emit', 'reuse'])
         self.assertEqual(gone_names(dict(prompts)), [])
+
+
+class UnconfirmedRowTextTests(unittest.TestCase):
+    """What a worker is told about a test of a row that the device could not confirm
+    (`.scratch/unobserved-conditions/spec.md`, section 4; decision of the user, 2026-11-30)."""
+    RULE = ('holds `unobserved` did not count', 'the device cannot show the condition it names',
+            "by a known sequence of the model's operations and name the row again")
+
+    def test_unobserved01_D1_the_testing_brief_the_tool_descriptions_and_the_model_guide_state_the_rule(self):
+        from generative_driver.device_answers import TESTING
+        guide = ' '.join(model_document().read_text(encoding='utf-8').split())
+        texts = {'the testing brief': TESTING, 'probe_run': described('probe_run'),
+                 'interface_execute': described('interface_execute'), 'the model guide': guide}
+        for name, text in texts.items():
+            for words in self.RULE:
+                with self.subTest(text=name, words=words):
+                    self.assertIn(words, text)
+        # A worker that cannot establish the state says so; the ledger names the row's new value.
+        self.assertIn('If you cannot, list the row under unresolved with that reason', TESTING)
+        status = described('behaviour_status')
+        self.assertIn('condition_not_met, condition_not_observed, not_tested', status)
+        self.assertIn('could not show the condition of the row', status)
 
 
 class SuppliedWorkerTextTests(FullRunCase):

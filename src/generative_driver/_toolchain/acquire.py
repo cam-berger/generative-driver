@@ -187,6 +187,23 @@ def _esp_protection_state(chip, summary):
     return 'unlocked', None
 
 
+def _esp_image_identity(app, elf):
+    """{chip_id, arch} of a carved app image: the id its header names, and the architecture the converter wrote
+    `elf` for (None when `elf` is None, as it is when nothing was converted)."""
+    chip_id = arch = None
+    try:
+        with open(app, "rb") as fh:
+            header = fh.read(14)
+        if len(header) == 14 and header[0] == 0xE9:
+            chip_id = int.from_bytes(header[12:14], "little")
+        if elf is not None:
+            with open(elf + ".segments.json", encoding="utf-8") as fh:
+                arch = json.load(fh).get("arch")
+    except (OSError, ValueError):
+        pass
+    return {"chip_id": chip_id, "arch": arch}
+
+
 @core.tool("acquire_flash")
 def acquire_flash(run_dir, port, chunked=False, strip_app_desc=False, backend=None, allow_reset=False, **_):
     """Read an explicitly selected ESP32 controller; a serial port alone is not an ESP identity.
@@ -273,9 +290,13 @@ def acquire_flash(run_dir, port, chunked=False, strip_app_desc=False, backend=No
         handoff = os.path.join(out, "interpret-input" + os.path.splitext(chosen)[1])
         shutil.copyfile(chosen, handoff)
         paths = [os.path.abspath(p) for p in (flash, app, elf, efuse, handoff) if os.path.exists(p)]
-        return ({"available": True, "rung": "flash", "chip": chip, "mac": mac, "artifact": os.path.abspath(handoff),
-                      "artifacts": paths, "interpret_input": os.path.abspath(handoff),
-                      "_files": {p: core.sha256(p) for p in paths}})
+        made = {"available": True, "rung": "flash", "chip": chip, "mac": mac, **_esp_image_identity(app, elf if chosen is elf else None),
+                "artifact": os.path.abspath(handoff), "artifacts": paths,
+                "interpret_input": os.path.abspath(handoff), "_files": {p: core.sha256(p) for p in paths}}
+        if chosen is not elf:
+            # The carved image is handed on as it is; say so, with the converter's own reason.
+            made["not_converted"] = (ce or "").strip()[-300:] or "The converter produced no ELF"
+        return made
 
     try:
         result = attempt()

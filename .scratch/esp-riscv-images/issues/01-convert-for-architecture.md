@@ -1,6 +1,6 @@
 # Convert an ESP image for its architecture
 
-Status: ready-for-agent
+Status: resolved
 
 Seams: toolchain (`resources/tools/esp_image_to_elf.py`, `_toolchain/acquire.py`).
 

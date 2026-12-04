@@ -47,7 +47,8 @@ def prepare(run_dir, image, options, *, stop, event, context):
     """The run's kit analysis of `image`, made now unless the run already made it: {made: True, folder, decision,
     export} with `folder` relative to `run_dir`, or {made: False, cause, reason, reported} saying why not.
 
-    `options` names `ghidra_home` and `java_home`. `stop()` says why the helper must stop now, as a call's
+    `options` names `ghidra_home` and `java_home`, and may name `vector_tables`, the addresses of vector tables the
+    operator wants seeded as later programs of a raw image. `stop()` says why the helper must stop now, as a call's
     `tool_process.Limits.stop` does; a cancel, a shutdown or a spent budget raises `tool_process.Unfinished` and leaves
     nothing kept, so a resume makes the analysis again. `event(kind, payload)` records `kit_analysis.started` and
     `kit_analysis.finished`; `context` is the tool process's (`log`, `run_id`, `stage`)."""
@@ -55,7 +56,7 @@ def prepare(run_dir, image, options, *, stop, event, context):
     if not (options.get('ghidra_home') and options.get('java_home')):
         return _not_made('not_named', 'Ghidra or Java is not named for this run')
     data = Path(image).read_bytes()
-    decision, why = _decide(data)
+    decision, why = _decide(data, vector_tables=options.get('vector_tables') or ())
     if decision is None:
         return _not_made('undecided', 'The loading of the image cannot be decided: ' + why)
     ghidra, java = (str(Path(options[key]).expanduser().resolve()) for key in ('ghidra_home', 'java_home'))
@@ -117,12 +118,13 @@ def task_entry(analysis):
                 'contradicts that loading, and say in NOTES.md what contradicted it.'}
 
 
-def _decide(data):
+def _decide(data, vector_tables=()):
     """How to load an image's bytes: {format, processor, loader, load_address, prescript, why} and None, or None and
-    why the loading cannot be decided."""
+    why the loading cannot be decided. A raw image's record also lists its `programs`, one per vector table, and
+    `later_candidates`; `vector_tables` are addresses of tables the operator names in it."""
     if data[:4] == b'\x7fELF':
         return _elf(data)
-    return _raw(data)
+    return _raw(data, vector_tables)
 
 
 def _elf(data):
@@ -156,7 +158,7 @@ def _elf(data):
                    % (machine, bits, endian, language, load)}, None
 
 
-def _raw(data):
+def _raw(data, vector_tables=()):
     if len(data) < 64:
         return None, 'the image is too small to hold a Cortex-M vector table'
     report = _map_check().check_image(data)
@@ -171,16 +173,42 @@ def _raw(data):
                       'the first byte' % (best['vector_file_offset'], best['header_offset']))
     runner = report['runner_up']
     base = int(best['load_base'], 16)
-    seeds, skipped = vector_seeds(data, 0, base)
+
+    def program(offset, role, **more):
+        seeds, skipped = vector_seeds(data, offset, base)
+        return {'vector_file_offset': hex(offset), 'load_base': best['load_base'], 'role': role,
+                'seeds': ['0x%08x' % seed for seed in seeds], 'seeds_skipped': skipped, **more}
+
+    named = []
+    for text in vector_tables:
+        offset = int(text, 16) - base
+        reset = struct.unpack_from('<I', data, offset + 4)[0] if 0 < offset <= len(data) - 8 else 0
+        if offset % 4 or not (reset & 1 and 0 <= (reset & ~1) - base <= len(data) - 2):
+            return None, ('the vector table the operator named at %s is not one of this image loaded at %s: it is '
+                          'outside the image, or its reset vector is not a Thumb address inside it'
+                          % (text, best['load_base']))
+        if offset not in named:
+            named.append(offset)
+    found, candidates = _map_check().later_tables(data, base, skip=(0, *named))
+    programs = ([program(0, 'first')] + [program(offset, 'later', named_by='operator') for offset in named]
+                + [program(table['file_offset'], 'later') for table in found])
+    programs[1:] = sorted(programs[1:], key=lambda entry: int(entry['vector_file_offset'], 16))
+    tables = ['0x%08x' % (base + int(entry['vector_file_offset'], 16)) for entry in programs]
+    later = ('' if len(tables) == 1 else ' The image also holds %s, seeded from %s.' % (
+        'a later program' if len(tables) == 2 else '%d later programs' % (len(tables) - 1),
+        'its vector table at ' + tables[1] if len(tables) == 2 else 'their vector tables at ' + ', '.join(tables[1:])))
     return {'format': 'raw', 'processor': CORTEX_M, 'loader': 'BinaryLoader', 'load_address': best['load_base'],
             # The script is given each table's address and derives the seeds itself, by `vector_seeds`' rule.
-            'prescript': 'SeedCortexM.java', 'prescript_arguments': ['0x%08x' % base],
-            'programs': [{'vector_file_offset': '0x0', 'load_base': best['load_base'], 'role': 'first',
-                          'seeds': ['0x%08x' % seed for seed in seeds], 'seeds_skipped': skipped}],
+            'prescript': 'SeedCortexM.java', 'prescript_arguments': tables,
+            'programs': programs,
+            # Tables with too few handlers to seed unnamed; the operator may name one in `vector_tables`.
+            'later_candidates': [{'vector_file_offset': hex(table['file_offset']),
+                                  'vector_load_address': '0x%08x' % (base + table['file_offset']),
+                                  'handlers': table['handlers']} for table in candidates],
             'why': 'A raw image: the Cortex-M map check found a decisive mapping with the vector table at the first '
                    'byte, loaded at %s; %d of its %d literal pointers in range resolve to strings (coherence %s%s).'
                    % (best['load_base'], best['string_pointers'], best['pointers'], best['coherence'],
-                      ', runner-up %s' % runner['coherence'] if runner else ', no other mapping')}, None
+                      ', runner-up %s' % runner['coherence'] if runner else ', no other mapping') + later}, None
 
 
 def vector_seeds(data, table, base):

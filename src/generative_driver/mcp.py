@@ -27,7 +27,8 @@ def driver_start(goal: str, executor: Literal["codex"] | None = None, inputs: di
                  budget_seconds: int = 10800, request_id: str | None = None,
                  scoped_tool_approval: Literal["bound-device"] | None = None,
                  ghidra_home: str | None = None, java_home: str | None = None,
-                 interpretation: Literal["single", "tasks"] | None = None) -> str:
+                 interpretation: Literal["single", "tasks"] | None = None,
+                 vector_tables: list[str] | None = None) -> str:
     """Start a durable six-stage run using a configured runtime. Save the returned run_id.
     Configure the Codex executor with `generative-driver configure` before starting a run.
     Supply explicit inputs and operator binding; effects default to read. request_id deduplicates starts.
@@ -36,13 +37,16 @@ def driver_start(goal: str, executor: Literal["codex"] | None = None, inputs: di
     acquired firmware once for every interpret worker. interpretation is single (the default: one interpret worker) or
     tasks: an inventory, one fresh worker per command and a cross-check, which needs that analysis. Task mode is
     opt-in and its effect on cost and quality is unmeasured.
+    vector_tables optionally names addresses of Cortex-M vector tables in a raw image, such as an application's behind
+    a bootloader, for that analysis to seed as later programs.
     Set bound-device approval only with the user's explicit consent to assigned tools for that binding/effect scope.
     """
     return _call("start", goal=goal, executor=executor, inputs=inputs or {}, binding=binding,
                  effects=effects if effects is not None else ["read"], budget_seconds=budget_seconds,
                  request_id=request_id, scoped_tool_approval=scoped_tool_approval,
                  ghidra_home=ghidra_home, java_home=java_home,
-                 **({"interpretation": interpretation} if interpretation is not None else {}))
+                 **({"interpretation": interpretation} if interpretation is not None else {}),
+                 **({"vector_tables": vector_tables} if vector_tables is not None else {}))
 
 
 @server.tool()

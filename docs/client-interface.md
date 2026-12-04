@@ -24,6 +24,7 @@ A supplied device is one the client owns: the client starts it before the run an
 | `request_id` | Text of the client's choice. A `start` repeated with the same `request_id` and the same inputs starts nothing and finds the same run, and `status` finds the run by it. |
 | `client_record` | A JSON object of the client's own, of at most 262144 bytes as JSON. The service stores it, never reads it, and gives it back with `result`. |
 | `ghidra_home`, `java_home` | Absolute paths of the analysis tools the interpret worker may use. |
+| `vector_tables` | A list of addresses of Cortex-M vector tables in a raw image. The kit analysis seeds each as a later program, beside those it finds itself. An address outside the image leaves the loading undecided. |
 | `scoped_tool_approval` | `emulator` approves the run's assigned tools on the supplied device without asking again. |
 
 `device`, `firmware` and `mission` come together, and they need `evaluation_token_sha256`: a `start` with one or two of the three is refused.

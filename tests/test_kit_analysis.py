@@ -15,6 +15,18 @@ from interpret_task_fixtures import (FUNCTIONS, SINGLE_MODEL, RunCase, cortex_m_
                                      set_mode, stopped, until, unmapped_image)
 
 
+def two_program_image(offset, handlers=3):
+    """The canned Cortex-M image, then a second vector table at file `offset` with a reset vector and `handlers`
+    further handlers, each pointing at Thumb code just after that table."""
+    image = bytearray(cortex_m_image()) + bytearray(offset + 0x400 - 0x800)
+    base = 0x08000000 + offset
+    struct.pack_into('<2I', image, offset, 0x20002000, base + 0x101)
+    for index in range(handlers):
+        struct.pack_into('<I', image, offset + 4 * (2 + index), base + 0x141 + 0x20 * index)
+    image[offset + 0x100:offset + 0x200] = b'\x00\xbf' * 0x80
+    return bytes(image)
+
+
 class KitAnalysisCase(RunCase):
     """A run of the kit analysis, in a temporary home."""
 
@@ -112,6 +124,65 @@ class MadeTests(KitAnalysisCase):
         struct.pack_into('<3I', image, 4 * 20, 0x08000141, 0xDEADBEE0, 0x08000161)  # a vector, data, an odd word
         program, = kit_analysis._decide(bytes(image))[0]['programs']
         self.assertEqual(program['seeds'], ['0x08000100', '0x08000180', '0x08000140'])
+
+    def test_02_P1_P4_a_later_table_past_64_kib_is_a_second_seeded_program(self):
+        from generative_driver import kit_analysis
+        decision, why = kit_analysis._decide(two_program_image(0x10000))
+        self.assertIsNone(why)
+        first, later = decision['programs']
+        self.assertEqual((first['role'], first['vector_file_offset'], first['seeds']),
+                         ('first', '0x0', ['0x08000100', '0x08000180']))
+        self.assertEqual(later, {'vector_file_offset': '0x10000', 'load_base': '0x08000000', 'role': 'later',
+                                 'seeds': ['0x08010100', '0x08010140', '0x08010160', '0x08010180'],
+                                 'seeds_skipped': 0})
+        self.assertEqual(decision['prescript_arguments'], ['0x08000000', '0x08010000'])
+        self.assertEqual(decision['later_candidates'], [])
+        self.assertIn('0x08000000', decision['why'])
+        self.assertIn('later program', decision['why'])
+        self.assertIn('0x08010000', decision['why'])
+
+    def test_02_P2_a_later_table_is_found_at_128_byte_alignment_only(self):
+        from generative_driver import kit_analysis
+        for offset, found in ((0x10040, False), (0x10080, True), (0x10100, True)):
+            with self.subTest(offset=hex(offset)):
+                programs = kit_analysis._decide(two_program_image(offset))[0]['programs']
+                self.assertEqual([p['vector_file_offset'] for p in programs[1:]], [hex(offset)] if found else [])
+
+    def test_02_P3_random_bytes_after_the_first_program_are_not_a_later_program(self):
+        import random
+        from generative_driver import kit_analysis
+        image = cortex_m_image() + random.Random(20261204).randbytes(1 << 20)
+        decision, why = kit_analysis._decide(image)
+        self.assertIsNone(why)
+        self.assertEqual([p['role'] for p in decision['programs']], ['first'])
+        self.assertEqual(decision['later_candidates'], [])
+
+    def test_02_P5_a_sparse_later_table_is_only_a_candidate_until_the_operator_names_it(self):
+        from generative_driver import kit_analysis
+        image = two_program_image(0x10000, handlers=1)
+        decision, _ = kit_analysis._decide(image)
+        self.assertEqual([p['role'] for p in decision['programs']], ['first'])
+        self.assertEqual(decision['later_candidates'],
+                         [{'vector_file_offset': '0x10000', 'vector_load_address': '0x08010000', 'handlers': 1}])
+        self.assertEqual(decision['prescript_arguments'], ['0x08000000'])
+        named, _ = kit_analysis._decide(image, vector_tables=['0x08010000'])
+        later = named['programs'][1]
+        self.assertEqual((later['role'], later['named_by'], later['seeds']),
+                         ('later', 'operator', ['0x08010100', '0x08010140']))
+        self.assertEqual(named['prescript_arguments'], ['0x08000000', '0x08010000'])
+        self.assertEqual(named['later_candidates'], [])
+        refused, why = kit_analysis._decide(image, vector_tables=['0x08020000'])
+        self.assertIsNone(refused)
+        self.assertIn('0x08020000', why)
+
+    def test_02_P5_a_start_refuses_vector_tables_that_are_not_addresses(self):
+        from generative_driver.configurator import Controller as Configurator
+        for bad in ('0x08010000', ['table'], [-4], [0x08010002], [True]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'vector_tables'):
+                Configurator._vector_tables({'vector_tables': bad})
+        self.assertEqual(Configurator._vector_tables({'vector_tables': ['0x08010000', 0x08020000]}),
+                         ['0x08010000', '0x08020000'])
+        self.assertIsNone(Configurator._vector_tables({}))
 
     def test_06_B1_a_home_whose_path_has_a_space_still_gets_the_analysis(self):
         controller, run, ghidra, _ = self.start(cortex_m_image(), home='Application Support/home')

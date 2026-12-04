@@ -42,6 +42,7 @@ MIN_UNTERMINATED = 12   # printable bytes, any terminator
 DECISIVE_RATIO = 1.5
 DECISIVE_FLOOR = 0.02
 SAMPLE_LIMIT = 5
+SYSTEM_ENTRIES = 16     # the stack pointer and the fifteen system vectors
 
 
 def hx(value, width=0):
@@ -80,6 +81,51 @@ def find_vector_tables(data, scan_limit=SCAN_LIMIT):
             continue
         found.append({"file_offset": offset, "initial_sp": sp, "reset_vector": reset})
     return found
+
+
+LATER_ALIGNMENT = 128   # the smallest vector-table alignment the Armv7-M and Armv8-M VTOR allows
+LATER_HANDLERS = 3      # further handlers a later table needs before it is seeded without being named
+LATER_ENTRIES = 48      # the entries of a later table that are read for handlers
+
+
+def later_tables(data, base, skip=(0,), max_words=MAX_WORDS):
+    """(tables, candidates): vector tables after the first, in an image whose file offset 0 loads at `base`.
+
+    Every LATER_ALIGNMENT-aligned file offset not in `skip` is read, up to `max_words` of them. A table has an
+    8-byte aligned SRAM stack pointer, a Thumb reset vector whose target is inside the image and plausible code,
+    and among its next entries only unused words or Thumb addresses. With LATER_HANDLERS or more further handlers
+    inside the image it is a table; with fewer it is a candidate, which only an operator's naming seeds. Each is
+    {file_offset, initial_sp, reset_vector, handlers}."""
+    size = len(data)
+
+    def inside(value):
+        return value & 1 and 0 <= (value & ~1) - base and (value & ~1) - base + 2 <= size
+
+    tables, candidates = [], []
+    offsets = range(0, size - 4 * SYSTEM_ENTRIES + 1, LATER_ALIGNMENT)
+    for offset in offsets[:max_words]:
+        if offset in skip:
+            continue
+        sp, reset = words_at(data, offset, 2)
+        if not (in_sram(sp) and sp % 8 == 0 and inside(reset)):
+            continue
+        if not thumb_plausible(data, (reset & ~1) - base):
+            continue
+        count = min(LATER_ENTRIES, (size - offset) // 4)
+        entries = words_at(data, offset, count)[2:]
+        system = entries[:SYSTEM_ENTRIES - 2]
+        if not all(v == 0 or (v & 1 and (in_flash(v) or in_sram(v))) for v in system):
+            continue
+        handlers = set()
+        for index, value in enumerate(entries):
+            if value & 1:
+                if inside(value) and value != reset:
+                    handlers.add(value)
+            elif value and index >= SYSTEM_ENTRIES - 2:
+                break
+        found = {"file_offset": offset, "initial_sp": sp, "reset_vector": reset, "handlers": len(handlers)}
+        (tables if len(handlers) >= LATER_HANDLERS else candidates).append(found)
+    return tables, candidates
 
 
 def string_starts(data):

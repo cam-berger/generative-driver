@@ -1,6 +1,7 @@
 # Read Intel HEX, S-record and UF2
 
 Status: ready-for-agent
+Done: F1 to F5, the parsers in `_toolchain/firmware_formats.py`, not yet called by acquire. Open: F6 to F8, which need acquire to write the conversion record, the run's `architecture` option, the kit analysis reading both, and AVR and MSP430 seeding scripts that need a Ghidra installation to write against.
 
 Seams: toolchain (`acquire_firmware_artifact`), configurator (kit analysis decision takes the conversion's
 `load_address`).

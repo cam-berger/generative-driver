@@ -48,8 +48,11 @@ The kit analysis decides how to load an image in `kit_analysis._decide`:
    `load_address` (the lowest address). These formats do not name the processor, so a run may name an
    `architecture` option (`cortex-m`, `avr`, `msp430`) that the conversion record carries and the kit analysis uses
    for the converted image: `avr` and `msp430` load with `BinaryLoader` and that processor's language at
-   `load_address`. Each is seeded from its own reset vector: AVR from the vector table at address 0, whose first
-   entry is a jump to the reset handler, so the image must cover address 0; MSP430 from the 16-bit little-endian
+   `load_address`. Each is seeded from its own reset vector. AVR resets to address 0 unless the boot reset fuse
+   (`BOOTRST`) moves reset to the start of the boot section, so a run with `architecture: avr` may also name
+   `reset_address` (default `0`): the entry there is seeded as the reset program, and the image must cover it. When
+   `reset_address` is not 0 and the image also covers address 0 (an application plus bootloader image), the vector
+   table at 0 is seeded as a `later` program; a bootloader-only image needs only its reset address. MSP430 from the 16-bit little-endian
    word at `0xFFFE`, so the image must cover `0xFFFE` to `0xFFFF`. An image that lacks its architecture's reset
    vector is `undecided`, and the reason names the missing address. Without the option, today's Cortex-M check
    applies and anything else stays `undecided`. Conversion refuses gaps larger than 1 MiB and overlapping records. The original file

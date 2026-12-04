@@ -29,7 +29,10 @@ require.
    with the spread of a bootstrap that resamples devices and keeps each device's seeds together, labelled descriptive
    and never as a confidence interval, since at a few devices it is degenerate whenever all devices agree; (c) seed
    variability: the per-device pass counts and the number of devices with mixed outcomes; and (d) the median and
-   range of tokens per run.
+   range of tokens per run. The Clopper-Pearson interval speaks for the cell only when the cell's devices were drawn
+   by a recorded procedure from a named sampling frame (for example, a seeded random draw from a listed set of
+   candidate images); the frame and draw are committed with the corpus. A cell whose devices were hand-picked reports
+   the same numbers labelled descriptive of the tested corpus, and no claim about the cell is made from them.
 4. **Development and test sets are separate.** Each cell's devices are split before any run into a development set
    and a test set. Failure analysis, tickets and prompt changes may use the development set only. The test set is run
    once per kit release and is never opened for diagnosis; a ticket may cite its aggregate numbers, never a device,

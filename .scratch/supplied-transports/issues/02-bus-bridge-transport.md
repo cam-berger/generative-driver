@@ -26,7 +26,8 @@ Seams: runtime (`interface_runtime/transports.py`).
 
 A reply with status `0` and a different number of read bytes than *r* fails `length`, as a short read does on the
 FTDI adapters. A body whose length disagrees with the bytes that follow it, an unknown kind or status, or a length
-beyond these bounds fails `framing` on whichever side reads it.
+beyond these bounds fails `framing` on whichever side reads it. A socket that closes before a declared body is
+complete fails `disconnect`, not `framing`: `framing` is only for bytes that arrived and are malformed.
 Write the specification into `INTERFACE_MODEL.md` beside the channel table.
 
 ## Behaviours to test first
@@ -36,5 +37,6 @@ Write the specification into `INTERFACE_MODEL.md` beside the channel table.
 - R1. An I2C register read sends one transaction and decodes the reply.
 - R2. A nack fails with the code the FTDI adapter uses for a nack.
 - R3. A status-0 reply with fewer read bytes than requested fails `length`; a body length that disagrees with the
-  bytes sent fails `framing`; a closed socket fails `disconnect`.
+  bytes sent fails `framing`; a closed socket fails `disconnect`, including one that closes after two of a
+  declared three body bytes.
 - R4. An SPI exchange sends chip select and reads the declared length.

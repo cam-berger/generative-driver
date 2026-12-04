@@ -18,5 +18,8 @@ Seams: toolchain (`acquire_firmware_artifact`), configurator (kit analysis decis
 - F5. A gap larger than 1 MiB is refused, naming both addresses.
 - F6. The kit analysis decides a converted Cortex-M image at the conversion's `load_address`, not at its own guess.
 - F7. A converted image with `architecture: avr` is decided with the AVR language and `BinaryLoader` at its
-  `load_address`; likewise `msp430`.
+  `load_address`, seeded from the jump at address 0. An `msp430` image loaded at `0xC000` is seeded from the word at
+  `0xFFFE`, not from its first bytes.
+- F7b. An `msp430` image that does not cover `0xFFFE` is `undecided`, naming the address; likewise an `avr` image
+  that does not cover address 0.
 - F8. A converted AVR image with no `architecture` option is `undecided`, and the reason names the option.

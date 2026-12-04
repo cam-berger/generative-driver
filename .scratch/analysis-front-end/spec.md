@@ -40,12 +40,18 @@ The kit analysis decides how to load an image in `kit_analysis._decide`:
    alignment the Armv7-M and Armv8-M `VTOR` allows, so a table aligned to 256 bytes for a device with few interrupts
    is found. Finer alignment admits more false positives, so a later table is reported only when it is coherent with
    the best mapping: an 8-byte-aligned SRAM stack pointer, a Thumb reset vector inside the image, and at least three
-   further non-zero handlers inside the image. The scan is bounded by `MAX_WORDS`.
+   further non-zero handlers inside the image. The scan is bounded by `MAX_WORDS`. A table with a valid stack pointer
+   and reset vector but fewer handlers (a sparse table, such as one with a single bus interrupt) is not seeded
+   automatically; it is listed under `later_candidates` with its offsets, and the operator may name it in the run's
+   `vector_tables` option, whose tables are seeded as `later` programs and recorded as operator-named.
 4. Acquire converts `.hex`, `.srec`/`.s19`/`.mot` and `.uf2` inputs to `interpret-input.bin` plus
    `load_address` (the lowest address). These formats do not name the processor, so a run may name an
    `architecture` option (`cortex-m`, `avr`, `msp430`) that the conversion record carries and the kit analysis uses
    for the converted image: `avr` and `msp430` load with `BinaryLoader` and that processor's language at
-   `load_address`, seeded from the reset vector at the image's start. Without the option, today's Cortex-M check
+   `load_address`. Each is seeded from its own reset vector: AVR from the vector table at address 0, whose first
+   entry is a jump to the reset handler, so the image must cover address 0; MSP430 from the 16-bit little-endian
+   word at `0xFFFE`, so the image must cover `0xFFFE` to `0xFFFF`. An image that lacks its architecture's reset
+   vector is `undecided`, and the reason names the missing address. Without the option, today's Cortex-M check
    applies and anything else stays `undecided`. Conversion refuses gaps larger than 1 MiB and overlapping records. The original file
    is kept as an artifact with its hash; the conversion record names the format.
 5. `ELF_LANGUAGES` adds AVR (83) and MSP430 (105) with the installed Ghidra's language ids.

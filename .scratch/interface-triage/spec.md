@@ -22,7 +22,7 @@ Implements [ADR 0014](../../docs/adr/0014-interpretation-classifies-the-host-int
    - `vector_handlers`: functions seeded from vector tables (needs `.scratch/analysis-front-end` 01), each with
      `peripheral_reads` (the peripheral addresses it reads, and names with an SVD) and `indexed_ram` (each RAM range it
      reads or writes at a base plus a variable offset, with the base, the access width and whether the offset derives
-     from a peripheral read in the same function), taken from the exporter's references and decompiled p-code.
+     from a peripheral read in the same function), taken from the exporter's references and decompiled p-code. Ticket 01 produces both fields.
    - `library_markers`: known library symbols or strings matched against a small pinned registry
      (`resources/toolchain/libraries.json`, `library-registry/1`), each with what it matched.
 2. **Proposed kind.** `analysis_index.propose_kind(index)` returns `{kind, signals, why}` by fixed rules, in order:

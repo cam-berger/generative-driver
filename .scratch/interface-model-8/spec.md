@@ -15,11 +15,12 @@ behaviour), configurator (ledger, dispatch outcome), interpret briefs and `INTER
    integer fields...}, "format": f, "transform": {"and": m, "or": v | {"arg": p}, "shift": s}}`. `c` is a capture of
    an earlier step of the same operation. Validation checks that the capture exists earlier, offsets fit its receive
    bound and the result fits `f`. Qualification derives the bytes from the predicted replies.
-3. **Poll step.** `{"op": "poll", "exchange": {exchange step without capture reuse}, "until": {expect forms},
-   "interval_ms": 0–1000, "max_tries": 1–64}`. Its captures hold the last try. Allowed only in a `read` operation or
-   after the last non-poll exchange of a `write`/`actuate` operation, and only when its exchange sends exactly the
-   request of a `read` operation of the model (ADR 0015, decision 2), checked as `behaviour_check.py` checks "no other
-   task's command". Failure code `poll_exhausted`
+3. **Poll step.** `{"op": "poll", "read": name, "parameters": {...}, "until": [{"output": o, "operator": op,
+   "value": v}], "interval_ms": 0–1000, "max_tries": 1–64}` (ADR 0015, decision 2). `name` is a `read` operation of
+   the model with no poll of its own; parameters are literals or the enclosing operation's arguments and must satisfy
+   the read's schema; `until` tests the read's decoded outputs with `eq`, `ne`, `lt`, `le`, `gt`, `ge`. The last
+   try's outputs are available to the enclosing operation as `<step>.<output>`. Allowed in a `read` operation or
+   after the last non-poll exchange of a `write`/`actuate` operation. Failure code `poll_exhausted`
    (`execution_error` class). The transcript lists every try.
 4. **Encodings.** Decoder `size` 3; TX formats `u24le`, `u24be`, `i24le`, `i24be`, `i8`; frame `codec`: `cobs` (frames
    end at `00`) or `slip` (RFC 1055), decoded before sync, length and check; TX part `{"wrap": "cobs" | "slip",

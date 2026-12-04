@@ -32,14 +32,14 @@ qualifier both implement.
    capture of the same operation; `{"capture": name, "field": f}` inserts an integer field decoded as decoders do,
    then `{"transform": {"and": m, "or": v}}` may apply a bit mask and a parameter or literal. A capture used in TX
    must come from an earlier step; validation checks bounds.
-2. **Bounded poll.** A step `{"op": "poll", "exchange": {...}, "until": <expectation>, "interval_ms": i,
-   "max_tries": k}` repeats one exchange until its expectation holds, at most `k` ≤ 64 times. The operation's
-   timeout budget counts every try. A poll that ends unsatisfied fails `poll_exhausted`. A poll step may appear only
-   in a `read` operation, or after the last effectful exchange of a `write`/`actuate` operation. Placement alone is not
-   enough, since a poll could itself send an effectful command, so validation also requires that the poll's exchange
-   send exactly the request of a `read` operation of the same model, compared by encoded TX at the ends of the
-   arguments' ranges as `behaviour_check.py`'s "no other task's command" check compares them. A poll whose request
-   matches no read operation, or whose combinations exceed what the check tries, is refused. The read label remains
+2. **Bounded poll.** A step `{"op": "poll", "read": name, "parameters": {...}, "until": <tests on name's outputs>,
+   "interval_ms": i, "max_tries": k}` runs a named `read` operation of the same model (its steps, without its
+   preconditions) until the tests hold, at most `k` ≤ 64 times. A poll carries no exchange of its own, so it can only
+   repeat a request the model declares as a read; there is nothing to match. Its parameters are literals or the
+   enclosing operation's own arguments, and must satisfy the read's parameter schema, so any value the read accepts,
+   interior values included, can be polled. The named read may not itself contain a poll. The enclosing operation's
+   timeout budget counts every try. A poll that ends unsatisfied fails `poll_exhausted`. A poll step may appear in a
+   `read` operation, or after the last effectful exchange of a `write`/`actuate` operation. The read label remains
    the model author's claim (`docs/support.md`); probe's instrument readings around a poll test it as for any read.
 3. **Encodings.** Decoder `size` 3 and TX formats `u24le`, `u24be`, `i24le`, `i24be`, `i8`. Frame codec `cobs` and
    `slip` on UART, TCP and USB `frame` receive and as a TX wrapper.
@@ -60,8 +60,7 @@ change in meaning. `interface-model/6` and earlier stay refused by name, as toda
 
 1. **One format bump carrying all five (recommended).** One migration for clients. *Alternative:* five separate
    bumps, more migrations but each smaller to review.
-2. **Poll restricted to trailing positions and to a read operation's request (recommended).** It repeats only a
-   request the model declares as a read, so ADR 0011's rule needs no change. *Alternative:* allow polls anywhere with an explicit `idempotent` flag, which is a model author's
+2. **A poll names a read operation (recommended).** It repeats only an operation the model declares as a read, so ADR 0011's rule needs no change. *Alternative:* allow polls anywhere with an explicit `idempotent` flag, which is a model author's
    claim the kit cannot check.
 3. **Session mode opt-in per channel (recommended).** Unchanged behaviour for every existing model.
    *Alternative:* sessions for all channels, which changes how identity and uncertain effects are scoped everywhere.

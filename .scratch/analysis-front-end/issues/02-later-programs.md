@@ -22,3 +22,5 @@ fall inside the image under the best mapping.
 - P3. Random bytes past the first table that happen to look like a stack pointer and an odd word are not reported
   (fixed seed, at least 1 MiB of random data).
 - P4. The `why` of the decision names both programs.
+- P5. A later table with a valid stack pointer, reset vector and one handler is listed under `later_candidates` and
+  not seeded; named in the `vector_tables` option, it is seeded and recorded as operator-named.

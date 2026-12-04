@@ -22,10 +22,11 @@ Seams: runtime (`interface_runtime/transports.py`).
 | | write bytes | *w* bytes |
 | | read length *r*, 0–4096 | 2 bytes |
 | Reply body | status: `0` ok, `1` nack, `2` bus error | 1 byte |
-| | read bytes: exactly *r* when status is `0`, none otherwise | *r* or 0 bytes |
+| | read bytes, clocked in after the write bytes (SPI is half-duplex, as the runtime's SPI exchange is): exactly *r* when status is `0`, none otherwise | *r* or 0 bytes |
 
-A body whose length disagrees with its fields, an unknown kind or status, or a length beyond these bounds fails
-`framing` on whichever side reads it.
+A reply with status `0` and a different number of read bytes than *r* fails `length`, as a short read does on the
+FTDI adapters. A body whose length disagrees with the bytes that follow it, an unknown kind or status, or a length
+beyond these bounds fails `framing` on whichever side reads it.
 Write the specification into `INTERFACE_MODEL.md` beside the channel table.
 
 ## Behaviours to test first
@@ -34,5 +35,6 @@ Write the specification into `INTERFACE_MODEL.md` beside the channel table.
 
 - R1. An I2C register read sends one transaction and decodes the reply.
 - R2. A nack fails with the code the FTDI adapter uses for a nack.
-- R3. A short reply fails `length`; a closed socket fails `disconnect`.
+- R3. A status-0 reply with fewer read bytes than requested fails `length`; a body length that disagrees with the
+  bytes sent fails `framing`; a closed socket fails `disconnect`.
 - R4. An SPI exchange sends chip select and reads the declared length.

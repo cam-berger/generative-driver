@@ -44,7 +44,7 @@ Cells E and G depend on `.scratch/esp-riscv-images` and `.scratch/supplied-trans
 3. **Pre-registration** `grading-rules/1`: the rules text and its sha256, committed before a release run; every
    verdict records the hash it was graded under.
 4. **Report** `generality-report/1`: per cell, as ADR 0013 decision 3 lists: devices passing every seed with their
-   Clopper-Pearson interval over devices, the device-level pass rate with its device-resampling bootstrap interval,
+   Clopper-Pearson interval over devices, the device-level pass rate with its device-resampling bootstrap spread (descriptive),
    per-device pass counts and devices with mixed outcomes,
    tokens median and range, share of rows `condition_not_observed` (from `.scratch/honest-ledger`), and the
    pre-registered rules hash.

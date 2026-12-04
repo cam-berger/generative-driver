@@ -16,7 +16,11 @@ text or tests.
 ## Axes and first cells
 
 The first corpus covers at least these cells; each needs three real images, split two to test and one or more to
-development. Images named are candidates to confirm, not decisions.
+development. Images named are candidates to confirm, not decisions. These cells are curated, not drawn from a
+sampling frame, so the first release's numbers describe this corpus only and are labelled `curated` (ADR 0013
+decision 3); a cell is labelled `drawn` only once its entries come from a committed frame by a recorded random draw.
+The random development/test split guards against tuning on test devices; it does not make the test set
+representative of the wider firmware population.
 
 | Cell | ISA / format | Interface kind | Transport / framing | Candidates |
 | --- | --- | --- | --- | --- |
@@ -47,7 +51,7 @@ Cells E and G depend on `.scratch/esp-riscv-images` and `.scratch/supplied-trans
    Clopper-Pearson interval over devices, the device-level pass rate with its device-resampling bootstrap spread (descriptive),
    per-device pass counts and devices with mixed outcomes,
    tokens median and range, share of rows `condition_not_observed` (from `.scratch/honest-ledger`), and the
-   pre-registered rules hash.
+   pre-registered rules hash, and the cell's sampling label (`curated` or `drawn`, with the frame and draw seed when drawn).
 
 ## Tickets
 

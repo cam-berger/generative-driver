@@ -17,4 +17,6 @@ verdicts graded under the committed rules; write `generality-report/1`.
   that always pass never draws a resample mixing seeds across devices. Its spread is labelled descriptive.
 - G1c. A device with other than three runs is excluded from the cell and listed.
 - G2. A run graded under a rules hash other than the committed one is excluded and listed.
+- G2b. A `curated` cell's interval is printed under "descriptive of the tested corpus", never as a claim about
+  the cell; a `drawn` cell's interval names its frame and draw seed.
 - G3. The report lists per-device pass counts, so a device that passes 1 of 3 is visible.

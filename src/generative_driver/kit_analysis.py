@@ -33,6 +33,9 @@ ELF_LANGUAGES = {(40, 32, '<'): 'ARM:LE:32:v8', (40, 32, '>'): 'ARM:BE:32:v8',
                  # is no per-chip choice to make.
                  (243, 32, '<'): 'RISCV:LE:32:default'}
 CORTEX_M = 'ARM:LE:32:Cortex'
+# The most entries a vector table is read for: 16 system vectors and the 480 interrupts Armv7-M allows.
+MAX_VECTORS = 496
+SYSTEM_VECTORS = 16
 _SCRIPTS = ('tools/workspace/ghidra_run.py', 'tools/workspace/ExportDecomp.java', 'tools/workspace/SeedCortexM.java')
 
 
@@ -163,12 +166,45 @@ def _raw(data):
         return None, ('the decisive mapping puts the vector table at file offset %s after a header of %s bytes, not at '
                       'the first byte' % (best['vector_file_offset'], best['header_offset']))
     runner = report['runner_up']
+    base = int(best['load_base'], 16)
+    seeds, skipped = vector_seeds(data, 0, base)
     return {'format': 'raw', 'processor': CORTEX_M, 'loader': 'BinaryLoader', 'load_address': best['load_base'],
-            'prescript': 'SeedCortexM.java',
+            # The script is given each table's address and derives the seeds itself, by `vector_seeds`' rule.
+            'prescript': 'SeedCortexM.java', 'prescript_arguments': ['0x%08x' % base],
+            'programs': [{'vector_file_offset': '0x0', 'load_base': best['load_base'], 'role': 'first',
+                          'seeds': ['0x%08x' % seed for seed in seeds], 'seeds_skipped': skipped}],
             'why': 'A raw image: the Cortex-M map check found a decisive mapping with the vector table at the first '
                    'byte, loaded at %s; %d of its %d literal pointers in range resolve to strings (coherence %s%s).'
                    % (best['load_base'], best['string_pointers'], best['pointers'], best['coherence'],
                       ', runner-up %s' % runner['coherence'] if runner else ', no other mapping')}, None
+
+
+def vector_seeds(data, table, base):
+    """(seeds, skipped) for the Cortex-M vector table at file offset `table` of an image loaded at `base`: the
+    address of every handler the table names inside the image, Thumb bit cleared, each once and in table order, and
+    how many odd entries point outside the image. `SeedCortexM.java` applies the same rule.
+
+    Entry 0 is the stack pointer. A zero entry is unused. The table ends before the lowest handler it names after
+    itself, at the first non-zero even word past the system vectors, or after MAX_VECTORS entries; a non-zero even
+    word among the system vectors is passed over, as some vendors keep a checksum there."""
+    seeds, skipped = [], 0
+    end = min(len(data), table + 4 * MAX_VECTORS)
+    index = 1
+    while table + 4 * index + 4 <= end:
+        value = struct.unpack_from('<I', data, table + 4 * index)[0]
+        if value & 1:
+            offset = (value & ~1) - base
+            if 0 <= offset and offset + 2 <= len(data):
+                if offset > table:
+                    end = min(end, offset)
+                if base + offset not in seeds:
+                    seeds.append(base + offset)
+            else:
+                skipped += 1
+        elif value and index >= SYSTEM_VECTORS:
+            break
+        index += 1
+    return seeds, skipped
 
 
 def _map_check():
@@ -202,7 +238,8 @@ def _make(folder, data, decision, ghidra, java, stop, context):
                      'processor': decision['processor'],
                      'ghidra_path': ghidra, 'java_home': java, 'export_dir': str(work / 'export'),
                      'loader': decision['loader'], 'timeout_s': HELPER_TIMEOUT_SECONDS,
-                     **({'prescripts': [decision['prescript']]} if decision.get('prescript') else {})}
+                     **({'prescripts': [[decision['prescript'], *decision.get('prescript_arguments', ())]]}
+                        if decision.get('prescript') else {})}
         try:
             result = tool_process.run('ghidra_run', arguments, directory=folder / 'calls', stop=stop, context=context)
         finally:

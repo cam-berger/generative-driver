@@ -4,6 +4,7 @@ index and what the single interpret worker gets of it.
 A stand-in analyzer, canned images and scripted workers in temporary homes; no Ghidra, Java, model or device."""
 import hashlib
 import json
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -69,6 +70,42 @@ class MadeTests(KitAnalysisCase):
                                       .read_text(encoding='utf-8'))
                 self.assertEqual((decision['processor'], decision['loader']), (processor, 'ElfLoader'))
                 self.assertIn('ELF', decision['why'])
+
+    def test_01_V1_a_raw_image_is_seeded_at_every_vector_of_its_table_in_table_order(self):
+        image = bytearray(cortex_m_image())
+        # Entries 2 and 3 share a handler; entry 17, an interrupt, has its own, which nothing else reaches.
+        struct.pack_into('<I', image, 4 * 17, 0x08000141)
+        controller, run, ghidra, _ = self.start(bytes(image))
+        until(lambda: self.finished(controller, run))
+        controller.call('cancel', run)
+        finished, = self.finished(controller, run)
+        folder = self.run_dir(controller, run) / finished['folder']
+        decision = json.loads((folder / 'decision.json').read_text(encoding='utf-8'))
+        program, = decision['programs']
+        self.assertEqual(program, {'vector_file_offset': '0x0', 'load_base': '0x08000000', 'role': 'first',
+                                   'seeds': ['0x08000100', '0x08000180', '0x08000140'], 'seeds_skipped': 0})
+        # The script is given the table's address, never a handler's: it derives the seeds itself.
+        argv = launches(ghidra)[0]['argv']
+        at = argv.index('-preScript')
+        self.assertEqual(argv[at:at + 3], ['-preScript', 'SeedCortexM.java', '0x08000000'])
+        self.assertEqual(argv[at + 3], '-postScript')
+
+    def test_01_V2_a_vector_outside_the_image_is_left_out_and_counted(self):
+        from generative_driver import kit_analysis
+        image = bytearray(cortex_m_image())
+        struct.pack_into('<I', image, 4 * 4, 0x08100001)   # in flash, past the end of this 2 KiB image
+        struct.pack_into('<I', image, 4 * 9, 0x1234ABC0)   # an even word among the system vectors, as a checksum is
+        decision, why = kit_analysis._decide(bytes(image))
+        self.assertIsNone(why)
+        program, = decision['programs']
+        self.assertEqual((program['seeds'], program['seeds_skipped']), (['0x08000100', '0x08000180'], 1))
+
+    def test_01_V1_the_table_ends_where_data_that_is_not_a_vector_begins(self):
+        from generative_driver import kit_analysis
+        image = bytearray(cortex_m_image())
+        struct.pack_into('<3I', image, 4 * 20, 0x08000141, 0xDEADBEE0, 0x08000161)  # a vector, data, an odd word
+        program, = kit_analysis._decide(bytes(image))[0]['programs']
+        self.assertEqual(program['seeds'], ['0x08000100', '0x08000180', '0x08000140'])
 
     def test_06_B1_a_home_whose_path_has_a_space_still_gets_the_analysis(self):
         controller, run, ghidra, _ = self.start(cortex_m_image(), home='Application Support/home')

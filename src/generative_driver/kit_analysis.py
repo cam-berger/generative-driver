@@ -28,7 +28,10 @@ INDEX = 'ANALYSIS_INDEX.json'
 # Ghidra languages for the ELF machine types the kit maps, by machine, class and byte order.
 ELF_LANGUAGES = {(40, 32, '<'): 'ARM:LE:32:v8', (40, 32, '>'): 'ARM:BE:32:v8',
                  (183, 64, '<'): 'AARCH64:LE:64:v8A', (183, 64, '>'): 'AARCH64:BE:64:v8A',
-                 (94, 32, '<'): 'Xtensa:LE:32:default', (94, 32, '>'): 'Xtensa:BE:32:default'}
+                 (94, 32, '<'): 'Xtensa:LE:32:default', (94, 32, '>'): 'Xtensa:BE:32:default',
+                 # The only 32-bit RISC-V language in Ghidra 12.2's riscv.ldefs (slafile riscv.ilp32d.sla), so there
+                 # is no per-chip choice to make.
+                 (243, 32, '<'): 'RISCV:LE:32:default'}
 CORTEX_M = 'ARM:LE:32:Cortex'
 _SCRIPTS = ('tools/workspace/ghidra_run.py', 'tools/workspace/ExportDecomp.java', 'tools/workspace/SeedCortexM.java')
 

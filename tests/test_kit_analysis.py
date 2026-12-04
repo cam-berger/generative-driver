@@ -52,7 +52,9 @@ class MadeTests(KitAnalysisCase):
     def test_06_B1_loads_an_elf_whose_machine_type_the_kit_maps_with_ghidras_elf_loader(self):
         for index, (image, processor) in enumerate([(elf_image(40), 'ARM:LE:32:v8'),
                                                     (elf_image(183, bits=64, vaddr=0x40000000), 'AARCH64:LE:64:v8A'),
-                                                    (elf_image(94, vaddr=0x40080000), 'Xtensa:LE:32:default')]):
+                                                    (elf_image(94, vaddr=0x40080000), 'Xtensa:LE:32:default'),
+                                                    # 02-K1: the one RV32 language Ghidra 12.2 ships.
+                                                    (elf_image(243, vaddr=0x42000000), 'RISCV:LE:32:default')]):
             with self.subTest(processor=processor):
                 root = self.root / str(index)
                 controller, run, ghidra, _ = self.start(image, name='firmware.elf', root=root, home=root / 'home')
@@ -172,7 +174,10 @@ class FallbackTests(KitAnalysisCase):
     def test_06_B2_an_image_whose_loading_cannot_be_decided_is_interpreted_without_the_analysis(self):
         cases = [('firmware.bin', unmapped_image(), 'no vector table'),
                  ('firmware.bin', cortex_m_image(header=0x200), 'not at the first byte'),
-                 ('firmware.elf', elf_image(62, bits=64), 'machine type 62')]
+                 ('firmware.elf', elf_image(62, bits=64), 'machine type 62'),
+                 # 02-K2: only 32-bit little-endian RISC-V is mapped.
+                 ('firmware.elf', elf_image(243, bits=64), 'machine type 243 (64-bit'),
+                 ('firmware.elf', elf_image(243, little=False), 'machine type 243 (32-bit, big')]
         for index, (name, image, why) in enumerate(cases):
             with self.subTest(why=why):
                 root = self.root / str(index)

@@ -17,3 +17,6 @@ Seams: toolchain (`acquire_firmware_artifact`), configurator (kit analysis decis
 - F4. UF2 blocks out of order are assembled; a family id is recorded.
 - F5. A gap larger than 1 MiB is refused, naming both addresses.
 - F6. The kit analysis decides a converted Cortex-M image at the conversion's `load_address`, not at its own guess.
+- F7. A converted image with `architecture: avr` is decided with the AVR language and `BinaryLoader` at its
+  `load_address`; likewise `msp430`.
+- F8. A converted AVR image with no `architecture` option is `undecided`, and the reason names the option.

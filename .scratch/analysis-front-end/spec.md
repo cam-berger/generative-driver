@@ -31,13 +31,22 @@ The kit analysis decides how to load an image in `kit_analysis._decide`:
 ## Interfaces
 
 1. The decision record gains `programs`: a list of `{vector_file_offset, load_base, seeds, role}` with `role`
-   `first` or `later`. `prescript` arguments carry every seed.
-2. `SeedCortexM.java` takes a list of vector-table addresses and seeds every non-zero, odd, in-image entry of each
+   `first` or `later`. The prescript's arguments are the vector-table addresses, never handler addresses; the script
+   derives the seeds from each table's entries. The configurator computes `seeds` from the same tables by the same
+   rule for the record, and a native-lane test checks that the two agree.
+2. `SeedCortexM.java` takes a list of vector-table addresses (one argument per table) and seeds every non-zero, odd, in-image entry of each
    table (reset, faults, and each IRQ), not only reset. It labels them `vector_<n>` unless named.
-3. `image_map_check` scans the whole image for vector tables at 512-byte alignment past 64 KiB, bounded by
-   `MAX_WORDS`, and reports every table that is coherent with the best mapping.
+3. `image_map_check` scans the whole image past 64 KiB for vector tables at 128-byte alignment, the smallest
+   alignment the Armv7-M and Armv8-M `VTOR` allows, so a table aligned to 256 bytes for a device with few interrupts
+   is found. Finer alignment admits more false positives, so a later table is reported only when it is coherent with
+   the best mapping: an 8-byte-aligned SRAM stack pointer, a Thumb reset vector inside the image, and at least three
+   further non-zero handlers inside the image. The scan is bounded by `MAX_WORDS`.
 4. Acquire converts `.hex`, `.srec`/`.s19`/`.mot` and `.uf2` inputs to `interpret-input.bin` plus
-   `load_address` (the lowest address), refusing gaps larger than 1 MiB and overlapping records. The original file
+   `load_address` (the lowest address). These formats do not name the processor, so a run may name an
+   `architecture` option (`cortex-m`, `avr`, `msp430`) that the conversion record carries and the kit analysis uses
+   for the converted image: `avr` and `msp430` load with `BinaryLoader` and that processor's language at
+   `load_address`, seeded from the reset vector at the image's start. Without the option, today's Cortex-M check
+   applies and anything else stays `undecided`. Conversion refuses gaps larger than 1 MiB and overlapping records. The original file
    is kept as an artifact with its hash; the conversion record names the format.
 5. `ELF_LANGUAGES` adds AVR (83) and MSP430 (105) with the installed Ghidra's language ids.
 6. (Ticket 05.) An operator may name an SVD file in the run's options; the analysis applies it to name peripheral

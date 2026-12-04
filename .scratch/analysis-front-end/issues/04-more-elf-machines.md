@@ -12,5 +12,5 @@ Seams: configurator (`kit_analysis.ELF_LANGUAGES`).
 
 ## Out of scope
 
-Raw AVR and MSP430 images: they have no self-describing header; ticket 03's HEX path covers how they are usually
-shipped.
+Raw AVR and MSP430 images. They have no self-describing header, so they load only through ticket 03's conversion
+with an operator-named `architecture` (spec interface 4, ticket 03 F7 and F8).

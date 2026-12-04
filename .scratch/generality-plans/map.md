@@ -65,7 +65,9 @@ flowchart LR
    can start at once. In parallel, accept ADR 0013 and build the provider and corpus for cells A to D and N, so the
    first release run gives a baseline before any larger change lands.
 2. **Phase 2.** Widen what the kit can read and grade: interface triage, the bus bridge, and the stronger verdict.
-   Measure each against the Phase 1 baseline on the development set, then once on the test set.
+   Measure each change on the development set. Before stating its gain, run each change on the test set with and
+   without it, as ADR 0013 decision 6 requires, since changes landing in sequence make a comparison with the Phase 1
+   baseline unable to isolate any one of them.
 3. **Phase 3.** Widen what a model can say. This is the largest change and the one most worth ablating, so it goes
    after the evaluation can show its effect.
 

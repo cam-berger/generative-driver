@@ -7,7 +7,8 @@ behaviour), configurator (ledger, dispatch outcome), interpret briefs and `INTER
 
 ## Interfaces
 
-1. **Format.** `validate_model` accepts `interface-model/8` and, for one release, `/7`, converting `/7` on load with no
+1. **Format.** `validate_model` accepts `interface-model/8` and, for one release, `/7` (and `/6` or earlier stays
+   refused by name), converting `/7` on load with no
    change in meaning; `validate_table` likewise for `interface-behaviour/2` and `/1`. `checks_run` names the format
    read and the format converted to. A package records the model format it carries in its manifest's driver entry.
 2. **TX from captures.** TX part `{"capture": c, "offset": o, "size": n}` or `{"capture": c, "field": {...decoder
@@ -16,7 +17,9 @@ behaviour), configurator (ledger, dispatch outcome), interpret briefs and `INTER
    bound and the result fits `f`. Qualification derives the bytes from the predicted replies.
 3. **Poll step.** `{"op": "poll", "exchange": {exchange step without capture reuse}, "until": {expect forms},
    "interval_ms": 0–1000, "max_tries": 1–64}`. Its captures hold the last try. Allowed only in a `read` operation or
-   after the last non-poll exchange of a `write`/`actuate` operation. Failure code `poll_exhausted`
+   after the last non-poll exchange of a `write`/`actuate` operation, and only when its exchange sends exactly the
+   request of a `read` operation of the model (ADR 0015, decision 2), checked as `behaviour_check.py` checks "no other
+   task's command". Failure code `poll_exhausted`
    (`execution_error` class). The transcript lists every try.
 4. **Encodings.** Decoder `size` 3; TX formats `u24le`, `u24be`, `i24le`, `i24be`, `i8`; frame `codec`: `cobs` (frames
    end at `00`) or `slip` (RFC 1055), decoded before sync, length and check; TX part `{"wrap": "cobs" | "slip",

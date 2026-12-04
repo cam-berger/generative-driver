@@ -35,8 +35,12 @@ qualifier both implement.
 2. **Bounded poll.** A step `{"op": "poll", "exchange": {...}, "until": <expectation>, "interval_ms": i,
    "max_tries": k}` repeats one exchange until its expectation holds, at most `k` ≤ 64 times. The operation's
    timeout budget counts every try. A poll that ends unsatisfied fails `poll_exhausted`. A poll step may appear only
-   in a `read` operation, or after the last effectful exchange of a `write`/`actuate` operation, so a repeat never
-   resends an effect.
+   in a `read` operation, or after the last effectful exchange of a `write`/`actuate` operation. Placement alone is not
+   enough, since a poll could itself send an effectful command, so validation also requires that the poll's exchange
+   send exactly the request of a `read` operation of the same model, compared by encoded TX at the ends of the
+   arguments' ranges as `behaviour_check.py`'s "no other task's command" check compares them. A poll whose request
+   matches no read operation, or whose combinations exceed what the check tries, is refused. The read label remains
+   the model author's claim (`docs/support.md`); probe's instrument readings around a poll test it as for any read.
 3. **Encodings.** Decoder `size` 3 and TX formats `u24le`, `u24be`, `i24le`, `i24be`, `i8`. Frame codec `cobs` and
    `slip` on UART, TCP and USB `frame` receive and as a TX wrapper.
 4. **Session mode.** A channel may declare `"session": true`. A managed session, `serve` and fresh reuse then keep
@@ -48,15 +52,16 @@ qualifier both implement.
    operations, run in order after the configurator's reset and before the row's request, whose success
    **establishes** the row's hidden condition. A call naming a row with `setup` runs it.
 
-Every format earlier than 8 and 2 stays readable for one release and is converted on load with no change in
-meaning; a package keeps `interface-package/3` and records the model format it carries.
+`interface-model/7` and `interface-behaviour/1` stay readable for one release and are converted on load with no
+change in meaning. `interface-model/6` and earlier stay refused by name, as today. A package keeps
+`interface-package/3` and records the model format it carries.
 
 ## Choices
 
 1. **One format bump carrying all five (recommended).** One migration for clients. *Alternative:* five separate
    bumps, more migrations but each smaller to review.
-2. **Poll restricted to reads and trailing positions (recommended).** It cannot repeat an effect, so ADR 0011's rule
-   needs no change. *Alternative:* allow polls anywhere with an explicit `idempotent` flag, which is a model author's
+2. **Poll restricted to trailing positions and to a read operation's request (recommended).** It repeats only a
+   request the model declares as a read, so ADR 0011's rule needs no change. *Alternative:* allow polls anywhere with an explicit `idempotent` flag, which is a model author's
    claim the kit cannot check.
 3. **Session mode opt-in per channel (recommended).** Unchanged behaviour for every existing model.
    *Alternative:* sessions for all channels, which changes how identity and uncertain effects are scoped everywhere.

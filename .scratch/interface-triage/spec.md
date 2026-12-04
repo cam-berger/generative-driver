@@ -19,14 +19,16 @@ Implements [ADR 0014](../../docs/adr/0014-interpretation-classifies-the-host-int
      or more times, and data tables whose entries pair a string pointer with a function pointer; each with the callee
      or table address and the pairs found.
    - `pointer_tables`: arrays of three or more consecutive in-image code pointers, with the functions they reach.
-   - `vector_handlers`: functions seeded from vector tables (needs `.scratch/analysis-front-end` 01), with the
-     peripheral addresses each reads (and names, with an SVD).
+   - `vector_handlers`: functions seeded from vector tables (needs `.scratch/analysis-front-end` 01), each with
+     `peripheral_reads` (the peripheral addresses it reads, and names with an SVD) and `indexed_ram` (each RAM range it
+     reads or writes at a base plus a variable offset, with the base, the access width and whether the offset derives
+     from a peripheral read in the same function), taken from the exporter's references and decompiled p-code.
    - `library_markers`: known library symbols or strings matched against a small pinned registry
      (`resources/toolchain/libraries.json`, `library-registry/1`), each with what it matched.
 2. **Proposed kind.** `analysis_index.propose_kind(index)` returns `{kind, signals, why}` by fixed rules, in order:
    library marker → `protocol_library`; interpreter marker → `interpreted`; registration candidate with ≥ 3 pairs →
-   `registration_table`; vector handler that reads a bus peripheral data register and indexes a RAM array →
-   `register_file`; dispatcher candidate → `dispatcher`; else `unknown`.
+   `registration_table`; vector handler with a `peripheral_reads` entry on a bus peripheral and an `indexed_ram` entry
+   whose offset derives from a peripheral read → `register_file`; dispatcher candidate → `dispatcher`; else `unknown`.
 3. **Triage task.** `TRIAGE.md` brief; inputs: the index, the proposed kind, excerpts of the signals' code, strings,
    documents. Output `triage.json`: `{schema: "interpret-triage/1", kind, evidence, overrides_proposal, notes}`. The
    configurator records both proposal and decision in the stage notes.

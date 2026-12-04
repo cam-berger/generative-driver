@@ -22,9 +22,13 @@ require.
 2. **Real firmware is required in every claimed cell.** Each claimed cell holds at least three unmodified firmware
    images that the kit's authors did not write, run under emulation (Renode or QEMU) or on hardware. Generated
    devices may be added to a cell; they never make up a cell alone.
-3. **Seeds.** Every device runs at least three times with the same kit revision, model and budget. A cell's result is
-   the pass rate over all runs with its two-sided 95% Clopper-Pearson interval, the per-device pass counts, and the
-   median and range of tokens per run.
+3. **Seeds, with the device as the sampling unit.** Every device runs at least three times with the same kit revision,
+   model and budget. Runs on one device are not independent samples: a device may pass or fail on every seed. A cell
+   therefore reports (a) the share of devices that pass on every seed, with its two-sided 95% Clopper-Pearson interval
+   over devices, as the headline; (b) the device-level pass rate, the mean over devices of each device's pass fraction,
+   with a 95% interval from a bootstrap that resamples devices and keeps each device's seeds together; (c) seed
+   variability: the per-device pass counts and the number of devices with mixed outcomes; and (d) the median and
+   range of tokens per run.
 4. **Development and test sets are separate.** Each cell's devices are split before any run into a development set
    and a test set. Failure analysis, tickets and prompt changes may use the development set only. The test set is run
    once per kit release and is never opened for diagnosis; a ticket may cite its aggregate numbers, never a device,
@@ -39,8 +43,10 @@ require.
 
 ## Choices
 
-1. **Clopper-Pearson intervals (recommended).** Exact and conservative at the small n a cell has.
-   *Alternative:* Wilson intervals, narrower but approximate at n below about 20.
+1. **Clopper-Pearson over devices as the headline, cluster bootstrap beside it (recommended).** Exact and
+   conservative at the few devices a cell has, and never counts seeds as extra devices. *Alternative:* a beta-binomial
+   or mixed-effects model of device and seed, which separates the two sources of variance but needs more devices per
+   cell to fit.
 2. **Three seeds (recommended).** Enough to see whether a device passes sometimes or always, at three times the cost.
    *Alternative:* five seeds on a subset to estimate variance, three elsewhere.
 3. **At least three real images per claimed cell (recommended).** The smallest number at which one atypical image

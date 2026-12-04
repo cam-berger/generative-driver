@@ -21,5 +21,9 @@ Seams: toolchain (`acquire_firmware_artifact`), configurator (kit analysis decis
   `load_address`, seeded from the jump at address 0. An `msp430` image loaded at `0xC000` is seeded from the word at
   `0xFFFE`, not from its first bytes.
 - F7b. An `msp430` image that does not cover `0xFFFE` is `undecided`, naming the address; likewise an `avr` image
-  that does not cover address 0.
+  that does not cover its `reset_address` (address 0 when the option is absent).
+- F7c. A bootloader-only `avr` image loaded at `0x7000` with `reset_address: 0x7000` is decided and seeded from the
+  entry at `0x7000`, although it does not cover address 0.
+- F7d. A combined `avr` image covering `0x0000` and `0x7000` with `reset_address: 0x7000` seeds `0x7000` as the
+  reset program and the vector table at 0 as a `later` program.
 - F8. A converted AVR image with no `architecture` option is `undecided`, and the reason names the option.

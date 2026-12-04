@@ -18,7 +18,8 @@ text or tests.
 The first corpus covers at least these cells; each needs three real images, split two to test and one or more to
 development. Images named are candidates to confirm, not decisions. These cells are curated, not drawn from a
 sampling frame, so the first release's numbers describe this corpus only and are labelled `curated` (ADR 0013
-decision 3); a cell is labelled `drawn` only once its entries come from a committed frame by a recorded random draw.
+decision 3); a cell is labelled `drawn` only once its entries come by a recorded random draw from a committed frame that
+enumerates every image meeting the cell's written inclusion criteria.
 The random development/test split guards against tuning on test devices; it does not make the test set
 representative of the wider firmware population.
 

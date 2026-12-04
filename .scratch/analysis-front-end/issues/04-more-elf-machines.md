@@ -1,6 +1,7 @@
 # Map AVR and MSP430 ELFs
 
 Status: ready-for-agent
+Done: M1, M2, with language ids checked against Ghidra 12.2 (`avr8:LE:16:default`, `TI_MSP430:LE:16:default`; e_flags variants are not chosen). Open: M3, the native-lane test.
 
 Seams: configurator (`kit_analysis.ELF_LANGUAGES`).
 

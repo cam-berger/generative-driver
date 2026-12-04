@@ -54,6 +54,9 @@ class MadeTests(KitAnalysisCase):
         for index, (image, processor) in enumerate([(elf_image(40), 'ARM:LE:32:v8'),
                                                     (elf_image(183, bits=64, vaddr=0x40000000), 'AARCH64:LE:64:v8A'),
                                                     (elf_image(94, vaddr=0x40080000), 'Xtensa:LE:32:default'),
+                                                    # 04-M1: AVR and MSP430 ELFs are 32-bit little-endian files.
+                                                    (elf_image(83, vaddr=0), 'avr8:LE:16:default'),
+                                                    (elf_image(105, vaddr=0xC000), 'TI_MSP430:LE:16:default'),
                                                     # 02-K1: the one RV32 language Ghidra 12.2 ships.
                                                     (elf_image(243, vaddr=0x42000000), 'RISCV:LE:32:default')]):
             with self.subTest(processor=processor):
@@ -70,6 +73,9 @@ class MadeTests(KitAnalysisCase):
                                       .read_text(encoding='utf-8'))
                 self.assertEqual((decision['processor'], decision['loader']), (processor, 'ElfLoader'))
                 self.assertIn('ELF', decision['why'])
+                # 04-M2: the reason names the machine and the language.
+                self.assertIn('machine type %d' % struct.unpack_from('<H', image, 18)[0], decision['why'])
+                self.assertIn(processor, decision['why'])
 
     def test_01_V1_a_raw_image_is_seeded_at_every_vector_of_its_table_in_table_order(self):
         image = bytearray(cortex_m_image())

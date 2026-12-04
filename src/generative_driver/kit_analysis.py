@@ -31,7 +31,11 @@ ELF_LANGUAGES = {(40, 32, '<'): 'ARM:LE:32:v8', (40, 32, '>'): 'ARM:BE:32:v8',
                  (94, 32, '<'): 'Xtensa:LE:32:default', (94, 32, '>'): 'Xtensa:BE:32:default',
                  # The only 32-bit RISC-V language in Ghidra 12.2's riscv.ldefs (slafile riscv.ilp32d.sla), so there
                  # is no per-chip choice to make.
-                 (243, 32, '<'): 'RISCV:LE:32:default'}
+                 (243, 32, '<'): 'RISCV:LE:32:default',
+                 # AVR and MSP430 ELFs are 32-bit class files. These are the base languages of Ghidra 12.2's
+                 # avr8.ldefs and TI_MSP430.ldefs; the variants its ELF opinions pick from e_flags (extended AVR,
+                 # ATmega256, XMEGA, MSP430X) are not chosen here.
+                 (83, 32, '<'): 'avr8:LE:16:default', (105, 32, '<'): 'TI_MSP430:LE:16:default'}
 CORTEX_M = 'ARM:LE:32:Cortex'
 # The most entries a vector table is read for: 16 system vectors and the 480 interrupts Armv7-M allows.
 MAX_VECTORS = 496

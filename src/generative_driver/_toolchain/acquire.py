@@ -115,6 +115,25 @@ _ESP_FUSES = {
 }
 
 
+def _esp_image_identity(app, elf):
+    """{chip_id, arch} of the carved app image: from the converter's segments record when `elf` was made, else the
+    chip id from the image header with arch None (the converter refused the id or did not run)."""
+    if elf:
+        try:
+            with open(elf + ".segments.json", encoding="utf-8") as fh:
+                record = json.load(fh)
+            return {"chip_id": record["chip_id"], "arch": record["arch"]}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    try:
+        with open(app, "rb") as fh:
+            header = fh.read(14)
+    except OSError:
+        header = b""
+    chip_id = int.from_bytes(header[12:14], "little") if len(header) == 14 and header[0] == 0xE9 else None
+    return {"chip_id": chip_id, "arch": None}
+
+
 def _esp_chip_name(output):
     """Parse the chip description from esptool 4 (`Chip is ...`) or esptool 5 (`Chip type: ...`) output."""
     for line in output.splitlines():
@@ -272,8 +291,17 @@ def acquire_flash(run_dir, port, chunked=False, strip_app_desc=False, backend=No
                           "stderr": ce[-300:], "_exit": 1, **retained})
         handoff = os.path.join(out, "interpret-input" + os.path.splitext(chosen)[1])
         shutil.copyfile(chosen, handoff)
-        paths = [os.path.abspath(p) for p in (flash, app, elf, efuse, handoff) if os.path.exists(p)]
-        return ({"available": True, "rung": "flash", "chip": chip, "mac": mac, "artifact": os.path.abspath(handoff),
+        image = _esp_image_identity(app, elf if chosen == elf else None)
+        sidecar = None
+        if chosen == elf and os.path.isfile(elf + ".segments.json"):
+            # The kit analysis reads the chip from the record beside the image it is handed (kit_analysis._esp_source).
+            sidecar = handoff + ".segments.json"
+            shutil.copyfile(elf + ".segments.json", sidecar)
+        elif rc4 != 0:
+            image["conversion_error"] = (ce.strip().splitlines() or ["the converter failed"])[-1][-300:]
+        paths = [os.path.abspath(p) for p in (flash, app, elf, efuse, handoff, sidecar) if p and os.path.exists(p)]
+        return ({"available": True, "rung": "flash", "chip": chip, "mac": mac, **image,
+                      "artifact": os.path.abspath(handoff),
                       "artifacts": paths, "interpret_input": os.path.abspath(handoff),
                       "_files": {p: core.sha256(p) for p in paths}})
 

@@ -28,7 +28,13 @@ INDEX = 'ANALYSIS_INDEX.json'
 # Ghidra languages for the ELF machine types the kit maps, by machine, class and byte order.
 ELF_LANGUAGES = {(40, 32, '<'): 'ARM:LE:32:v8', (40, 32, '>'): 'ARM:BE:32:v8',
                  (183, 64, '<'): 'AARCH64:LE:64:v8A', (183, 64, '>'): 'AARCH64:BE:64:v8A',
-                 (94, 32, '<'): 'Xtensa:LE:32:default', (94, 32, '>'): 'Xtensa:BE:32:default'}
+                 (94, 32, '<'): 'Xtensa:LE:32:default', (94, 32, '>'): 'Xtensa:BE:32:default',
+                 (243, 32, '<'): 'RISCV:LE:32:RV32GC'}
+# RISC-V (243) without a named chip loads as RV32GC, the smallest Ghidra RV32 language with the A and F extensions, so
+# an IMAC or IMAFC core decodes whole. An ESP image's converter names the chip (`_esp_source`); its -march in ESP-IDF
+# v5.5 (tools/cmake/toolchain-<chip>.cmake) picks the language: RV32IMC for C2 and C3, which lack A. Ghidra 11.0 to 11.4
+# define both ids (Ghidra/Processors/RISCV/data/languages/riscv.ldefs).
+ESP_RISCV_LANGUAGES = {'rv32imc': 'RISCV:LE:32:RV32IMC'}
 CORTEX_M = 'ARM:LE:32:Cortex'
 _SCRIPTS = ('tools/workspace/ghidra_run.py', 'tools/workspace/ExportDecomp.java', 'tools/workspace/SeedCortexM.java')
 
@@ -45,7 +51,7 @@ def prepare(run_dir, image, options, *, stop, event, context):
     if not (options.get('ghidra_home') and options.get('java_home')):
         return _not_made('not_named', 'Ghidra or Java is not named for this run')
     data = Path(image).read_bytes()
-    decision, why = _decide(data)
+    decision, why = _decide(data, _esp_source(image, data))
     if decision is None:
         return _not_made('undecided', 'The loading of the image cannot be decided: ' + why)
     ghidra, java = (str(Path(options[key]).expanduser().resolve()) for key in ('ghidra_home', 'java_home'))
@@ -107,15 +113,33 @@ def task_entry(analysis):
                 'contradicts that loading, and say in NOTES.md what contradicted it.'}
 
 
-def _decide(data):
+def _decide(data, esp=None):
     """How to load an image's bytes: {format, processor, loader, load_address, prescript, why} and None, or None and
-    why the loading cannot be decided."""
+    why the loading cannot be decided. `esp` is the converter's record of the ESP image the ELF was made from, if any."""
     if data[:4] == b'\x7fELF':
-        return _elf(data)
+        return _elf(data, esp)
     return _raw(data)
 
 
-def _elf(data):
+def _esp_source(image, data):
+    """The segments record `esp_image_to_elf.py` wrote beside `image` ({chip_id, chip, arch, isa, entry}), or None when
+    there is none or it does not describe this ELF: its entry must be the ELF's entry and its arch the ELF's machine."""
+    path = Path(str(image) + '.segments.json')
+    if data[:4] != b'\x7fELF' or len(data) < 28 or data[4] != 1 or data[5] != 1 or not path.is_file():
+        return None
+    try:
+        record = json.loads(path.read_text(encoding='utf-8'))
+        fields = {key: record[key] for key in ('chip_id', 'chip', 'arch', 'isa', 'entry')}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    machine, = struct.unpack_from('<H', data, 18)
+    entry, = struct.unpack_from('<I', data, 24)
+    if fields['entry'] != entry or {'xtensa': 94, 'riscv': 243}.get(fields['arch']) != machine:
+        return None
+    return fields
+
+
+def _elf(data, esp=None):
     bits = {1: 32, 2: 64}.get(data[4]) if len(data) > 5 else None
     order = {1: '<', 2: '>'}.get(data[5]) if len(data) > 5 else None
     if bits is None or order is None or len(data) < (52 if bits == 32 else 64):
@@ -123,6 +147,8 @@ def _elf(data):
     machine = struct.unpack_from(order + 'H', data, 18)[0]
     endian = 'little' if order == '<' else 'big'
     language = ELF_LANGUAGES.get((machine, bits, order))
+    if esp and machine == 243:
+        language = ESP_RISCV_LANGUAGES.get(esp['isa'], language)
     if language is None:
         return None, ('the kit maps no Ghidra language to ELF machine type %d (%d-bit, %s-endian)'
                       % (machine, bits, endian))
@@ -139,11 +165,18 @@ def _elf(data):
     except struct.error:
         return None, 'the ELF program headers are cut short'
     load = min(loads) if loads else 0
+    source = ''
+    if esp:
+        source = (' It was converted from an %s app image (chip id %d, %s).'
+                  % (esp['chip'], esp['chip_id'], esp['isa']))
+        if '_x' in esp['isa']:
+            source += (' Ghidra has no language for its custom extension %s, whose instructions stay undecoded.'
+                       % esp['isa'].split('_', 1)[1])
     return {'format': 'elf', 'processor': language, 'loader': 'ElfLoader', 'load_address': '0x%08x' % load,
             'prescript': None,
             'why': 'An ELF of machine type %d (%d-bit, %s-endian), which the kit maps to %s; Ghidra\'s ELF loader '
                    'places its segments at their own addresses, the lowest at 0x%08x.'
-                   % (machine, bits, endian, language, load)}, None
+                   % (machine, bits, endian, language, load) + source}, None
 
 
 def _raw(data):

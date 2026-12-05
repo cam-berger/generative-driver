@@ -627,7 +627,7 @@ def behaviour_check(model, table):
     - Implemented: each listed row's `replies`, run through the model's own engine over the scripted device that
       qualification uses, give the row's answer and are read whole. `rows` holds
       `{id, operation, answer, implemented}` for each listed row, in order, with a `reason` when it is not
-      implemented. A row that is not implemented is a defect, except a
+      implemented and the text of its `unobservable` condition when its `when` holds one. A row that is not implemented is a defect, except a
       `rejects` or `silent` row whose parameters the model refuses before the device is contacted: which values an
       operation sends is the model's declaration, so that row is reported and nothing more.
     - No other task's command: an exchange before an operation's last must not send a request that another
@@ -648,6 +648,8 @@ def behaviour_check(model, table):
     for name, entries in listed.items():
         for row in entries:
             entry = {'id': row['id'], 'operation': name, 'answer': row['answer'], 'implemented': False}
+            if 'unobservable' in (row.get('when') or {}):
+                entry['unobservable'] = row['when']['unobservable']
             rows.append(entry)
             try:
                 _arguments(model['operations'][name]['parameters'], row['replies']['parameters'])

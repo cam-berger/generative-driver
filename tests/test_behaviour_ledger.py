@@ -42,7 +42,7 @@ class LedgerTests(unittest.TestCase):
              'checked': 'not_tested'},
             {'id': 'read_level.busy', 'operation': 'read_level', 'answer': 'rejects', 'implemented': False,
              'checked': 'not_tested'}])
-        self.assertEqual(ledger['counts'], {'listed': 3, 'implemented': 2, 'agreed': 0, 'differed': 0, 'not_tested': 3})
+        self.assertEqual(ledger['counts'], {'listed': 3, 'implemented': 2, 'agreed': 0, 'differed': 0, 'not_tested': 3, 'condition_not_met': 0, 'condition_not_observed': 0, 'unobservable_listed': 0})
 
     def test_pilot02_E2_a_model_without_a_table_has_no_ledger(self):
         missing = {'ok': False, 'defects': [{'where': 'behaviour.json', 'what': 'missing'}], 'rows': [],
@@ -57,7 +57,7 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(ledger['rows'][1], {
             'id': 'set_level.ok', 'operation': 'set_level', 'answer': 'accepts', 'implemented': True,
             'checked': 'agreed', 'condition': 'not_observed', 'evidence_kind': 'live', 'dispatches': ['41', '43']})
-        self.assertEqual(ledger['counts'], {'listed': 3, 'implemented': 2, 'agreed': 1, 'differed': 0, 'not_tested': 2})
+        self.assertEqual(ledger['counts'], {'listed': 3, 'implemented': 2, 'agreed': 1, 'differed': 0, 'not_tested': 2, 'condition_not_met': 0, 'condition_not_observed': 0, 'unobservable_listed': 0})
 
     def test_pilot02_E4_a_row_that_differed_stays_differed_whatever_a_later_call_shows(self):
         ledger = self.start(checked(), writes={'set_level'})
@@ -91,8 +91,10 @@ class LedgerTests(unittest.TestCase):
         row = ledger['rows'][1]
         self.assertEqual((row['checked'], row.get('condition'), row.get('dispatches')),
                          ('condition_not_observed', 'not_observed', ['51']))
-        self.assertEqual(ledger['counts'], {'listed': 3, 'implemented': 2, 'agreed': 0, 'differed': 0, 'not_tested': 3})
-        self.assertIn('set_level.ok (its condition could not be observed)', behaviour_ledger.untested(ledger))
+        self.assertEqual(ledger['counts'], {'listed': 3, 'implemented': 2, 'agreed': 0, 'differed': 0, 'not_tested': 3,
+                                            'condition_not_met': 0, 'condition_not_observed': 1,
+                                            'unobservable_listed': 0})
+        self.assertIn('condition could not be observed: set_level.ok', behaviour_ledger.untested(ledger))
 
     def test_unobserved01_B2_a_call_the_device_could_not_confirm_never_replaces_a_mark_the_device_gave(self):
         for mark in ('agreed', 'differed'):
@@ -139,14 +141,50 @@ class LedgerTests(unittest.TestCase):
         self.mark(ledger, '41', sent('set_level.ok', 'agreed'))
         self.mark(ledger, '44', {'id': 'read_level.busy', 'condition': 'not_met', 'holds': None, 'readings': []})
         question = behaviour_ledger.untested(ledger)
-        self.assertIn('set_level.running (would leave a write uncertain)', question)
-        self.assertIn('read_level.busy (its condition was not met)', question)
+        self.assertIn('no call tested: set_level.running (would leave a write uncertain)', question)
+        self.assertIn('condition was not met: read_level.busy', question)
         self.assertNotIn('set_level.ok', question)
         self.mark(ledger, '45', sent('set_level.running', 'agreed'))
         self.mark(ledger, '46', sent('read_level.busy', 'agreed'))
         self.assertIsNone(behaviour_ledger.untested(ledger))
         self.assertIsNone(behaviour_ledger.untested(None))
 
+
+    def test_ledger01_H1_each_hidden_kind_is_counted_once_and_not_tested_keeps_its_sum(self):
+        rows = [{'id': 'x.' + value, 'operation': 'x', 'answer': 'accepts', 'implemented': True, 'checked': value}
+                for value in ('agreed', 'differed', 'condition_not_met', 'condition_not_observed', 'not_tested')]
+        from generative_driver import behaviour_ledger
+        self.assertEqual(behaviour_ledger.counts(rows), {
+            'listed': 5, 'implemented': 5, 'agreed': 1, 'differed': 1, 'not_tested': 3,
+            'condition_not_met': 1, 'condition_not_observed': 1, 'unobservable_listed': 0})
+
+    def hidden(self):
+        """A check whose `set_level.ok` row has a condition no read operation reports."""
+        result = checked()
+        result['rows'][1] = {**result['rows'][1], 'unobservable': 'the armed latch'}
+        return result
+
+    def test_ledger01_H2_a_row_with_an_unobservable_condition_counts_whatever_its_mark(self):
+        ledger = self.start(self.hidden(), writes={'set_level'})
+        self.assertIs(ledger['rows'][1]['unobservable'], True)    # The marker, not the table's text.
+        self.assertEqual(ledger['counts']['unobservable_listed'], 1)
+        for dispatch, report in (('51', self.unconfirmed()), ('52', sent('set_level.ok', 'agreed')),
+                                 ('53', sent('set_level.ok', 'differed'))):
+            self.mark(ledger, dispatch, report)
+            self.assertEqual(ledger['counts']['unobservable_listed'], 1, marks(ledger)['set_level.ok'])
+        repaired = self.start(self.hidden(), writes={'set_level'}, previous=ledger)
+        self.assertEqual((repaired['counts']['unobservable_listed'], repaired['counts']['differed']), (1, 1))
+
+    def test_ledger01_H3_the_question_names_rows_not_observed_apart_from_rows_no_call_named(self):
+        from generative_driver import behaviour_ledger
+        ledger = self.start(self.hidden(), writes={'set_level'})
+        self.mark(ledger, '51', self.unconfirmed())
+        self.mark(ledger, '52', {'id': 'read_level.busy', 'condition': 'not_met', 'holds': None, 'readings': []})
+        self.assertEqual(behaviour_ledger.untested(ledger),
+                         'Behaviour rows not tested on the device: no call tested: set_level.running (would leave a '
+                         'write uncertain); condition was not met: read_level.busy; condition could not be observed: '
+                         'set_level.ok. Of these, rows whose condition no read operation reports (unobservable): '
+                         'set_level.ok')
 
 class ChangesTests(unittest.TestCase):
     def table(self, **operations):

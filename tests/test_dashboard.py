@@ -4,6 +4,7 @@ import json
 import os
 from multiprocessing.connection import Client, Listener
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -172,6 +173,34 @@ print(json.dumps({{'type':'item.completed','item':{{'type':'agent_message','text
         self.assertIsNone(stages['ground']['notes'])
         running = self.dashboard().project_run({**result, 'status': 'running', 'equivalence': None}, now=30)
         self.assertIsNone(running['equivalence'])
+
+    def test_ledger01_H4_the_run_page_shows_the_rows_not_met_not_observed_and_unobservable(self):
+        counts = {'listed': 5, 'implemented': 5, 'agreed': 1, 'differed': 0, 'not_tested': 4, 'condition_not_met': 1,
+                  'condition_not_observed': 2, 'unobservable_listed': 3}
+        notes = {'inline': {'schema': 'stage-notes/1', 'worker': {'status': 'completed', 'summary': 'scripted'},
+                            'configurator': {'checks': [], 'behaviour': {'rows': [], 'counts': counts}},
+                            'open_questions': [], 'outcome': {'kind': 'advance', 'reason': 'scripted'}}}
+        result = {'run_id': 'run-ledger', 'status': 'running', 'stage': 'ground', 'reason': None, 'created': 10,
+                  'updated': 20, 'progress': {'revision': 0, 'repairs': 0},
+                  'accepted_handoffs': [{'stage': 'probe', 'revision': 0, 'notes': notes}], 'worker_reports': []}
+        stages = {s['name']: s for s in self.dashboard().project_run(result, now=30)['stages']}
+        self.assertEqual(stages['probe']['notes']['behaviour'], counts)
+        page = (Path(self.dashboard().__file__).parent / 'resources' / 'dashboard' / 'app.js').read_text(encoding='utf-8')
+        line = page[page.index('function ledgerLine'):]
+        line = line[:line.index('\n}\n')]
+        for key in ('condition_not_met', 'condition_not_observed', 'unobservable_listed'):
+            self.assertIn('c.' + key, line)
+        self.assertIn('ledgerLine(ledger)', page)
+        node = subprocess.run(['node', '-e', line + '\n}\nprocess.stdout.write(ledgerLine(' + json.dumps(counts) + '))'],
+                              capture_output=True, text=True, encoding='utf-8') if shutil.which('node') else None
+        if node is not None:
+            self.assertEqual(node.stdout, 'rows 5 listed · 1 agreed · 0 differed · 4 not tested (1 not met, '
+                                          '2 not observed) · 3 unobservable', node.stderr)
+            older = {key: counts[key] for key in ('listed', 'implemented', 'agreed', 'differed', 'not_tested')}
+            node = subprocess.run(['node', '-e', line + '\n}\nprocess.stdout.write(ledgerLine(' + json.dumps(older) + '))'],
+                                  capture_output=True, text=True, encoding='utf-8')
+            self.assertEqual(node.stdout, 'rows 5 listed · 1 agreed · 0 differed · 4 not tested (? not met, '
+                                          '? not observed) · ? unobservable', node.stderr)
 
     def test_the_activity_line_of_a_final_verdict_names_an_unknown_grade_unknown(self):
         # Catches an evaluator's unknown grade printed as unscored in the activity feed, beside a panel that says unknown. The

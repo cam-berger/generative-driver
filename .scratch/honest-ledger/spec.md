@@ -1,6 +1,6 @@
 # The ledger and the verdict say what was not tested
 
-Status: ready-for-agent (01); needs-triage (02, until ADR 0016 is accepted)
+Status: resolved (01); needs-triage (02, until ADR 0016 is accepted)
 
 Seams: configurator (ledger, verdict), client interface (verdict fields), dashboard.
 

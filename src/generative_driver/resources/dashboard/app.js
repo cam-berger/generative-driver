@@ -27,9 +27,18 @@ function renderStages(stages) {
       line.title = [notes.summary, ...notes.open_questions, ...notes.failed_checks.map(name => `Not passed: ${name}`)]
         .filter(Boolean).join('\n');
       card.append(line);
+      const ledger = notes.behaviour;
+      if (ledger) card.append(element('span', ledgerLine(ledger), 'notes ledger'));
     }
     return card;
   }));
+}
+// The behaviour ledger's counts. Rows whose condition was not met or could not be observed, and rows whose condition
+// is unobservable, are shown apart from not_tested so that a table that hides more does not look the same.
+function ledgerLine(c) {
+  const hidden = [`${c.condition_not_met ?? 0} not met`, `${c.condition_not_observed ?? 0} not observed`];
+  return [`rows ${c.listed} listed`, `${c.agreed} agreed`, `${c.differed} differed`,
+    `${c.not_tested} not tested (${hidden.join(', ')})`, `${c.unobservable_listed ?? 0} unobservable`].join(' · ');
 }
 function unavailable(reason) {
   byId('status').textContent = 'Disconnected';

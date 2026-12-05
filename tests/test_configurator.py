@@ -699,7 +699,8 @@ class DeviceRepairTests(unittest.TestCase):
         [ground] = (notes['configurator'] for notes in self.stage_notes(result, 'ground'))
         # Rev 0: the row the device agreed with is marked, the defect goes back to interpret.
         self.assertEqual(first['behaviour']['counts'], {'listed': 3, 'implemented': 2, 'agreed': 1, 'differed': 0,
-                                                        'not_tested': 2})
+                                                        'not_tested': 2, 'condition_not_met': 0,
+                                                        'condition_not_observed': 0, 'unobservable_listed': 1})
         [entry] = first['device_diff']
         self.assertEqual((entry['source'], [defect['row'] for defect in entry['defects']]),
                          ('behaviour', ['read_temperature.cold']))
@@ -718,10 +719,12 @@ class DeviceRepairTests(unittest.TestCase):
         # The untested rows are an open question, the emit handoff holds the run's final ledger, and status shows
         # its counts.
         [probe_notes] = self.stage_notes(result, 'probe')[1:]
-        self.assertIn('Behaviour rows not tested on the device: identify.ok', probe_notes['open_questions'])
+        self.assertIn('Behaviour rows not tested on the device: no call tested: identify.ok',
+                      probe_notes['open_questions'])
         [emit] = self.stage_notes(result, 'emit')
         self.assertEqual(emit['configurator']['behaviour'], ground['behaviour'])
-        counts = {'listed': 2, 'implemented': 2, 'agreed': 1, 'differed': 0, 'not_tested': 1}
+        counts = {'listed': 2, 'implemented': 2, 'agreed': 1, 'differed': 0, 'not_tested': 1, 'condition_not_met': 0,
+                  'condition_not_observed': 0, 'unobservable_listed': 0}
         self.assertEqual({note['stage']: note.get('behaviour') for note in status['stage_notes']
                           if note['stage'] in ('probe', 'ground', 'emit')},
                          {'probe': counts, 'ground': counts, 'emit': counts})
@@ -782,7 +785,7 @@ class DeviceRepairTests(unittest.TestCase):
                          ('condition_not_observed', 'not_observed', 1))
         self.assertEqual(notes['configurator']['behaviour']['counts']['differed'], 0)
         [question] = [q for q in notes['open_questions'] if q.startswith('Behaviour rows not tested on the device')]
-        self.assertIn('read_temperature.held (its condition could not be observed)', question)
+        self.assertIn('condition could not be observed: read_temperature.held', question)
 
     def test_unobserved01_C2_a_row_whose_condition_the_device_showed_and_that_differs_still_starts_a_repair(self):
         result, events, report = self.probe_of_a_silent_row()
@@ -978,7 +981,9 @@ class DeviceRepairTests(unittest.TestCase):
                     if stage in ('probe', 'ground')}
         self.assertEqual([stage for stage, tools in assigned.items() if 'behaviour_status' in tools], ['probe', 'ground'])
         before, after = got['before']['behaviour'], got['after']['behaviour']
-        self.assertEqual(before['counts'], {'listed': 9, 'implemented': 9, 'agreed': 0, 'differed': 0, 'not_tested': 9})
+        self.assertEqual(before['counts'], {'listed': 9, 'implemented': 9, 'agreed': 0, 'differed': 0, 'not_tested': 9,
+                                             'condition_not_met': 0, 'condition_not_observed': 0,
+                                             'unobservable_listed': 0})
         self.assertEqual({row['id']: row.get('reason') for row in before['rows'] if row.get('reason')},
                          {'set_level.running': 'would leave a write uncertain',
                           'set_level.low': 'would leave a write uncertain', 'sleep.running': 'would leave a write uncertain'})

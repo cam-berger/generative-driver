@@ -224,6 +224,14 @@ class ImplementedTests(unittest.TestCase):
         self.assertEqual(rows['sleep.running'],
                          {'id': 'sleep.running', 'operation': 'sleep', 'answer': 'silent', 'implemented': True})
 
+    def test_ledger01_H2_a_row_with_an_unobservable_condition_says_so_and_the_others_do_not(self):
+        table = behaviour()
+        table['operations']['set_level']['rows'][0]['when'] = {'unobservable': 'the armed latch'}
+        rows = {entry['id']: entry for entry in check(dimmer(), table)['rows']}
+        self.assertEqual(rows['set_level.running'].get('unobservable'), 'the armed latch')
+        self.assertEqual([identifier for identifier, entry in rows.items() if 'unobservable' in entry],
+                         ['set_level.running'])
+
     def test_pilot02_C9_a_rejection_the_models_reject_list_does_not_name_is_not_implemented(self):
         table = behaviour()
         table['operations']['set_level']['rows'][0]['replies']['steps'] = [['SET BUSY']]

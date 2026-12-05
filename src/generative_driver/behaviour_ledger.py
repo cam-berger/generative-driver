@@ -12,6 +12,11 @@ did not test its row, and are recorded only while no call has tested it, the new
 show which row applied and did otherwise (`.scratch/unobserved-conditions/spec.md`, decision of the user,
 2026-11-30). Marks belong to one model digest and one table digest: a repair that hands back the same bytes keeps
 them, and other bytes start `not_tested` (decision of the user, 2026-11-28).
+
+A row whose `when` holds `unobservable` carries that text as `unobservable`: its condition is one no read operation
+reports, so a call can agree on it but never show it differs. The counts and the open question name such rows, and
+those whose condition was not met or could not be observed, apart from rows no call named, so that a table that
+hides more conditions does not look the same as one that hides fewer (`.scratch/honest-ledger/spec.md`, ticket 01).
 """
 import copy
 import difflib
@@ -26,11 +31,15 @@ _WHY = {'condition_not_met': 'its condition was not met', 'condition_not_observe
 
 
 def counts(rows):
-    """`{listed, implemented, agreed, differed, not_tested}`: `not_tested` counts every row no call agreed or differed
-    on, a row whose condition was not met or could not be observed included."""
+    """`{listed, implemented, agreed, differed, not_tested, condition_not_met, condition_not_observed,
+    unobservable_listed}`. `not_tested` counts every row no call agreed or differed on, a row whose condition was not
+    met or could not be observed included; `condition_not_met` and `condition_not_observed` count those two kinds
+    among them, and `unobservable_listed` counts the rows whose condition is `unobservable`, whatever their mark."""
     marked = {mark: sum(row['checked'] == mark for row in rows) for mark in _MARKS}
     return {'listed': len(rows), 'implemented': sum(row['implemented'] for row in rows), **marked,
-            'not_tested': len(rows) - sum(marked.values())}
+            'not_tested': len(rows) - sum(marked.values()),
+            **{kind: sum(row['checked'] == kind for row in rows) for kind in _WHY},
+            'unobservable_listed': sum('unobservable' in row for row in rows)}
 
 
 def start(check, writes=(), previous=None):
@@ -46,6 +55,8 @@ def start(check, writes=(), previous=None):
     for listed in check['rows']:
         row = {'id': listed['id'], 'operation': listed['operation'], 'answer': listed['answer'],
                'implemented': listed.get('implemented') is True, 'checked': 'not_tested'}
+        if 'unobservable' in listed:
+            row['unobservable'] = listed['unobservable']
         if listed['operation'] in writes and listed['answer'] != 'accepts':
             row['reason'] = UNCERTAIN_WRITE
         rows.append(row)
@@ -90,15 +101,22 @@ def mark(ledger, dispatch_id, report, evidence_kind='live'):
 
 
 def untested(ledger):
-    """The rows no device call agreed or differed on, as one open question naming each with its reason; None when
-    there is none, or no ledger."""
+    """The rows no device call agreed or differed on, as one open question; None when there is none, or no ledger.
+    It names apart the rows no call tested, each with its reason, those whose condition was not met, and those whose
+    condition could not be observed, and then which of all these have a condition no read operation reports."""
     left = [row for row in (ledger or {}).get('rows', ()) if row['checked'] not in _MARKS]
     if not left:
         return None
-    why = lambda row: row.get('reason') or _WHY.get(row['checked'], '')
-    named = [row['id'] + (' (' + why(row) + ')' if why(row) else '') for row in left[:_NAMED]]
-    more = f' and {len(left) - _NAMED} more' if len(left) > _NAMED else ''
-    return 'Behaviour rows not tested on the device: ' + ', '.join(named) + more
+    named = lambda rows, why=lambda row: '': ', '.join(
+        [row['id'] + (' (' + why(row) + ')' if why(row) else '') for row in rows[:_NAMED]]
+        + ([f'{len(rows) - _NAMED} more'] if len(rows) > _NAMED else []))
+    groups = [('no call tested', [row for row in left if row['checked'] not in _WHY], lambda row: row.get('reason') or '')]
+    groups += [(_WHY[kind].replace('its condition', 'condition'), [row for row in left if row['checked'] == kind],
+                lambda row: '') for kind in _WHY]
+    parts = [f'{label}: ' + named(rows, why) for label, rows, why in groups if rows]
+    hidden = [row for row in left if 'unobservable' in row]
+    return ('Behaviour rows not tested on the device: ' + '; '.join(parts)
+            + ('. Of these, rows whose condition no read operation reports (unobservable): ' + named(hidden) if hidden else ''))
 
 
 def _rows(table):

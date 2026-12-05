@@ -13,8 +13,9 @@ show which row applied and did otherwise (`.scratch/unobserved-conditions/spec.m
 2026-11-30). Marks belong to one model digest and one table digest: a repair that hands back the same bytes keeps
 them, and other bytes start `not_tested` (decision of the user, 2026-11-28).
 
-A row whose `when` holds `unobservable` carries that text as `unobservable`: its condition is one no read operation
-reports, so a call can agree on it but never show it differs. The counts and the open question name such rows, and
+A row whose `when` holds `unobservable` is marked `unobservable: true`: its condition is one no read operation
+reports, so only an agreeing call counts for it. The ledger keeps the marker, not the table's text for the condition,
+because the ledger is in the stage notes that later workers read; `behaviour_check` reports the text. The counts and the open question name such rows, and
 those whose condition was not met or could not be observed, apart from rows no call named, so that a table that
 hides more conditions does not look the same as one that hides fewer (`.scratch/honest-ledger/spec.md`, ticket 01).
 """
@@ -56,7 +57,7 @@ def start(check, writes=(), previous=None):
         row = {'id': listed['id'], 'operation': listed['operation'], 'answer': listed['answer'],
                'implemented': listed.get('implemented') is True, 'checked': 'not_tested'}
         if 'unobservable' in listed:
-            row['unobservable'] = listed['unobservable']
+            row['unobservable'] = True
         if listed['operation'] in writes and listed['answer'] != 'accepts':
             row['reason'] = UNCERTAIN_WRITE
         rows.append(row)

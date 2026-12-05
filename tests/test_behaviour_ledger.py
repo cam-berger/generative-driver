@@ -166,7 +166,7 @@ class LedgerTests(unittest.TestCase):
 
     def test_ledger01_H2_a_row_with_an_unobservable_condition_counts_whatever_its_mark(self):
         ledger = self.start(self.hidden(), writes={'set_level'})
-        self.assertEqual(ledger['rows'][1]['unobservable'], 'the armed latch')
+        self.assertIs(ledger['rows'][1]['unobservable'], True)    # The marker, not the table's text.
         self.assertEqual(ledger['counts']['unobservable_listed'], 1)
         for dispatch, report in (('51', self.unconfirmed()), ('52', sent('set_level.ok', 'agreed')),
                                  ('53', sent('set_level.ok', 'differed'))):

@@ -192,7 +192,7 @@ print(json.dumps({{'type':'item.completed','item':{{'type':'agent_message','text
             self.assertIn('c.' + key, line)
         self.assertIn('ledgerLine(ledger)', page)
         node = subprocess.run(['node', '-e', line + '\n}\nprocess.stdout.write(ledgerLine(' + json.dumps(counts) + '))'],
-                              capture_output=True, text=True) if shutil.which('node') else None
+                              capture_output=True, text=True, encoding='utf-8') if shutil.which('node') else None
         if node is not None:
             self.assertEqual(node.stdout, 'rows 5 listed · 1 agreed · 0 differed · 4 not tested (1 not met, '
                                           '2 not observed) · 3 unobservable', node.stderr)

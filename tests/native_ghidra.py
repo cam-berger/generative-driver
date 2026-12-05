@@ -1,8 +1,9 @@
 """Explicit native gate for headless Ghidra. No configuration means failure, never a skipped qualification.
 
-Set GD_NATIVE_GHIDRA_HOME and GD_NATIVE_JAVA_HOME to a Ghidra installation and a JDK it supports. The image
-is the hand-assembled Cortex-M3 program of native_ghidra_exports.py, which derives from no benchmark source,
-answer key or device firmware. Each run goes through the public command
+Set GD_NATIVE_GHIDRA_HOME and GD_NATIVE_JAVA_HOME to a Ghidra installation and a JDK it supports. The images
+are the hand-assembled Cortex-M3 program of native_ghidra_exports.py and the hand-assembled RV32IMC program below,
+converted from an ESP32-C3 app image built here; neither derives from a benchmark source, answer key or device
+firmware. Each run goes through the public command
 `python -m generative_driver tool ghidra_run --arguments FILE`. With GD_NATIVE_GHIDRA_EVIDENCE set, each run's
 result, logs and exports are kept there.
 
@@ -10,10 +11,12 @@ result, logs and exports are kept there.
 """
 import getpass
 import hashlib
+import importlib.util
 import json
 import os
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -45,6 +48,35 @@ public class HoldAnalyzer extends GhidraScript {
     }
 }
 """ % HOLD_MESSAGE
+
+
+# An RV32IMC program at the start of the ESP32-C3 flash code window, two functions with no symbols: entry calls square.
+# Each comment gives the instruction its bytes encode (checked with `llvm-mc -triple=riscv32 -mattr=+m,+c`).
+RISCV_ENTRY, RISCV_SQUARE = 0x42000020, 0x4200002E
+RISCV_CODE = bytes([
+    0x41, 0x11,                # entry:  c.addi  sp, sp, -16
+    0x06, 0xC6,                #         c.swsp  ra, 12(sp)
+    0x15, 0x45,                #         c.li    a0, 5
+    0x21, 0x20,                #         c.jal   square        (+8)
+    0xB2, 0x40,                #         c.lwsp  ra, 12(sp)
+    0x41, 0x01,                #         c.addi  sp, sp, 16
+    0x82, 0x80,                #         c.jr    ra
+    0x33, 0x05, 0xA5, 0x02,    # square: mul     a0, a0, a0    (M extension)
+    0x82, 0x80,                #         c.jr    ra
+])
+ESP32_C3 = 5  # esp_chip_id_t in ESP-IDF's esp_app_format.h
+
+
+def riscv_esp_elf(root):
+    """The ELF the kit's ESP converter makes from an ESP32-C3 app image holding RISCV_CODE, at root/app.elf."""
+    from generative_driver.toolkit import resources_root
+    image = struct.pack("<BBBBI", 0xE9, 1, 2, 0x20, RISCV_ENTRY) + bytes([0xEE, 0, 0, 0]) \
+        + struct.pack("<H", ESP32_C3) + bytes(10) + struct.pack("<II", RISCV_ENTRY, len(RISCV_CODE)) + RISCV_CODE
+    spec = importlib.util.spec_from_file_location("esp_image_to_elf", resources_root() / "tools/esp_image_to_elf.py")
+    converter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(converter)
+    converter.write_elf(image, converter.parse(image), str(root / "app.elf"))
+    return root / "app.elf"
 
 
 def export_problems(result, manifest):
@@ -180,6 +212,40 @@ class NativeGhidraTests(unittest.TestCase):
             problems += [f"left running: {line}" for line in processes_mentioning(root)]
             self.assertEqual(problems, [])
             self.assertEqual(completed.returncode, 0, completed.stderr[-2000:])
+
+    def test_K3_a_riscv_elf_from_an_esp_image_loads_as_the_kit_decides_and_yields_both_functions(self):
+        from generative_driver import kit_analysis
+        with tempfile.TemporaryDirectory(prefix="gd-ghidra-", ignore_cleanup_errors=True) as temp:
+            root = Path(temp).resolve()
+            elf = riscv_esp_elf(root)
+            decision, why = kit_analysis._decide(elf.read_bytes())
+            self.assertIsNotNone(decision, why)
+            # The arguments the kit analysis passes for an ELF (kit_analysis._make): no prescript.
+            completed, result = self.ghidra_run("riscv-elf", root, image=str(elf), processor=decision["processor"],
+                                                loader=decision["loader"], base_address=decision["load_address"],
+                                                prescripts=None)
+            self.assertTrue(result.get("ok"), result.get("reasons") or completed.stderr[-2000:])
+            self.assertTrue(str(result.get("loader_used")).startswith("Executable and Linking Format"),
+                            result.get("loader_used"))
+            self.assertTrue(str(result.get("language_used")).startswith("RISCV:LE:32:"), result.get("language_used"))
+            exports = Path(result["export_dir"])
+            functions = {row.split("\t")[0]: row.split("\t") for row in
+                         (exports / "functions.tsv").read_text(encoding="utf-8").splitlines()[1:]}
+            listed = {line.split("\t", 1)[0] for line in
+                      (exports / "disassembly.txt").read_text(encoding="utf-8").splitlines()}
+            for name, address in (("entry", RISCV_ENTRY), ("square", RISCV_SQUARE)):
+                with self.subTest(name):
+                    key = "ram:%08x" % address  # the ELF loader names its address space
+                    self.assertIn(key, functions)
+                    source = exports / f"function_ram_{address:08x}.c"
+                    text = source.read_text(encoding="utf-8") if source.is_file() else ""
+                    self.assertEqual(functions[key][2], "true", functions[key])
+                    self.assertTrue(text and "DECOMPILATION FAILED" not in text, text[:500])
+                    self.assertIn(key, listed)
+            # The M extension decodes: square multiplies rather than holding undecoded bytes.
+            square = (exports / f"function_ram_{RISCV_SQUARE:08x}.c").read_text(encoding="utf-8")
+            self.assertIn("param_1 * param_1", square)
+            self.assertEqual(processes_mentioning(root), [])
 
     def test_timeout_ends_the_analyzer_process_tree(self):
         from generative_driver.toolkit import resources_root

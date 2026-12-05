@@ -1,6 +1,6 @@
 # Find and seed a later program
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01
 
 Seams: analysis kit (`image_map_check.py`), configurator (`kit_analysis._raw`).

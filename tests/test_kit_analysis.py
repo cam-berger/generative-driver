@@ -4,6 +4,7 @@ index and what the single interpret worker gets of it.
 A stand-in analyzer, canned images and scripted workers in temporary homes; no Ghidra, Java, model or device."""
 import hashlib
 import json
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +13,18 @@ from unittest.mock import patch
 from interpret_task_fixtures import (FUNCTIONS, SINGLE_MODEL, RunCase, cortex_m_image, elf_image, events, export_files,
                                      gone, interpret_notes, launches, many_functions, option, scripted_worker, seen,
                                      set_mode, stopped, until, unmapped_image)
+
+
+def two_program_image(offset, handlers=3):
+    """The canned Cortex-M image, then a second vector table at file `offset` with a reset vector and `handlers`
+    further handlers, each pointing at Thumb code just after that table."""
+    image = bytearray(cortex_m_image()) + bytearray(offset + 0x400 - 0x800)
+    base = 0x08000000 + offset
+    struct.pack_into('<2I', image, offset, 0x20002000, base + 0x101)
+    for index in range(handlers):
+        struct.pack_into('<I', image, offset + 4 * (2 + index), base + 0x141 + 0x20 * index)
+    image[offset + 0x100:offset + 0x200] = b'\x00\xbf' * 0x80
+    return bytes(image)
 
 
 class KitAnalysisCase(RunCase):
@@ -52,7 +65,12 @@ class MadeTests(KitAnalysisCase):
     def test_06_B1_loads_an_elf_whose_machine_type_the_kit_maps_with_ghidras_elf_loader(self):
         for index, (image, processor) in enumerate([(elf_image(40), 'ARM:LE:32:v8'),
                                                     (elf_image(183, bits=64, vaddr=0x40000000), 'AARCH64:LE:64:v8A'),
-                                                    (elf_image(94, vaddr=0x40080000), 'Xtensa:LE:32:default')]):
+                                                    (elf_image(94, vaddr=0x40080000), 'Xtensa:LE:32:default'),
+                                                    # 04-M1: AVR and MSP430 ELFs are 32-bit little-endian files.
+                                                    (elf_image(83, vaddr=0), 'avr8:LE:16:default'),
+                                                    (elf_image(105, vaddr=0xC000), 'TI_MSP430:LE:16:default'),
+                                                    # 02-K1: the one RV32 language Ghidra 12.2 ships.
+                                                    (elf_image(243, vaddr=0x42000000), 'RISCV:LE:32:default')]):
             with self.subTest(processor=processor):
                 root = self.root / str(index)
                 controller, run, ghidra, _ = self.start(image, name='firmware.elf', root=root, home=root / 'home')
@@ -67,6 +85,104 @@ class MadeTests(KitAnalysisCase):
                                       .read_text(encoding='utf-8'))
                 self.assertEqual((decision['processor'], decision['loader']), (processor, 'ElfLoader'))
                 self.assertIn('ELF', decision['why'])
+                # 04-M2: the reason names the machine and the language.
+                self.assertIn('machine type %d' % struct.unpack_from('<H', image, 18)[0], decision['why'])
+                self.assertIn(processor, decision['why'])
+
+    def test_01_V1_a_raw_image_is_seeded_at_every_vector_of_its_table_in_table_order(self):
+        image = bytearray(cortex_m_image())
+        # Entries 2 and 3 share a handler; entry 17, an interrupt, has its own, which nothing else reaches.
+        struct.pack_into('<I', image, 4 * 17, 0x08000141)
+        controller, run, ghidra, _ = self.start(bytes(image))
+        until(lambda: self.finished(controller, run))
+        controller.call('cancel', run)
+        finished, = self.finished(controller, run)
+        folder = self.run_dir(controller, run) / finished['folder']
+        decision = json.loads((folder / 'decision.json').read_text(encoding='utf-8'))
+        program, = decision['programs']
+        self.assertEqual(program, {'vector_file_offset': '0x0', 'load_base': '0x08000000', 'role': 'first',
+                                   'seeds': ['0x08000100', '0x08000180', '0x08000140'], 'seeds_skipped': 0})
+        # The script is given the table's address, never a handler's: it derives the seeds itself.
+        argv = launches(ghidra)[0]['argv']
+        at = argv.index('-preScript')
+        self.assertEqual(argv[at:at + 3], ['-preScript', 'SeedCortexM.java', '0x08000000'])
+        self.assertEqual(argv[at + 3], '-postScript')
+
+    def test_01_V2_a_vector_outside_the_image_is_left_out_and_counted(self):
+        from generative_driver import kit_analysis
+        image = bytearray(cortex_m_image())
+        struct.pack_into('<I', image, 4 * 4, 0x08100001)   # in flash, past the end of this 2 KiB image
+        struct.pack_into('<I', image, 4 * 9, 0x1234ABC0)   # an even word among the system vectors, as a checksum is
+        decision, why = kit_analysis._decide(bytes(image))
+        self.assertIsNone(why)
+        program, = decision['programs']
+        self.assertEqual((program['seeds'], program['seeds_skipped']), (['0x08000100', '0x08000180'], 1))
+
+    def test_01_V1_the_table_ends_where_data_that_is_not_a_vector_begins(self):
+        from generative_driver import kit_analysis
+        image = bytearray(cortex_m_image())
+        struct.pack_into('<3I', image, 4 * 20, 0x08000141, 0xDEADBEE0, 0x08000161)  # a vector, data, an odd word
+        program, = kit_analysis._decide(bytes(image))[0]['programs']
+        self.assertEqual(program['seeds'], ['0x08000100', '0x08000180', '0x08000140'])
+
+    def test_02_P1_P4_a_later_table_past_64_kib_is_a_second_seeded_program(self):
+        from generative_driver import kit_analysis
+        decision, why = kit_analysis._decide(two_program_image(0x10000))
+        self.assertIsNone(why)
+        first, later = decision['programs']
+        self.assertEqual((first['role'], first['vector_file_offset'], first['seeds']),
+                         ('first', '0x0', ['0x08000100', '0x08000180']))
+        self.assertEqual(later, {'vector_file_offset': '0x10000', 'load_base': '0x08000000', 'role': 'later',
+                                 'seeds': ['0x08010100', '0x08010140', '0x08010160', '0x08010180'],
+                                 'seeds_skipped': 0})
+        self.assertEqual(decision['prescript_arguments'], ['0x08000000', '0x08010000'])
+        self.assertEqual(decision['later_candidates'], [])
+        self.assertIn('0x08000000', decision['why'])
+        self.assertIn('later program', decision['why'])
+        self.assertIn('0x08010000', decision['why'])
+
+    def test_02_P2_a_later_table_is_found_at_128_byte_alignment_only(self):
+        from generative_driver import kit_analysis
+        for offset, found in ((0x10040, False), (0x10080, True), (0x10100, True)):
+            with self.subTest(offset=hex(offset)):
+                programs = kit_analysis._decide(two_program_image(offset))[0]['programs']
+                self.assertEqual([p['vector_file_offset'] for p in programs[1:]], [hex(offset)] if found else [])
+
+    def test_02_P3_random_bytes_after_the_first_program_are_not_a_later_program(self):
+        import random
+        from generative_driver import kit_analysis
+        image = cortex_m_image() + random.Random(20261204).randbytes(1 << 20)
+        decision, why = kit_analysis._decide(image)
+        self.assertIsNone(why)
+        self.assertEqual([p['role'] for p in decision['programs']], ['first'])
+        self.assertEqual(decision['later_candidates'], [])
+
+    def test_02_P5_a_sparse_later_table_is_only_a_candidate_until_the_operator_names_it(self):
+        from generative_driver import kit_analysis
+        image = two_program_image(0x10000, handlers=1)
+        decision, _ = kit_analysis._decide(image)
+        self.assertEqual([p['role'] for p in decision['programs']], ['first'])
+        self.assertEqual(decision['later_candidates'],
+                         [{'vector_file_offset': '0x10000', 'vector_load_address': '0x08010000', 'handlers': 1}])
+        self.assertEqual(decision['prescript_arguments'], ['0x08000000'])
+        named, _ = kit_analysis._decide(image, vector_tables=['0x08010000'])
+        later = named['programs'][1]
+        self.assertEqual((later['role'], later['named_by'], later['seeds']),
+                         ('later', 'operator', ['0x08010100', '0x08010140']))
+        self.assertEqual(named['prescript_arguments'], ['0x08000000', '0x08010000'])
+        self.assertEqual(named['later_candidates'], [])
+        refused, why = kit_analysis._decide(image, vector_tables=['0x08020000'])
+        self.assertIsNone(refused)
+        self.assertIn('0x08020000', why)
+
+    def test_02_P5_a_start_refuses_vector_tables_that_are_not_addresses(self):
+        from generative_driver.configurator import Controller as Configurator
+        for bad in ('0x08010000', ['table'], [-4], [0x08010002], [True]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'vector_tables'):
+                Configurator._vector_tables({'vector_tables': bad})
+        self.assertEqual(Configurator._vector_tables({'vector_tables': ['0x08010000', 0x08020000]}),
+                         ['0x08010000', '0x08020000'])
+        self.assertIsNone(Configurator._vector_tables({}))
 
     def test_06_B1_a_home_whose_path_has_a_space_still_gets_the_analysis(self):
         controller, run, ghidra, _ = self.start(cortex_m_image(), home='Application Support/home')
@@ -172,7 +288,10 @@ class FallbackTests(KitAnalysisCase):
     def test_06_B2_an_image_whose_loading_cannot_be_decided_is_interpreted_without_the_analysis(self):
         cases = [('firmware.bin', unmapped_image(), 'no vector table'),
                  ('firmware.bin', cortex_m_image(header=0x200), 'not at the first byte'),
-                 ('firmware.elf', elf_image(62, bits=64), 'machine type 62')]
+                 ('firmware.elf', elf_image(62, bits=64), 'machine type 62'),
+                 # 02-K2: only 32-bit little-endian RISC-V is mapped.
+                 ('firmware.elf', elf_image(243, bits=64), 'machine type 243 (64-bit'),
+                 ('firmware.elf', elf_image(243, little=False), 'machine type 243 (32-bit, big')]
         for index, (name, image, why) in enumerate(cases):
             with self.subTest(why=why):
                 root = self.root / str(index)

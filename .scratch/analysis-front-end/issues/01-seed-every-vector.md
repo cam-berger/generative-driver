@@ -1,6 +1,7 @@
 # Seed every vector
 
 Status: ready-for-agent
+Done: V1, V2 and the script. Open: V3, the native-lane test, which needs a Ghidra installation to write against.
 
 Seams: analysis kit script (`SeedCortexM.java`), configurator (`kit_analysis._raw`, decision record).
 

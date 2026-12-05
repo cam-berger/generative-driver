@@ -1706,6 +1706,9 @@ class Controller:
             value = params.get(key)
             if value is not None and (not isinstance(value, str) or not Path(value).is_absolute()):
                 raise ValueError(key + ' must be an absolute path to the selected installation')
+        tables = self._vector_tables(params)
+        if tables is not None:
+            params = {**params, 'vector_tables': tables}
         from .interpret_tasks import MODES
         if params.get('interpretation') is not None and params['interpretation'] not in MODES:
             raise ValueError('interpretation must be single or tasks: ' + repr(params['interpretation'])[:60])
@@ -2485,6 +2488,27 @@ class Controller:
             finished = {**named, 'status': result['status'], 'usage': result.get('usage')}
             self._event(run_id, 'task.finished', finished, db)
         return result
+
+    @staticmethod
+    def _vector_tables(params):
+        """The start's `vector_tables` as hexadecimal text, or None when it names none: the addresses of Cortex-M
+        vector tables the operator wants the kit analysis to seed as later programs of a raw image."""
+        named = params.get('vector_tables')
+        if named is None:
+            return None
+        if not isinstance(named, list):
+            raise ValueError('vector_tables must be a list of vector-table addresses')
+        tables = []
+        for entry in named:
+            try:
+                address = int(entry, 16) if isinstance(entry, str) else entry
+            except ValueError:
+                address = None
+            if type(address) is not int or not 0 <= address < 1 << 32 or address % 4:
+                raise ValueError('vector_tables holds a value that is not a 4-byte aligned 32-bit address: '
+                                 + repr(entry)[:60])
+            tables.append('0x%08x' % address)
+        return tables
 
     def _kit_analysis(self, spec, run_dir, image):
         """The run's kit analysis of its acquired `image` (`kit_analysis.prepare`), stopped at once by a cancel or a

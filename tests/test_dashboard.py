@@ -196,6 +196,11 @@ print(json.dumps({{'type':'item.completed','item':{{'type':'agent_message','text
         if node is not None:
             self.assertEqual(node.stdout, 'rows 5 listed · 1 agreed · 0 differed · 4 not tested (1 not met, '
                                           '2 not observed) · 3 unobservable', node.stderr)
+            older = {key: counts[key] for key in ('listed', 'implemented', 'agreed', 'differed', 'not_tested')}
+            node = subprocess.run(['node', '-e', line + '\n}\nprocess.stdout.write(ledgerLine(' + json.dumps(older) + '))'],
+                                  capture_output=True, text=True, encoding='utf-8')
+            self.assertEqual(node.stdout, 'rows 5 listed · 1 agreed · 0 differed · 4 not tested (? not met, '
+                                          '? not observed) · ? unobservable', node.stderr)
 
     def test_the_activity_line_of_a_final_verdict_names_an_unknown_grade_unknown(self):
         # Catches an evaluator's unknown grade printed as unscored in the activity feed, beside a panel that says unknown. The

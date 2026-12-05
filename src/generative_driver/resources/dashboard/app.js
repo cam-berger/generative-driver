@@ -35,10 +35,12 @@ function renderStages(stages) {
 }
 // The behaviour ledger's counts. Rows whose condition was not met or could not be observed, and rows whose condition
 // is unobservable, are shown apart from not_tested so that a table that hides more does not look the same.
+// Notes stored before these counts existed lack them: they show as `?`, not as a measured zero.
 function ledgerLine(c) {
-  const hidden = [`${c.condition_not_met ?? 0} not met`, `${c.condition_not_observed ?? 0} not observed`];
+  const n = value => value ?? '?';
+  const hidden = [`${n(c.condition_not_met)} not met`, `${n(c.condition_not_observed)} not observed`];
   return [`rows ${c.listed} listed`, `${c.agreed} agreed`, `${c.differed} differed`,
-    `${c.not_tested} not tested (${hidden.join(', ')})`, `${c.unobservable_listed ?? 0} unobservable`].join(' · ');
+    `${c.not_tested} not tested (${hidden.join(', ')})`, `${n(c.unobservable_listed)} unobservable`].join(' · ');
 }
 function unavailable(reason) {
   byId('status').textContent = 'Disconnected';

@@ -1,7 +1,7 @@
 # Load a RISC-V ELF in the kit analysis
 
-Status: ready-for-agent
-Done: K1, K2. Open: K3, the native-lane test.
+Status: resolved
+Done: K1, K2, K3.
 Blocked by: 01
 
 Seams: configurator (`kit_analysis._elf`).

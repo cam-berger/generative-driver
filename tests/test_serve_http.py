@@ -254,6 +254,21 @@ class StartupSignalTests(unittest.TestCase):
         self.assertTrue(ended.wait(30), 'the server went on serving after a kept stop')
         self.assertEqual(listening, [])
 
+    def test_H2_a_request_that_comes_after_a_kept_stop_is_refused_before_it_reaches_a_tool(self):
+        from generative_driver.device_mcp import _guarded
+        reached, sent = [], []
+
+        async def app(scope, receive, send):
+            reached.append(scope['type'])
+
+        async def send(message):
+            sent.append(message)
+        guarded = _guarded(app, None, [signal.SIGTERM])
+        asyncio.run(guarded({'type': 'http', 'headers': []}, None, send))
+        asyncio.run(guarded({'type': 'lifespan'}, None, send))
+        self.assertEqual(sent[0]['status'], 503)
+        self.assertEqual(reached, ['lifespan'])
+
 
 class ClientEntryTests(HttpCase):
     def test_H5_the_codex_entry_in_a_package_readme_is_toml_naming_the_server_and_a_command_serve_accepts(self):

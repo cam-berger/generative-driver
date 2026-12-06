@@ -11,13 +11,19 @@ import json
 import threading
 
 
-def _bearer(app, token):
-    """`app` behind a check of `Authorization: Bearer <token>` on every HTTP request; a request without it is
-    answered 401 and never reaches the server. The lifespan of `app` passes through."""
-    expected = ('Bearer ' + token).encode('utf-8')
+def _guarded(app, token, stopping):
+    """`app` behind two checks on every HTTP request: once `stopping` holds a signal the request is answered 503, and
+    with a `token` a request without `Authorization: Bearer <token>` is answered 401. Neither reaches the server. The
+    lifespan of `app` passes through."""
+    expected = token and ('Bearer ' + token).encode('utf-8')
 
     async def guarded(scope, receive, send):
-        if scope['type'] == 'http':
+        if scope['type'] == 'http' and stopping:
+            await send({'type': 'http.response.start', 'status': 503,
+                        'headers': [(b'content-type', b'text/plain; charset=utf-8')]})
+            await send({'type': 'http.response.body', 'body': b'The server is stopping\n'})
+            return
+        if scope['type'] == 'http' and expected:
             given = b''.join(value for key, value in scope['headers'] if key.lower() == b'authorization')
             if not hmac.compare_digest(given, expected):
                 await send({'type': 'http.response.start', 'status': 401,
@@ -32,8 +38,7 @@ def _bearer(app, token):
 async def _serve_http(server, host, port, token, path, on_listening, stopping):
     import uvicorn
     app = server.streamable_http_app(streamable_http_path=path, host=host)
-    if token:
-        app = _bearer(app, token)
+    app = _guarded(app, token, stopping)
     web = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level='warning', lifespan='on'))
 
     async def announce():

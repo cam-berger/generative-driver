@@ -1,6 +1,6 @@
 # The served HTTP server earns the driver's evidence
 
-Status: in progress (Cameron chose "same evidence pipeline as the driver", 2026-12-06)
+Status: done (Cameron chose "same evidence pipeline as the driver", 2026-12-06)
 
 Seams: package/runtime (emit check), configurator/workers (fresh reuse gateway), CLI/MCP (`serve`).
 
@@ -24,15 +24,17 @@ replay runs none of the served path above the engine.
    a Streamable HTTP server (`device_mcp.serve_tools`, loopback, port 0, a fresh bearer token), called by the SDK's
    HTTP client, each call running in the child runtime (`interface_runtime.child`) over a checked copy with the
    sample's recorded transactions. Each sample's `driver-result/1` outputs, `ok` and transcript must equal the probe's
-   result for that sample. The result gains `served_replay_status` (`passed`, `failed` or `not_run`) with a reason
-   when not run, and `ok` requires `passed` or `not_run`. A replay the served path cannot reproduce from the probe is
+   result for that sample. The result gains `served_replay` with `status` (`passed`, `failed` or `not_run`) and a
+   reason, and a failed one fails the check. A replay the served path cannot reproduce from the probe is
    `not_run`, named, never a pass:
    - the probe's channel declares `resets_on_open` (the probe kept one connection; a served call opens its own);
    - the probe's operation has preconditions (the probe holds no exchanges for their observations).
-2. **Fresh reuse over HTTP.** The configurator starts the reuse gateway as a Streamable HTTP server on loopback with a
+2. **Fresh reuse over HTTP.** The configurator marks the reuse gateway `streamable-http`; the worker launch
+   (`agents.execute`) starts it as a Streamable HTTP server on loopback with a
    per-assignment bearer token and gives Codex `mcp_servers.stage.url` and `bearer_token_env_var` instead of a command.
    The verdict's live operations then pass through the same HTTP transport, adapter and child runtime as `serve`.
-3. The package README and `docs/extending-drivers-and-mcp.md` say which layers each check covered.
+3. `docs/extending-drivers-and-mcp.md` says which layers each check covers. The package README is rendered before the
+   served replay runs, so it states nothing about it.
 
 ## Not covered, said plainly
 

@@ -38,7 +38,7 @@ def _guarded(app, token, stopping):
     return guarded
 
 
-async def _serve_http(server, host, port, token, path, on_listening, stopping):
+async def _serve_http(server, host, port, token, path, on_listening, stopping, stop=None):
     import uvicorn
     app = server.streamable_http_app(streamable_http_path=path, host=host)
     app = _guarded(app, token, stopping)
@@ -55,11 +55,14 @@ async def _serve_http(server, host, port, token, path, on_listening, stopping):
             # A stop that came before the web server took the signals over.
             web.should_exit = True
             return
-        if on_listening is None:
-            return
-        bound = web.servers[0].sockets[0].getsockname()[1]
-        shown = '[' + host + ']' if ':' in host else host
-        on_listening('http://' + shown + ':' + str(bound) + path)
+        if on_listening is not None:
+            bound = web.servers[0].sockets[0].getsockname()[1]
+            shown = '[' + host + ']' if ':' in host else host
+            on_listening('http://' + shown + ':' + str(bound) + path)
+        if stop is not None:
+            while not stop.is_set():
+                await asyncio.sleep(0.05)
+            web.should_exit = True
     announcing = asyncio.ensure_future(announce())
     try:
         await web.serve()
@@ -75,7 +78,8 @@ def serve_tools(name, tools, invoke=None, *, http=None):
     input and output, which ends when the client closes the input. Otherwise `http` is a mapping of `host`, `port`,
     `token` (None for no check) and, optionally, `path` (default `/mcp`), `on_listening`, called with the URL once
     the server listens, and `stopping`, a list a signal handler appends to: when it is not empty once the server
-    has taken the signals over, the server stops at once; the server then speaks Streamable HTTP until the process gets SIGINT or SIGTERM."""
+    has taken the signals over, the server stops at once; and `stop`, a `threading.Event` that ends the server when
+    set, for a caller that runs it on a thread of its own; the server then speaks Streamable HTTP until the process gets SIGINT or SIGTERM."""
     from mcp import MCPError
     from mcp.server import Server
     from mcp.server.stdio import stdio_server
@@ -110,7 +114,54 @@ def serve_tools(name, tools, invoke=None, *, http=None):
         asyncio.run(run())
     else:
         asyncio.run(_serve_http(server, http['host'], http['port'], http.get('token'), http.get('path', '/mcp'),
-                                http.get('on_listening'), http.get('stopping', [])))
+                                http.get('on_listening'), http.get('stopping', []), http.get('stop')))
+
+
+TOKEN_VARIABLE = 'GENERATIVE_DRIVER_GATEWAY_TOKEN'
+
+
+class HttpGateway:
+    """The reuse gateway of one assignment as a Streamable HTTP server on the loopback, in a process of its own, so
+    that fresh reuse reaches the generated tools through the transport `generative-driver serve` offers
+    (.scratch/serve-over-http/verified-serving.md, interface 2). Every request must carry the bearer token held in
+    `TOKEN_VARIABLE`; `env` gives the worker that variable."""
+
+    def __init__(self, command, args, timeout=60):
+        import os
+        import secrets
+        import subprocess
+        token = secrets.token_urlsafe(32)
+        self.env = {TOKEN_VARIABLE: token}
+        self.process = subprocess.Popen([command, *args, '--http', '--token-env', TOKEN_VARIABLE],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                        env={**os.environ, **self.env}, text=True, encoding='utf-8',
+                                        errors='replace')
+        self.url, lines, found = None, [], threading.Event()
+
+        def read():
+            for line in iter(self.process.stderr.readline, ''):
+                lines.append(line)
+                if self.url is None and line.startswith('serving '):
+                    self.url = line.split(None, 1)[1].strip()
+                    found.set()
+                # Later lines are drained so that the gateway never blocks on a full pipe.
+            found.set()
+        threading.Thread(target=read, name='gateway-stderr', daemon=True).start()
+        found.wait(timeout)
+        if self.url is None:
+            self.stop()
+            raise RuntimeError('The reuse gateway did not start over HTTP: ' + ''.join(lines)[-2000:])
+
+    def stop(self):
+        """End the gateway process; it holds no device or session of its own."""
+        import subprocess
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(10)
 
 
 def main():
@@ -119,6 +170,9 @@ def main():
     parser.add_argument('--run')
     parser.add_argument('--assignment')
     parser.add_argument('--home')
+    parser.add_argument('--http', action='store_true',
+                        help='Serve over Streamable HTTP on the loopback and write "serving URL" to standard error')
+    parser.add_argument('--token-env', help='Environment variable holding the bearer token every request must carry')
     args = parser.parse_args()
     if not args.run or not args.assignment:
         parser.error('--run and --assignment are required')
@@ -138,7 +192,19 @@ def main():
         if result.get('schema') == 'driver-result/1':
             return result
         return failure(name, 'managed_execution_failed', result.get('reason', 'Managed execution failed'), 'host')
-    serve_tools(catalog['server'], catalog['tools'], invoke_assigned)
+    http = None
+    if args.http:
+        import os
+        import sys
+        token = os.environ.get(args.token_env or '', '')
+        if not token:
+            parser.error('--http needs --token-env naming a variable that holds a token')
+
+        def listening(url):
+            sys.stderr.write('serving ' + url + '\n')
+            sys.stderr.flush()
+        http = {'host': '127.0.0.1', 'port': 0, 'token': token, 'on_listening': listening}
+    serve_tools(catalog['server'], catalog['tools'], invoke_assigned, http=http)
 
 
 if __name__ == '__main__':

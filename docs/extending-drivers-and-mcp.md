@@ -98,6 +98,15 @@ The command opens the same session, writes `serving http://127.0.0.1:8000/mcp` t
 
 The server listens on `127.0.0.1` unless `--host` says otherwise. Whoever reaches the port may call every tool with every granted effect, so the command refuses any other host unless `--token-env NAME` names an environment variable that holds a bearer token. Every request must then carry `Authorization: Bearer <token>`. A request without it is answered `401` and never reaches the session. The token may also be used on the loopback. The token is read from the environment so that it never appears in a process list. The server speaks plain HTTP, so the token and every call cross the network in cleartext: listen beyond the loopback only on a network you trust, such as the host's Docker bridge.
 
+### What the evidence covers
+
+The served tools earn the driver's verdict through the same code that serves them; no separate server is generated.
+
+- **Emit** replays the probe record through the served path: the package's tools on a Streamable HTTP server on the loopback with a fresh bearer token, called by the MCP SDK's HTTP client, each call checked by the tool adapter and run in the child runtime over the sample's recorded exchanges. Each sample's outputs, `ok` and transcript must equal the probe's. The emit result's `served_replay` says `passed`, `failed` or `not_run` with the reason: a channel that resets on open, or an operation with preconditions, cannot be replayed from the probe and is never a pass.
+- **Fresh reuse** reaches the generated tools over Streamable HTTP: the worker is given the gateway's loopback URL and a token of its own, so the live operations that decide equivalence pass through the same transport, adapter and child runtime as `serve`.
+
+`serve`'s session bookkeeping belongs to the service; reuse exercises the run's twin of it, not the same function. Nothing here is a formal proof, for the driver or the server.
+
 ### Client configuration
 
 **Codex** starts the command. Add it to `~/.codex/config.toml`:

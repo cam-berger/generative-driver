@@ -1,6 +1,6 @@
 """Configured external agent runtimes. No provider keys are read from host stores."""
 import contextlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
@@ -64,6 +64,16 @@ class StageRequest:
     on_event: object = None
 
 
+def _loopback_direct(env):
+    """`env` with the loopback exempt from any proxy it names, so that a worker reaches a gateway served on
+    127.0.0.1 directly."""
+    env = dict(env)
+    for key in ('NO_PROXY', 'no_proxy'):
+        listed = [item for item in env.get(key, '').split(',') if item.strip()]
+        env[key] = ','.join(listed + [host for host in ('127.0.0.1', 'localhost', '::1') if host not in listed])
+    return env
+
+
 def _environment(config):
     # Preserve runtime-managed auth location; never inspect auth files. Discard
     # unrelated variables, particularly evaluator credentials and UI plugins.
@@ -121,9 +131,14 @@ def _replay_launch(request, config):
     command = [sys.executable, '-c', 'import sys; sys.path.insert(0,' + repr(package) + '); '
                'from generative_driver.replay import main; main()',
                '--candidate', config['candidate'], '--candidate-sha256', config['candidate_sha256'], '--stage', request.stage]
-    if request.gateway:
-        command += ['--gateway', json.dumps({'command': request.gateway['command'], 'args': request.gateway.get('args', [])})]
     env = {k: v for k, v in _environment(config).items() if k not in ('CODEX_HOME', 'OPENAI_API_KEY', 'CODEX_API_KEY')}
+    if request.gateway:
+        if request.gateway.get('url'):
+            given = {'url': request.gateway['url'], 'bearer_token_env_var': request.gateway['bearer_token_env_var']}
+            env = _loopback_direct({**env, **request.gateway.get('env', {})})
+        else:
+            given = {'command': request.gateway['command'], 'args': request.gateway.get('args', [])}
+        command += ['--gateway', json.dumps(given)]
     return command, env, request.prompt
 
 
@@ -165,7 +180,13 @@ def _codex_launch(request, config):
         command += ['-c', 'model_reasoning_effort=' + json.dumps(config['reasoning_effort'])]
     if request.gateway:
         gateway = request.gateway
-        for name, value in (('command', gateway['command']), ('args', gateway.get('args', []))):
+        if gateway.get('url'):
+            # A gateway served over Streamable HTTP: Codex connects to its URL with the bearer token in its environment.
+            settings = (('url', gateway['url']), ('bearer_token_env_var', gateway['bearer_token_env_var']))
+            env = _loopback_direct({**env, **gateway.get('env', {})})
+        else:
+            settings = (('command', gateway['command']), ('args', gateway.get('args', [])))
+        for name, value in settings:
             command += ['-c', 'mcp_servers.stage.' + name + '=' + json.dumps(value)]
         command += ['-c', 'mcp_servers.stage.tool_timeout_sec=600']
         command += ['-c', 'mcp_servers.stage.enabled_tools=' + json.dumps(request.allowed_tools)]
@@ -258,8 +279,21 @@ def _reported_version(command, config):
 def execute(request, config, cancel_event=None, on_event=None):
     """Execute exactly one fresh external session and retain its actual output.
 
+    A gateway whose `transport` is streamable-http is started here, on loopback with a token of its own, for the
+    session's lifetime; the session reaches it by URL. Raises RuntimeError if it does not start.
+
     A result that is not completed names its `cause`: runtime_unavailable, run_budget, cancelled,
     exit_error, output_limit, no_report or invalid_report."""
+    gateway = request.gateway
+    if gateway and gateway.get('transport') == 'streamable-http':
+        from .device_mcp import HttpGateway, TOKEN_VARIABLE
+        served = HttpGateway(gateway['command'], gateway.get('args', []))
+        try:
+            given = {**{k: v for k, v in gateway.items() if k != 'transport'}, 'url': served.url,
+                     'bearer_token_env_var': TOKEN_VARIABLE, 'env': dict(served.env)}
+            return execute(replace(request, gateway=given), config, cancel_event, on_event)
+        finally:
+            served.stop()
     runtime = config.get('runtime', 'codex')
     if runtime not in SUPPORTED_EXECUTORS:
         raise ValueError(f'Unsupported executor {runtime!r}')

@@ -1914,6 +1914,10 @@ class Controller:
                     '--home',str(self.home),'--run',run_id,'--assignment',attempt]}
                 if assignment.get('device_mcp'):
                     gateway['args'][1] = gateway['args'][1].replace('generative_driver.worker_tools', 'generative_driver.device_mcp')
+                    if assignment['allowed_tools']:
+                        # Fresh reuse reaches the generated tools over Streamable HTTP, the transport `serve` offers,
+                        # so the verdict it earns covers that server (.scratch/serve-over-http/verified-serving.md).
+                        gateway['transport'] = 'streamable-http'
                 # `status` shows the worker's signs of life while it runs; the launch reports each line it prints.
                 self._stage_workers.began(run_id, attempt, stage, began)
                 try:

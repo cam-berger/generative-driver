@@ -470,7 +470,7 @@ class EmitGateTests(PackageCheckCase):
         self.assertEqual(gate['rejected'], [{'package': 'package', 'reason': 'package integrity failed'}])
 
 
-SECTIONS = ['## Operations', '## Serve', '## Tested', '## What the evidence does not show']
+SECTIONS = ['## Operations', '## Serve', '## Use from an MCP client', '## Tested', '## What the evidence does not show']
 # Files a package of an earlier format held, and the command line it carried.
 NOT_HELD = ('python -m driver', 'REFERENCE.md', 'requirements.txt', 'manifest.sha256', 'mcp-tools.json',
             'contract.json', 'protocol.json', 'model.json', '__main__')

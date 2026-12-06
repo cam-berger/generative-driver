@@ -200,16 +200,25 @@ class SmokeTests(SmokeCase):
                     continue
                 # It started the gateway the launch names, listed its tools over MCP and called only enabled ones,
                 # each of which the configurator dispatched.
-                self.assertEqual(launch['gateway'], {
-                    'command': json.loads(named['mcp_servers.stage.command']),
-                    'args': json.loads(named['mcp_servers.stage.args'])})
+                if assignment['stage'] == 'reuse':
+                    # Fresh reuse connects to the generated tools over Streamable HTTP, with the bearer token in the
+                    # variable the launch names.
+                    self.assertEqual(launch['gateway'], {
+                        'url': json.loads(named['mcp_servers.stage.url']),
+                        'bearer_token_env_var': json.loads(named['mcp_servers.stage.bearer_token_env_var'])})
+                    self.assertNotIn('mcp_servers.stage.command', named)
+                else:
+                    self.assertEqual(launch['gateway'], {
+                        'command': json.loads(named['mcp_servers.stage.command']),
+                        'args': json.loads(named['mcp_servers.stage.args'])})
                 enabled = json.loads(named['mcp_servers.stage.enabled_tools'])
                 self.assertEqual(enabled, assignment['allowed_tools'])
                 self.assertEqual(sorted(launch['listed_tools']), sorted(enabled))
                 self.assertTrue(called)
                 self.assertEqual(launch['called_tools'], called)
                 self.assertLessEqual(set(called), set(enabled))
-                self.assertIn(assignment['id'], launch['gateway']['args'])
+                if assignment['stage'] != 'reuse':
+                    self.assertIn(assignment['id'], launch['gateway']['args'])
         reuse = assignments[-1]
         self.assertIn(reuse['id'], [event['data']['assignment_id'] for event in events
                                     if event['kind'] == 'mcp.catalog_served'])
@@ -251,7 +260,9 @@ class SmokeTests(SmokeCase):
         self.assertNotEqual(called['result']['operation'], stand_in['identity']['operation'])
         record = Path(assigned['reuse']['workspace']) / '_scripted_worker.json'
         launch = json.loads(record.read_text(encoding='utf-8'))
-        self.assertIn('generative_driver.device_mcp', ' '.join(launch['gateway']['args']))
+        # Fresh reuse reached the generated tools over Streamable HTTP, the transport `serve` offers.
+        self.assertRegex(launch['gateway']['url'], r'^http://127\.0\.0\.1:\d+/mcp$')
+        self.assertEqual(launch['gateway']['bearer_token_env_var'], 'GENERATIVE_DRIVER_GATEWAY_TOKEN')
         # A report at every stage, interpret included.
         self.assertEqual([(r['stage'], r['report']['status']) for r in self.records(home, 'reports')],
                          [(stage, 'completed') for stage in STAGES])

@@ -11,6 +11,9 @@ import json
 import threading
 
 
+GRACE_SECONDS = 10
+
+
 def _guarded(app, token, stopping):
     """`app` behind two checks on every HTTP request: once `stopping` holds a signal the request is answered 503, and
     with a `token` a request without `Authorization: Bearer <token>` is answered 401. Neither reaches the server. The
@@ -39,7 +42,11 @@ async def _serve_http(server, host, port, token, path, on_listening, stopping):
     import uvicorn
     app = server.streamable_http_app(streamable_http_path=path, host=host)
     app = _guarded(app, token, stopping)
-    web = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level='warning', lifespan='on'))
+    # A peer that holds a request or stream open cannot keep the command from its close: after the grace period the
+    # server cancels what is left, which cancels a call still waiting in the session (03-B10), and serve then waits
+    # for any device call already running before it closes.
+    web = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level='warning', lifespan='on',
+                                        timeout_graceful_shutdown=GRACE_SECONDS))
 
     async def announce():
         while not web.started:

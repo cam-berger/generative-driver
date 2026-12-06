@@ -147,6 +147,25 @@ class ServingOverHttpTests(HttpCase):
         self.assertEqual(state['writes'], 0)
         self.assertEqual(status, 0, errors)
 
+    def test_H2_a_peer_that_holds_a_request_open_does_not_keep_the_command_from_its_close(self):
+        from generative_driver.device_mcp import GRACE_SECONDS
+        package = self.package(samp1())
+        with demonstration_device() as binding:
+            child = self.child(*http(self.home, package, binding))
+            session = child.found(SESSION)
+            host, port = re.match(r'http://([^:]+):(\d+)/', child.found(URL)).groups()
+            with socket.create_connection((host, int(port)), timeout=30) as held:
+                # A request whose body never comes.
+                held.sendall(b'POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n'
+                             b'Accept: application/json, text/event-stream\r\nContent-Length: 1000\r\n\r\n{')
+                time.sleep(.5)
+                started = time.monotonic()
+                status, errors = child.stop(timeout=GRACE_SECONDS + 30)
+                took = time.monotonic() - started
+        self.assertEqual(status, 0, errors)
+        self.assertLess(took, GRACE_SECONDS + 15)
+        self.assertEqual(self.service('device_status', session_id=session)['status'], 'closed')
+
     def test_H3_with_a_token_a_request_without_it_is_refused_401_and_one_with_it_is_served(self):
         package = self.package(samp1())
         with demonstration_device() as binding:

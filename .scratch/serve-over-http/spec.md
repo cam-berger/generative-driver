@@ -23,7 +23,7 @@ Seams: CLI/MCP (`generative-driver serve`, `device_mcp.serve_tools`), package (`
    serves the same tools at `http://HOST:PORT/mcp`, written to standard error as `serving URL`.
 2. Any host other than the loopback is refused before a session opens unless `--token-env` names a variable with a
    value; then every request needs `Authorization: Bearer <token>` and is otherwise answered 401.
-3. Over HTTP the command ends on SIGINT or SIGTERM on every system, lets a running call end and makes the one close.
+3. Over HTTP the command ends on SIGINT or SIGTERM (Windows: Ctrl+C; SIGTERM there ends the process at once), lets a running call end and makes the one close.
    A server that cannot listen closes its session and exits 1.
 4. A package's `README.md` gains "Use from an MCP client": a Codex `[mcp_servers.<server>]` table with
    `startup_timeout_sec = 30`, and the Open WebUI command and URL, including Docker's `host.docker.internal`.

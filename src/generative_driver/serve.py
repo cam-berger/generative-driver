@@ -153,8 +153,9 @@ def serve(package, binding, effects=(), *, home=None, transport='stdio', host='1
 
     With `transport` `streamable-http` the server listens on `host` and `port` instead (port 0 selects a free one),
     at the path `/mcp`, and writes its URL to standard error once it listens. Clients come and go; every one of them
-    is served through the same session. It serves until the command gets SIGINT or SIGTERM, which, on every system,
-    lets a running call end before the one attempt to close. A host other than the loopback needs `token_env`, the
+    is served through the same session. It serves until the command gets SIGINT or SIGTERM (on Windows, Ctrl+C:
+    SIGTERM there ends the process at once), which lets a running call end before the one attempt to close. A signal
+    that comes before the server listens ends the command without serving. A host other than the loopback needs `token_env`, the
     name of an environment variable holding the bearer token every request must carry; a token is optional on the
     loopback. A server that cannot listen is said on standard error, and the status is 1."""
     from .device_mcp import serve_tools
@@ -172,14 +173,15 @@ def serve(package, binding, effects=(), *, home=None, transport='stdio', host='1
         for each in (signal.SIGINT, signal.SIGTERM):
             signal.signal(each, signal.SIG_IGN)
         os._exit(_close(driver))
-    refused = False
+    refused, stopping = False, []
     try:
         _say('session ' + driver.session_id + ' is open')
         if http is not None:
-            # The web server takes both signals while it serves and raises them again once it stopped; by then
-            # they have done their work, and the close below is the one attempt.
+            # A signal before the server listens is kept, so that the command then ends without serving. The web
+            # server takes both signals while it serves and raises them again once it stopped; by then they have
+            # done their work, and the close below is the one attempt.
             for each in (signal.SIGINT, signal.SIGTERM):
-                signal.signal(each, lambda number, frame: None)
+                signal.signal(each, lambda number, frame: stopping.append(number))
             http['on_listening'] = lambda url: _say('serving ' + url)
         elif os.name != 'nt':
             for each in (signal.SIGINT, signal.SIGTERM):
@@ -202,7 +204,10 @@ def serve(package, binding, effects=(), *, home=None, transport='stdio', host='1
                     running.remove(request_id)
                     idle.notify_all()
         try:
-            serve_tools(catalog['server'], catalog['tools'], invoke, http=http)
+            if stopping:
+                _say('stopped before serving')
+            else:
+                serve_tools(catalog['server'], catalog['tools'], invoke, http=http)
         except OSError as error:
             if http is None:
                 raise

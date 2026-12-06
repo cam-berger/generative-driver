@@ -215,6 +215,32 @@ class RefusingOverHttpTests(HttpCase):
         self.assertEqual(self.service('device_status', session_id=session)['status'], 'closed')
 
 
+@unittest.skipIf(os.name == 'nt', 'Windows does not deliver SIGTERM to a handler')
+class StartupSignalTests(unittest.TestCase):
+    def test_H2_a_signal_before_the_server_listens_ends_the_command_without_serving_and_closes_the_session(self):
+        from unittest import mock
+        from generative_driver import serve as command
+        closed, served = [], []
+
+        class Driver:
+            session_id = '0' * 32
+
+            def close(self):
+                closed.append(True)
+                return {'ok': True, 'status': 'closed'}
+
+        def described(driver):
+            signal.raise_signal(signal.SIGTERM)
+            return {'server': 'samp1', 'tools': [], 'operations': {}}
+        before = {each: signal.getsignal(each) for each in (signal.SIGINT, signal.SIGTERM)}
+        self.addCleanup(lambda: [signal.signal(each, handler) for each, handler in before.items()])
+        with mock.patch.object(command, '_session', return_value=(Driver(), {'channel': {}})), \
+                mock.patch.object(command, '_tools', described), \
+                mock.patch('generative_driver.device_mcp.serve_tools', lambda *a, **k: served.append(a)):
+            status = command.serve('package', '{}', transport='streamable-http', port=0)
+        self.assertEqual((status, served, closed), (0, [], [True]))
+
+
 class ClientEntryTests(HttpCase):
     def test_H5_the_codex_entry_in_a_package_readme_is_toml_naming_the_server_and_a_command_serve_accepts(self):
         import tomllib

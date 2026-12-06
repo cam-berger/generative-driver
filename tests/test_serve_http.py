@@ -240,6 +240,20 @@ class StartupSignalTests(unittest.TestCase):
             status = command.serve('package', '{}', transport='streamable-http', port=0)
         self.assertEqual((status, served, closed), (0, [], [True]))
 
+    def test_H2_a_stop_kept_before_the_web_server_takes_the_signals_ends_it_once_it_listens(self):
+        from generative_driver.device_mcp import serve_tools
+        listening, ended = [], threading.Event()
+
+        def run():
+            serve_tools('samp1', [], lambda *a, **k: {}, http={
+                'host': '127.0.0.1', 'port': 0, 'token': None, 'on_listening': listening.append,
+                'stopping': [signal.SIGTERM]})
+            ended.set()
+        # Off the main thread uvicorn takes no signals, so only the kept stop can end the server.
+        threading.Thread(target=run, daemon=True).start()
+        self.assertTrue(ended.wait(30), 'the server went on serving after a kept stop')
+        self.assertEqual(listening, [])
+
 
 class ClientEntryTests(HttpCase):
     def test_H5_the_codex_entry_in_a_package_readme_is_toml_naming_the_server_and_a_command_serve_accepts(self):

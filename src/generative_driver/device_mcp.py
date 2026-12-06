@@ -29,7 +29,7 @@ def _bearer(app, token):
     return guarded
 
 
-async def _serve_http(server, host, port, token, path, on_listening):
+async def _serve_http(server, host, port, token, path, on_listening, stopping):
     import uvicorn
     app = server.streamable_http_app(streamable_http_path=path, host=host)
     if token:
@@ -39,25 +39,31 @@ async def _serve_http(server, host, port, token, path, on_listening):
     async def announce():
         while not web.started:
             await asyncio.sleep(0.05)
+        if stopping:
+            # A stop that came before the web server took the signals over.
+            web.should_exit = True
+            return
+        if on_listening is None:
+            return
         bound = web.servers[0].sockets[0].getsockname()[1]
         shown = '[' + host + ']' if ':' in host else host
         on_listening('http://' + shown + ':' + str(bound) + path)
-    announcing = asyncio.ensure_future(announce()) if on_listening is not None else None
+    announcing = asyncio.ensure_future(announce())
     try:
         await web.serve()
     except SystemExit:
         # uvicorn says why on standard error and ends with SystemExit when it cannot listen.
         raise OSError('could not listen on ' + host + ' port ' + str(port)) from None
     finally:
-        if announcing is not None:
-            announcing.cancel()
+        announcing.cancel()
 
 
 def serve_tools(name, tools, invoke=None, *, http=None):
     """Serve `tools` as the MCP server `name` until the transport ends. With `http` None the transport is standard
     input and output, which ends when the client closes the input. Otherwise `http` is a mapping of `host`, `port`,
-    `token` (None for no check) and, optionally, `path` (default `/mcp`) and `on_listening`, called with the URL once
-    the server listens; the server then speaks Streamable HTTP until the process gets SIGINT or SIGTERM."""
+    `token` (None for no check) and, optionally, `path` (default `/mcp`), `on_listening`, called with the URL once
+    the server listens, and `stopping`, a list a signal handler appends to: when it is not empty once the server
+    has taken the signals over, the server stops at once; the server then speaks Streamable HTTP until the process gets SIGINT or SIGTERM."""
     from mcp import MCPError
     from mcp.server import Server
     from mcp.server.stdio import stdio_server
@@ -92,7 +98,7 @@ def serve_tools(name, tools, invoke=None, *, http=None):
         asyncio.run(run())
     else:
         asyncio.run(_serve_http(server, http['host'], http['port'], http.get('token'), http.get('path', '/mcp'),
-                                http.get('on_listening')))
+                                http.get('on_listening'), http.get('stopping', [])))
 
 
 def main():

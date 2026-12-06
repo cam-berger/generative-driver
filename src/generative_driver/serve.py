@@ -183,6 +183,7 @@ def serve(package, binding, effects=(), *, home=None, transport='stdio', host='1
             for each in (signal.SIGINT, signal.SIGTERM):
                 signal.signal(each, lambda number, frame: stopping.append(number))
             http['on_listening'] = lambda url: _say('serving ' + url)
+            http['stopping'] = stopping
         elif os.name != 'nt':
             for each in (signal.SIGINT, signal.SIGTERM):
                 signal.signal(each, on_signal)

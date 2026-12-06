@@ -1,16 +1,63 @@
-"""Serve tools over MCP on standard input and output with the installed MCP SDK
-(docs/features/package-format/03-package.md, Behaviour 03-B13).
+"""Serve tools over MCP with the installed MCP SDK, on standard input and output or over Streamable HTTP
+(docs/features/package-format/03-package.md, Behaviour 03-B13; .scratch/serve-over-http/spec.md).
 
 `serve_tools` is the server of every tool the kit serves. Run as a module, this serves the generated tools of one
 reuse assignment, which it reaches through the configurator's gateway; `generative-driver serve` is the one way to
 serve a package to an agent."""
 import argparse
 import asyncio
+import hmac
 import json
 import threading
 
 
-def serve_tools(name, tools, invoke=None):
+def _bearer(app, token):
+    """`app` behind a check of `Authorization: Bearer <token>` on every HTTP request; a request without it is
+    answered 401 and never reaches the server. The lifespan of `app` passes through."""
+    expected = ('Bearer ' + token).encode('utf-8')
+
+    async def guarded(scope, receive, send):
+        if scope['type'] == 'http':
+            given = b''.join(value for key, value in scope['headers'] if key.lower() == b'authorization')
+            if not hmac.compare_digest(given, expected):
+                await send({'type': 'http.response.start', 'status': 401,
+                            'headers': [(b'content-type', b'text/plain; charset=utf-8'),
+                                        (b'www-authenticate', b'Bearer')]})
+                await send({'type': 'http.response.body', 'body': b'A bearer token is required\n'})
+                return
+        await app(scope, receive, send)
+    return guarded
+
+
+async def _serve_http(server, host, port, token, path, on_listening):
+    import uvicorn
+    app = server.streamable_http_app(streamable_http_path=path, host=host)
+    if token:
+        app = _bearer(app, token)
+    web = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level='warning', lifespan='on'))
+
+    async def announce():
+        while not web.started:
+            await asyncio.sleep(0.05)
+        bound = web.servers[0].sockets[0].getsockname()[1]
+        shown = '[' + host + ']' if ':' in host else host
+        on_listening('http://' + shown + ':' + str(bound) + path)
+    announcing = asyncio.ensure_future(announce()) if on_listening is not None else None
+    try:
+        await web.serve()
+    except SystemExit:
+        # uvicorn says why on standard error and ends with SystemExit when it cannot listen.
+        raise OSError('could not listen on ' + host + ' port ' + str(port)) from None
+    finally:
+        if announcing is not None:
+            announcing.cancel()
+
+
+def serve_tools(name, tools, invoke=None, *, http=None):
+    """Serve `tools` as the MCP server `name` until the transport ends. With `http` None the transport is standard
+    input and output, which ends when the client closes the input. Otherwise `http` is a mapping of `host`, `port`,
+    `token` (None for no check) and, optionally, `path` (default `/mcp`) and `on_listening`, called with the URL once
+    the server listens; the server then speaks Streamable HTTP until the process gets SIGINT or SIGTERM."""
     from mcp import MCPError
     from mcp.server import Server
     from mcp.server.stdio import stdio_server
@@ -41,7 +88,11 @@ def serve_tools(name, tools, invoke=None):
     async def run():
         async with stdio_server() as streams:
             await server.run(*streams, server.create_initialization_options())
-    asyncio.run(run())
+    if http is None:
+        asyncio.run(run())
+    else:
+        asyncio.run(_serve_http(server, http['host'], http['port'], http.get('token'), http.get('path', '/mcp'),
+                                http.get('on_listening')))
 
 
 def main():

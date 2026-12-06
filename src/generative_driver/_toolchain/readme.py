@@ -70,6 +70,29 @@ def _serve(model):
             '', install]
 
 
+def _clients(driver, model):
+    """Entries an MCP client can take as they are: Codex starts the command; Open WebUI connects to a URL."""
+    form = BINDINGS[model['channel']['type']][0]
+    return ['Codex starts the command itself. In `~/.codex/config.toml`, with the folder of this package for PACKAGE '
+            'and the operator\'s binding:', '',
+            '```toml',
+            f'[mcp_servers.{driver}]',
+            'command = "generative-driver"',
+            f"args = [\"serve\", \"PACKAGE\", \"--binding\", '{form}']",
+            'startup_timeout_sec = 30',
+            '```', '',
+            'The command opens its session before it answers, so allow it more than the default ten seconds to '
+            'start. Add `"--allow-effect", "<effect>"` to `args` for each effect above.', '',
+            'Open WebUI connects to a URL over Streamable HTTP. Start the command with a transport and a port:', '',
+            '```sh',
+            f"generative-driver serve PACKAGE --binding '{form}' --transport streamable-http --port 8000",
+            '```', '',
+            'and add the connection `http://127.0.0.1:8000/mcp` of the type MCP (Streamable HTTP) under Admin '
+            'Settings, Integrations, External Tool Servers. From Open WebUI in Docker, the address is '
+            '`http://host.docker.internal:8000/mcp`, and the command needs `--host 0.0.0.0 --token-env NAME`, where '
+            'the environment variable NAME holds a bearer token that the connection sends with the auth Bearer.']
+
+
 def _tested(model, probe):
     rows = ['| Operation | Status | Samples attempted / passed / failed | Evidence | Parameters |',
             '| --- | --- | --- | --- | --- |']
@@ -93,6 +116,7 @@ def render_readme(drivers, evidence):
         '# ' + (model['device']['name'] or driver), '',
         '## Operations', '', *_operations(model), '',
         '## Serve', '', *_serve(model), '',
+        '## Use from an MCP client', '', *_clients(driver, model), '',
         '## Tested', '',
         f"The evidence is one probe record of the operation {probe['operation']}, "
         f"of the kind {probe['evidence_kind']}.",

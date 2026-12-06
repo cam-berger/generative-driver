@@ -124,7 +124,7 @@ A run emits a package: five files of data that the installed tool runs. One comm
 generative-driver serve PACKAGE --binding '{"host": "127.0.0.1", "port": 12345}'
 ```
 
-The binding above is an example. The package's `README.md` gives the form of the binding for its channel, and its `mcp.json` holds the entry for an MCP client. Reads need no flag. Add `--allow-effect write`, `--allow-effect actuate` or `--allow-effect reset` for each other effect the agent may use. From a checkout, write `uv run generative-driver` or `python -m generative_driver` in place of `generative-driver`. The [extension guide](extending-drivers-and-mcp.md#serve-a-package) describes the command.
+The binding above is an example. The package's `README.md` gives the form of the binding for its channel, and its `mcp.json` holds the entry for an MCP client. Reads need no flag. Add `--allow-effect write`, `--allow-effect actuate` or `--allow-effect reset` for each other effect the agent may use. From a checkout, write `uv run generative-driver` or `python -m generative_driver` in place of `generative-driver`. Add `--transport streamable-http --port 8000` for a client that connects to a URL, such as Open WebUI. The [extension guide](extending-drivers-and-mcp.md#serve-a-package) describes the command and gives the entries for Codex and Open WebUI.
 
 The command opens a managed session, in which the configurator holds the device for this package, and writes the session's id to standard error. It closes the session when it ends. In two cases the session stays open and keeps the binding:
 

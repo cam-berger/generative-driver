@@ -22,14 +22,17 @@ opted in, as for `acquire_register_sweep`; the spec lists this as an open point.
   one is a read function, and it needs no effect grant.
 - C2. On a device that keeps the standard, `protocol-conformance/1` lists each request with what was expected and what
   was observed, and no departure. It records the latency of the identity reply.
-- C3. A device that answers a frame whose CRC is inverted: a departure. It is the one that matters most, since that
-  device would also accept a corrupted write.
+- C3. A device that answers a frame whose CRC is inverted: a departure. It is the one that matters most: a device that
+  does not check a read's CRC may not check a write's either. The record states the departure and no more, since a read
+  cannot show how the device treats a write.
 - C4. A device that stays silent for function 17 or for function 43 with `mei` 14: a departure, and the answer `silent`
   is offered for the behaviour table.
 - C5. A device that refuses the first or the last address of a declared range: a departure that names the range, and an
   open question for ground, because the documents and the device disagree about what exists.
 - C6. With the opt-in, a device that returns data just outside a declared range: a departure that names the address.
-  Without the opt-in those requests are not sent, and the record says so.
+  Without the opt-in those requests are not sent, and the record says so. A side with no address (below 0 or above
+  65535) or inside another declared range is not asked either, and the record says which. The tool's requests are the
+  kit's own and pass the range refusal that binds the model's steps (spec interface 1).
 - C7. The record is an artifact of the probe handoff, hashed and bound to the model that wrote it. The handoff's
   configurator check `conformance` reads `recorded`, `not_run` or the number of departures; `not_run` is an open
   question and stops nothing.

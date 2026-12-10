@@ -24,7 +24,8 @@ write, `data_hex` is empty and the kit builds the echo.
   reply. The positive reply passes at every chunk size.
 - K3. For a step with `expect`, a reply whose pinned data is changed and whose CRC is recomputed is refused. For a step
   without `expect`, `unrelated` is not applicable, and the result holds `undiscriminated: ["address"]` once for the
-  channel.
+  channel. The same holds for the bytes a `prefix_hex` leaves unpinned: a reply that keeps the pinned prefix and changes
+  the rest is accepted, as it must be, and the result holds the statement.
 - K4. `behaviour_check` reads `rejects` from a row whose replies hold `{"exception": 2}` and `silent` from a row with no
   reply. Both exception rows of the experiment are implemented.
 - K5. `{"hex": ...}` for a `modbus` step is refused, naming the two forms.

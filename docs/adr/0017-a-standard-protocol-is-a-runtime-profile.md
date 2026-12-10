@@ -44,15 +44,18 @@ state sequencing" (`docs/support.md`).
    code and the shapes of its request and reply) and is never a `read`.
 4. **The link belongs to the binding.** The unit address, baud rate, parity and stop bits are defaults in the model that
    the binding may override. Before each request the profile discards pending input, waits for the standard's idle gap
-   and sends the frame in one write. A request the standard defines as a read may be repeated after silence or an
-   invalid reply, up to a count the link states, with every try in the transcript. A write is never repeated (ADR 0011).
+   and sends the frame in one write. After a try that got no valid reply it listens through a second deadline and
+   discards what arrives, because a late reply carries nothing that tells it from the next one. A read request of a
+   `read` operation may be repeated after silence or an invalid reply, up to a count the link states, with every try in
+   the transcript. No request of a `write` or `actuate` operation is repeated, whatever its function code (ADR 0011).
    Unit 0, the broadcast address, is refused.
 5. **Conformance is measured on each device.** A fixed set of read requests, chosen by the kit and not by a worker, runs
    on each device at probe, and what the device did is kept with the probe handoff. A departure from the standard is a
    fact about the device, stated as rows of the behaviour table and never assumed away.
 6. **The model carries the device's dictionary.** Decoders and TX formats gain a word order for values that span
    registers, and a 64-bit float. A channel may list the address ranges each table serves, and the profile then refuses
-   a request outside them before any I/O. These, the profile field and the step join `interface-model/8` (ADR 0015).
+   a model's request outside them before any I/O. These, the profile field and the step join `interface-model/8` (ADR
+   0015).
 7. **The inventory of a register-map device is its register map.** One row per item: table, **wire address** (the number
    sent in the request, counted from zero), count, type, word order, scale, unit, access and source, with the source's
    own notation and the rule that converts it to a wire address. From documents it is written in device-first
@@ -68,7 +71,7 @@ state sequencing" (`docs/support.md`).
    | Anchor | What the configurator holds | What it confirms |
    | --- | --- | --- |
    | `reference` | An instrument reading of the same unit that agreed within the mission's tolerance | The value: item, encoding, scale and unit |
-   | `pinned` | A live reply that met an expectation the model stated before the device first answered that request | The item and its byte layout, for an item that is constant |
+   | `pinned` | A live reply that met the bytes and the decoded value the model stated before the device first answered that request | The item and the value its decoder gives, for an item that is constant; the unit stays the document's |
    | `readback` | An `agreed` row whose effect read back through this output | That the output reads what the write changes; a scale or word order wrong in both still agrees |
    | `none` | A well-formed reply | Nothing about the meaning |
 
@@ -111,9 +114,9 @@ state sequencing" (`docs/support.md`).
   deleted: that family shipped a conversion module a worker wrote, and a profile is the installed tool's own code.
 - Conflicts with accepted text, each amended only as stated here: ADR 0009's last sentence ("A run on a supplied device
   always has an image"); the client interface's rule that `device`, `firmware` and `mission` come together;
-  `INTERFACE_MODEL.md`'s "automatic reconnect/retry" among unsupported features, for reads on a profile channel; and the
-  engine's rule that an identity read pins data, since a device with no constant item is identified by its unit address
-  alone, and its model must say so.
+  `INTERFACE_MODEL.md`'s "automatic reconnect/retry" among unsupported features, for the reads of a `read` operation on
+  a profile channel; and the engine's rule that an identity read pins data, since a device with no constant item is
+  identified by its unit address alone, and its model must say so.
 - Decisions 9 and 10 need no profile and apply to every channel. They can be accepted without decisions 1 to 8, and
   those without them.
 - Amends proposed records: ADR 0015 (format 8 gains the items of decisions 1, 2 and 6; `.scratch/interface-model-8`

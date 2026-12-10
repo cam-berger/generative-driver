@@ -3,9 +3,9 @@
 Status: needs-triage
 Blocked by: ADR 0017 accepted; `.scratch/honest-ledger` 02
 
-Seams: configurator (`_self_evidence`, `_emitted_ledger`, `_device_diff`, stage notes, the record of a device dispatch),
-`supplied/instrument_evidence`, `DEVICE_FIRST.md`, `INTERFACE_MODEL.md` (the code `not_confirmed_on_device`), client
-interface (`coverage`), `CONTEXT.md` (Anchor).
+Seams: runtime (`engine.validate_model`), configurator (`_self_evidence`, `_emitted_ledger`, `_device_diff`, stage
+notes, the record of a device dispatch), `supplied/instrument_evidence`, `DEVICE_FIRST.md`, `INTERFACE_MODEL.md` (the
+code `not_confirmed_on_device`), client interface (`coverage`), `CONTEXT.md` (Anchor).
 
 ## What to build
 
@@ -19,13 +19,16 @@ fifth anchor.
 
 ## Behaviours to test first
 
-`tests/test_configurator.py` and `tests/test_behaviour_ledger.py`, scripted workers:
+`tests/test_configurator.py` and `tests/test_behaviour_ledger.py`, scripted workers; N14 in
+`tests/test_driver_contract.py`:
 
 - N1. An output that names an instrument, compared within the mission's tolerance on a live call: `reference`.
-- N2. An output decoded only from bytes a step's `expect` pins, where the run's first live exchange with that request
-  already ran under that `expect` and succeeded: `pinned`.
-- N3. The same output where an earlier live exchange sent that request without the `expect`, or failed under it: `none`.
-  The record of a dispatch holds the expectation each exchange ran under, so the order can be read back.
+- N2. An output decoded only from bytes a step's `expect` pins, with its value stated as an `enum` or as bounds no
+  further apart than one hundredth of the larger one's magnitude, where the run's first live exchange with that request
+  already ran under both and succeeded: `pinned`.
+- N3. The same output where an earlier live exchange sent that request without the `expect` or without the stated value,
+  or failed under them: `none`. The record of a dispatch holds the expectation and the value rule each exchange ran
+  under, so the order can be read back.
 - N4. An output through which an `agreed` row's effect was read back: `readback`.
 - N5. Any other output: `none`. Of several anchors the strongest stands, in the order `reference`, `pinned`, `readback`,
   `none`.
@@ -41,3 +44,8 @@ fifth anchor.
   is.
 - N11. The notes name a confirmed output that still carries the uncertainty.
 - N12. A run with firmware starts no repair for a missing uncertainty.
+- N13. An output whose bytes are pinned and whose value is not stated, or is stated with wider bounds, or whose pinned
+  bytes are all `00` or all `ff`: `none`.
+- N14. `validate_model` refuses a model whose pinned bytes decode outside the output's `value` rule, naming the output.
+  A float pinned as `41ac0000` and stated as 21.5, decoded with `word_swap` set, gives 2.36e-41 and is refused before
+  any I/O.

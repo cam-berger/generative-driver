@@ -18,16 +18,22 @@ physical device took part. The [research note](../../../docs/research/2026-12-10
 ## Run it again
 
 ```sh
-python -m venv venv && ./venv/bin/pip install pymodbus==3.16.3 pyserial
-./venv/bin/python slave.py 15020 &                      # the simulated device; stop it afterwards
+python -m venv .venv && ./.venv/bin/pip install pymodbus==3.16.3 pyserial
 export PYTHONPATH=../../../src
-./venv/bin/python oracle.py 15020
-./venv/bin/python make_model.py model
-./venv/bin/python run_engine.py model 15020
-./venv/bin/python run_checks.py model replies.json
-./venv/bin/python toy_dataonly.py
-./venv/bin/python followup_checks.py model replies.json
+./.venv/bin/python make_model.py model
+./.venv/bin/python slave.py 15020 & SLAVE=$!            # the simulated device, on a port nothing else listens on
+sleep 2 && kill -0 $SLAVE &&                            # go on only while it runs,
+./.venv/bin/python oracle.py 15020 &&                   # and only once an independent client has read it
+./.venv/bin/python run_engine.py model 15020
+kill $SLAVE
+./.venv/bin/python run_checks.py model replies.json     # the rest needs no device
+./.venv/bin/python toy_dataonly.py
+./.venv/bin/python followup_checks.py model replies.json
 ```
+
+If the port is taken, the simulated device exits and the two device commands do not run. The engine verifies the model's
+identity before each operation, so a listener that is not the simulated device would receive the identity read and no
+write.
 
 Run again from this folder on 2026-12-10: the output equalled `results.txt` in every line but the timings, and
 `make_model.py` wrote `model/model.json` byte for byte.

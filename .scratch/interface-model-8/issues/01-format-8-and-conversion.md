@@ -1,7 +1,7 @@
 # Read format 8 and convert format 7
 
 Status: needs-triage
-Blocked by: ADR 0015 accepted
+Blocked by: ADR 0015 accepted, or ADR 0017 accepted
 
 Seams: runtime (`engine.validate_model`, `behaviour.validate_table`, `package`).
 
@@ -17,4 +17,5 @@ Seams: runtime (`engine.validate_model`, `behaviour.validate_table`, `package`).
 
 - 2026-12-10, planning agent: ADR 0017 (Proposed) adds to format 8 a channel field `protocol`, a `modbus` step,
   `word_swap` on decoders and TX parts, a `float64` decoder and 64-bit TX formats (`.scratch/modbus-rtu/spec.md`,
-  interfaces 1, 2 and 4). This ticket can then start when either ADR 0015 or ADR 0017 is accepted.
+  interfaces 1, 2 and 4). This ticket can then start when either ADR 0015 or ADR 0017 is accepted; its `Blocked by:`
+  line and the spec's status say the same.

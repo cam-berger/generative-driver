@@ -1,6 +1,6 @@
 # Interface model 8 and behaviour table 2
 
-Status: needs-triage (until ADR 0015 is accepted)
+Status: needs-triage (until ADR 0015 is accepted; ticket 01 can also start once ADR 0017 is accepted)
 
 Implements [ADR 0015](../../docs/adr/0015-interface-model-8.md). Seams: runtime (engine, transports, qualify,
 behaviour), configurator (ledger, dispatch outcome), interpret briefs and `INTERFACE_MODEL.md`.

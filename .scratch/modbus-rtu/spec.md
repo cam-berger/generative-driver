@@ -28,11 +28,12 @@ toolchain (acquire, interpret and device-first briefs), client interface.
 1. **Channel protocol.** A `uart` or `tcp` channel may hold `"protocol": {"profile": "modbus-rtu/1", "unit": 1,
    "ranges": {"holding": [[0, 20]]}, "functions": {}, "read_retries": 0}`. `profile` and `unit` (1 to 247) are required.
    `ranges` lists, for a table, the `[first, count]` ranges the documents or the firmware say exist; when a table has
-   ranges, a request outside them is refused before any I/O. `validate_model` refuses a profile the runtime does not
-   hold, naming it and the profiles it holds. A profile channel takes `modbus` and `delay` steps only: an `exchange`
-   step there could send a write the effect check never sees. A device that does not keep the standard's frame uses a
-   channel without a profile, as today. On `tcp` the same frames travel over the stream (an emulated UART, a serial
-   server); that is not Modbus TCP.
+   ranges, a `modbus` step outside them is refused before any I/O. The refusal binds the model's steps, not the kit's
+   own requests of interfaces 7 and 9. `validate_model` refuses a profile the runtime does not hold, naming it and the
+   profiles it holds. A profile channel takes `modbus` and `delay` steps only: an `exchange` step there could send a
+   write the effect check never sees. A device that does not keep the standard's frame uses a channel without a profile,
+   as today. On `tcp` the same frames travel over the stream (an emulated UART, a serial server); that is not Modbus
+   TCP.
 2. **The `modbus` step.** `{"op": "modbus", "function": 3, "address": 2, "quantity": 1, "timeout_ms": 1000, "capture":
    "r", "expect": {"equals_hex": "1234"}}`.
    - Functions of `/1`: reads 1, 2, 3 and 4 (`address`, `quantity`); writes 5 (`address`, `value` of 0 or 1), 6
@@ -51,7 +52,8 @@ toolchain (acquire, interpret and device-first briefs), client interface.
      `expect` (`equals_hex`, `prefix_hex`) is over the capture. `reject_prefix_hex` has no use here.
    - A transcript entry holds the whole frames as `tx_hex` and `rx_hex`, and `modbus: {function, address, quantity}`. An
      exception adds `device_rejected: true` and `exception`, and the call ends as a rejection does today, so `answer_of`
-     reads `rejects`. A deadline with nothing received reads `silent`, as today.
+     reads `rejects`. A deadline with nothing received, and nothing in the listening that follows it (interface 5),
+     reads `silent`.
    - Identity is a `read` operation of `modbus` steps. It pins data with `expect` where the device holds a constant
      item. Where the device holds none, the operation carries the uncertainty `identity_by_address`, and only then is an
      identity step without `expect` accepted; the tools of every `write` and `actuate` operation repeat the warning.
@@ -78,20 +80,28 @@ toolchain (acquire, interpret and device-first briefs), client interface.
    default; a `tcp` binding takes `unit`, `read_retries` and `idle_gap_ms`. `binding_identity` ignores `link`, so the
    lease stays the port. Before each request the profile reads and discards pending input (kept in the transcript as
    `discarded_hex`), waits until the line has been idle for the larger of 3.5 character times and 1.75 ms (or
-   `idle_gap_ms`, if larger), and sends the frame in one write. A request of a read function is repeated after silence
-   or an `integrity` or `protocol` error, at most `read_retries` times (0 to 3, default 0), each try a transcript entry;
-   `silent` needs every try silent. A write or a declared function is never repeated. `rts` (`high_on_send`,
-   `low_on_send`) uses the serial library's RS-485 mode where the platform has one, never a toggle from user space. With
-   `local_echo`, the profile reads back exactly the bytes it sent before the reply; other bytes are a `protocol` error.
-   Unit 0 is refused in the model and in the binding.
+   `idle_gap_ms`, if larger), and sends the frame in one write. After a try that ended without a valid reply, the
+   profile listens for a further `timeout_ms` and discards what arrives, kept in the entry as `late_hex`, before it
+   sends anything else or returns: a reply carries no transaction number, so one that comes late would be read as the
+   reply to the next request of the same shape. A reply accepted on a later try is followed by the same listening, since
+   it may answer an earlier try and leave another on the way. This bounds the lateness the profile tolerates at one
+   further deadline and does not remove the case: the identity read that opens every call refuses a late reply where it
+   pins data, and the statement of interface 6 covers the rest. A request of a read function in an operation labelled
+   `read` is repeated after silence or an `integrity` or `protocol` error, at most `read_retries` times (0 to 3, default
+   0), each try a transcript entry. `silent` needs every try silent through its listening; a try with `late_hex` is a
+   `timeout`, since the device answered. A write, a declared function and every request of an operation labelled `write`
+   or `actuate` are sent once: a read that changes the device is labelled so (interface 3), and repeating it would
+   repeat its effect. `rts` (`high_on_send`, `low_on_send`) uses the serial library's RS-485 mode where the platform has
+   one, never a toggle from user space. With `local_echo`, the profile reads back exactly the bytes it sent before the
+   reply; other bytes are a `protocol` error. Unit 0 is refused in the model and in the binding.
 6. **Checks.** In `replies.json` and in a row's `replies`, a `modbus` step's reply is `{"data_hex": ...}`,
    `{"exception": code}` or silence, and the kit builds the frames. The qualifier's faults for a `modbus` step are an
    exception reply, another unit, another function code, a wrong byte count, a bad CRC, a truncated reply and split
    delivery. It decodes `data_hex` for stable outputs. A step with `expect` is also tested with its pinned data changed.
-   `unrelated` does not apply to a step without `expect`, because a register read's reply names neither its address nor
-   its request: the result holds `undiscriminated: ["address"]` once for the channel, and the driver states that a stale
-   reply of the same shape would be decoded. `behaviour_check` reads `rejects` from an exception reply and `silent` from
-   silence.
+   `unrelated` does not apply to bytes no `expect` pins, because a register read's reply names neither its address nor
+   its request. Where a read step has such bytes, with no `expect` or with one that pins part of its data, the result
+   holds `undiscriminated: ["address"]` once for the channel, and the driver states that a stale reply of the same shape
+   would be decoded for them. `behaviour_check` reads `rejects` from an exception reply and `silent` from silence.
 7. **Conformance record.** A read-only tool, `modbus_conformance`, offered at probe and in device-first interpretation.
    The kit fixes its requests from the model's channel; a worker chooses when it runs and nothing else.
 
@@ -101,14 +111,16 @@ toolchain (acquire, interpret and device-first briefs), client interface.
    | The same frame with its CRC inverted | Silence until the step's deadline |
    | Function 17, and function 43 with `mei` 14 | A valid reply or exception 01 |
    | For each declared range, one item at its first and at its last address | Data |
-   | With the operator's opt-in, for each declared range, one item just below and just above it, where no other range lies | Exception 02 |
+   | With the operator's opt-in, for each declared range, one item just below and just above it, where that address exists (0 to 65535) and no other range holds it | Exception 02 |
 
    The result, `protocol-conformance/1`, lists each request with what was expected and observed and names the
-   departures. It is an artifact of the probe handoff, hashed and bound to the model that wrote it as a probe record is,
-   and the handoff's configurator check says `recorded`, `not_run` or the number of departures. A package's five files
-   stay as they are, so a departure reaches a package's reader only where the model states it as a caveat. A departure
-   is no defect of the model. The behaviour table states what the device does, such as `silent` for a function it does
-   not serve.
+   departures. It also names each request it did not send and why: no opt-in, no such address, or an address inside
+   another range. The tool's requests are the kit's own, so the range refusal of interface 1 does not apply to them. It
+   is an artifact of the probe handoff, hashed and bound to the model that wrote it as a probe record is, and the
+   handoff's configurator check says `recorded`, `not_run` or the number of departures. A package's five files stay as
+   they are, so a departure reaches a package's reader only where the model states it as a caveat. A departure is no
+   defect of the model. The behaviour table states what the device does, such as `silent` for a function it does not
+   serve.
 8. **Register map.** `registers.json`, `register-map/1`: `{"limits": {"registers_per_read", "source"}, "items":
    [{"name", "table", "address", "count", "type", "byteorder", "word_swap", "scale", "unit", "access", "hazard",
    "notation": {"as_written", "rule"}, "source"}]}`. Addresses are wire addresses. `notation` keeps what the source
@@ -137,16 +149,21 @@ toolchain (acquire, interpret and device-first briefs), client interface.
    `protocols.json` gains `modbus-rtu`, with pinned sources of the two standards for `acquire_protocol_spec`.
 10. **Anchors.** The configurator computes, for each `operation.output`, the strongest of `reference`, `pinned`,
     `readback` and `none`, from its own records and never from a worker's report. `reference`: an instrument comparison
-    of `supplied/instrument_evidence` that agreed. `pinned`: the run's first live exchange with that request already ran
-    under a step `expect` that covers every byte the output decodes, and it succeeded. An `expect` written after the
-    device had answered that request anchors nothing, since the device's own reply would then confirm itself.
-    `readback`: an `agreed` row report with an effect that read back through the output. `coverage` gains `outputs` (the
-    anchor of each) and `outputs_unconfirmed` (those with neither `reference` nor `pinned`). The stage notes name the
-    unconfirmed outputs as one open question for ground. In device-first interpretation the brief asks for the
-    uncertainty `not_confirmed_on_device` on each output whose bytes no `expect` pins, as it asks for `not_exercised` on
-    a write today, and the tool renders it as a `Warning:` line. When ground is observed in such a run, an unconfirmed
-    output without it is one `anchor` entry of the device diff: it starts a repair once and is then an open question, as
-    a behaviour defect is. The notes also name a confirmed output that still carries it.
+    of `supplied/instrument_evidence` that agreed. `pinned`: a step `expect` covers every byte the output decodes, the
+    output states the value those bytes stand for as a `value` rule (an `enum`, or bounds no further apart than one
+    hundredth of the larger one's magnitude), and the run's first live exchange with that request already ran under both
+    and succeeded. Validation refuses a model whose pinned bytes decode outside that rule, so a decoder with the wrong
+    word order or scale fails before any I/O, and the engine checks every reading against the rule as it does today.
+    Bytes that are all `00` or all `ff` pin nothing, since a register nobody set reads the same. An `expect` or a rule
+    written after the device had answered that request anchors nothing, since the device's own reply would then confirm
+    itself. A pin confirms the item and the value its decoder gives; the unit stays the document's. `readback`: an
+    `agreed` row report with an effect that read back through the output. `coverage` gains `outputs` (the anchor of
+    each) and `outputs_unconfirmed` (those with neither `reference` nor `pinned`). The stage notes name the unconfirmed
+    outputs as one open question for ground. In device-first interpretation the brief asks for the uncertainty
+    `not_confirmed_on_device` on each output it does not pin in this way, as it asks for `not_exercised` on a write
+    today, and the tool renders it as a `Warning:` line. When ground is observed in such a run, an unconfirmed output
+    without it is one `anchor` entry of the device diff: it starts a repair once and is then an open question, as a
+    behaviour defect is. The notes also name a confirmed output that still carries it.
 11. **Start from documents.** `start` accepts `documents`, a list of `{path, sha256}`, with `device` and `mission`, and
     with or without `firmware`. Without `firmware` the descriptor holds no `firmware_sha256`. The service hashes each
     document as it hashes the firmware. Without `firmware`, interpretation runs device first with the documents laid out
@@ -212,9 +229,10 @@ a corpus entry that needs it.
 - Whether the operator of a generic run may state a reading, such as a handheld meter's value, as a reference. Without
   one, a measurement read from real hardware has no anchor, because instrument readings come only from a supplied
   device's control endpoint.
-- Whether a value inside a range the mission states is a fifth anchor. It would catch a scale wrong by ten and most
-  wrong word orders at no cost in hardware. A range that contains zero would not catch the word-swapped float of the
-  experiment, which decodes to 2.36e-41.
+- Whether an output whose `value` rule is a range the mission states gets a fifth anchor. The engine already refuses a
+  reading outside the rule, so the check costs no hardware, and it would catch a scale wrong by ten and most wrong word
+  orders. A range that contains zero would not catch the word-swapped float of the experiment, which decodes to
+  2.36e-41.
 - Whether a model written from firmware needs the warning of interface 10 as well. This spec asks for it in device-first
   interpretation only.
 - Whether the device generator can emit Modbus slaves with random register maps. If it can, a cell can be drawn and not

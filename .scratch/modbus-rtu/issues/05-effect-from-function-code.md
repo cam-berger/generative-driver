@@ -17,7 +17,7 @@ function code the profile does not know is stated as data and is never a read.
 - E1. `validate_model` refuses a `read` operation that holds function 5, 6, 15 or 16, naming the step. The same steps in
   a `write` or `actuate` operation are accepted.
 - E2. An operation of read functions alone may be labelled `write` or `actuate`, as a read that changes the device must
-  be.
+  be. Its requests are then sent once whatever `read_retries` says (ticket 09, B6).
 - E3. A step with a function code that is neither one of `/1` nor declared in the channel is refused by name.
 - E4. A declared function (66, with a request of at most four bytes and a reply of four) is accepted only in a `write`
   or `actuate` operation. Its request is unit, function code, `data` and CRC, its reply is read by the declared length,

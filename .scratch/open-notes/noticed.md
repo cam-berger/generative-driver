@@ -70,7 +70,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   log gets no traceback for it. (kit-fixes)
 - `agents.py:277`: a run's `runtime_version` is read from `config.get('version')`, and so is the executor's version at
   `configurator.py:1504`. `configure` never writes that key, so no run records its runtime's version. (kit-fixes)
-- `agents.py:397`: a line a worker writes to standard error is saved but not passed on as an event, so
+- `agents.py:398`: a line a worker writes to standard error is saved but not passed on as an event, so
   `status.worker` shows no sign of life for a worker that writes only there. (kit-fixes)
 - `cli.py:83`: `setup` prints a raw traceback when the output folder holds something it did not generate
   (`ValueError`). A one-line message would tell the user what to do. (kit-fixes)
@@ -161,11 +161,11 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `setup.py:42`: `configure` reads `config.json` with `read_text()`, no encoding, and raises `JSONDecodeError` when it
   is not valid JSON. `doctor` names such a file, but the user must fix or remove it by hand. (kit-fixes,
   stm32-acquire)
-- `setup.py:57`, `:108` and `:266`: three copies of the same atomic JSON write, in `configure`, `configure_program`
+- `setup.py:57`, `:107` and `:265`: three copies of the same atomic JSON write, in `configure`, `configure_program`
   and `_record`. (kit-fixes, stm32-acquire)
-- `setup.py:291`: the result keys `build`, `replaced` and `replaced_build` are in double quotes, where `STANDARDS.md`
+- `setup.py:290`: the result keys `build`, `replaced` and `replaced_build` are in double quotes, where `STANDARDS.md`
   asks for single quotes. (kit-fixes)
-- `setup.py:458`: `doctor` takes `platform.platform()`, which on macOS runs `uname -p` and `file -b` from `PATH`: two
+- `setup.py:457`: `doctor` takes `platform.platform()`, which on macOS runs `uname -p` and `file -b` from `PATH`: two
   programs the operator did not configure, whose answer can change with `PATH`. (kit-fixes, stm32-acquire)
 - `supplied/_files.py:1`: the file holds two things, the finder of an artifact in a handoff and the writer of a
   stage's JSON files, against one responsibility per file. (untangle)
@@ -202,8 +202,8 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   reads come from ST's command-line page for version 2.23.0 and from the stand-in. A first read of a real chip is the
   operator's to run. (stm32-acquire)
 - `tests/test_checkout.py:11`: the skip reason says "checkout contract". (untangle)
-- `tests/test_cli.py`: ten child launches of `python -m generative_driver` get the inherited environment, not that of
-  `tests/package_env.py` (`:51`, `:87`, `:90`, `:107`, `:121`, `:152`, `:167`, `:204`, `:219` and `:228`).
+- `tests/test_cli.py` (`:51`, `:87`, `:90`, `:107`, `:121`, `:152`, `:167`, `:204`, `:219` and `:228`): ten child
+  launches of `python -m generative_driver` get the inherited environment, not that of `tests/package_env.py`.
   (kit-fixes)
 - `tests/test_client_calls.py:250` and `tests/test_supplied_runs.py:1135` wait until `status` leaves `queued` and
   `running` without waiting for `stopping` to be false. A benchmark test once failed on Windows after such a wait.
@@ -228,7 +228,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   (static-path-removal)
 - `tests/test_owner_generated_integration.py`: five of the Controllers it makes are never closed (`:19`, `:66`,
   `:121`, `:214`, `:307`). (dispatch-outcome)
-- `tests/test_package_child.py:120`: `StartedOneWayTests` asserts that `serial` is not in `sys.modules`, but removes
+- `tests/test_package_child.py:122`: `StartedOneWayTests` asserts that `serial` is not in `sys.modules`, but removes
   the module only after each test. In a run of the whole suite in one process with pyserial installed,
   `tests/test_cli.py` imports it first, and the class's first test fails; alone it passes. No hosted job installs
   pyserial. (unobserved-conditions)

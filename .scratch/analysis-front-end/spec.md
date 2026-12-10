@@ -7,6 +7,10 @@ decision record) only gains fields. Seams: configurator (kit analysis), toolchai
 
 ## Problem
 
+This is the tree as found on 2026-12-03, when the work was planned. Ticket 02's entry in
+[resolved work](../resolved.md#analysis-front-end-ticket-02) and the `Done:` line of each open ticket say what has
+changed since.
+
 The kit analysis decides how to load an image in `kit_analysis._decide`:
 
 - **Raw images** must be Cortex-M with a decisive vector table at file offset 0 (`_raw`). Anything else is
@@ -19,8 +23,8 @@ The kit analysis decides how to load an image in `kit_analysis._decide`:
   only in the first 64 KiB (`SCAN_LIMIT`), and the second program is never seeded.
 - **File formats.** Only raw bytes and ELF are read. Intel HEX, Motorola S-record and UF2, the usual distribution
   formats for AVR, PIC and many vendor tools, are not.
-- **Machines.** `ELF_LANGUAGES` maps ARM, AArch64 and Xtensa only. AVR (83) and MSP430 (105) are absent; RISC-V came
-  with the esp-riscv-images workstream (`.scratch/resolved.md`).
+- **Machines.** `ELF_LANGUAGES` mapped ARM, AArch64 and Xtensa only. It now maps RISC-V too, which came with the
+  esp-riscv-images workstream (`.scratch/resolved.md`), and AVR (83) and MSP430 (105), from ticket 04.
 - **Peripherals** are unnamed: without an SVD file a worker sees `DAT_40013804`, not `USART1.DR`.
 
 ## Terms

@@ -138,7 +138,7 @@ def row_call(model, table, operation, parameters, identifier, read, send):
     call says nothing about the named row: `mark` is None, `predicted_by` names the candidate rows that explain the
     device, and `unobserved` lists each condition the device could not show, the candidate rows' included, in table
     order, as `{row, unobservable}` or `{row, observation, error}`. A difference that no candidate row explains is
-    still `differed` (`.scratch/unobserved-conditions/spec.md`, decision of the user, 2026-11-30)."""
+    still `differed` (unobserved-conditions in `.scratch/resolved.md`, decision of the user, 2026-11-30)."""
     listed, defects = listed_rows(model, table)
     refused = lambda reason: (None, {'id': identifier, 'refused': reason})
     owner = next((name for name, rows in listed.items() if any(row['id'] == identifier for row in rows)), None)

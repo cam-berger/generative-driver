@@ -3,7 +3,7 @@
 A run's `binding` may hold `debug_probe`: an ST-LINK probe, through which the acquire worker reads an STM32's firmware
 with `acquire_stm32_flash`. The operator owns that connection: the program's command comes from the home's
 configuration and the probe from the binding, never from a worker (Feature 01 of the stm32-acquire Run,
-docs/features/stm32-acquire/01-stm32-flash-read.md).
+`.scratch/resolved.md`).
 """
 import re
 from pathlib import Path

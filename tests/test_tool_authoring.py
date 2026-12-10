@@ -90,7 +90,7 @@ class ToolAuthoringTests(unittest.TestCase):
 
 
 class ManagedDriverTests(unittest.TestCase):
-    """The SDK on a package of format 3 (docs/features/package-format/03-package.md, Behaviour 03-B14)."""
+    """The SDK on a package of format 3 (the package-format Run, Behaviour 03-B14, in `.scratch/resolved.md`)."""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)

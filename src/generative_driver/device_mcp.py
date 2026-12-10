@@ -1,5 +1,5 @@
 """Serve tools over MCP on standard input and output with the installed MCP SDK
-(docs/features/package-format/03-package.md, Behaviour 03-B13).
+(the package-format Run, Behaviour 03-B13, in `.scratch/resolved.md`).
 
 `serve_tools` is the server of every tool the kit serves. Run as a module, this serves the generated tools of one
 reuse assignment, which it reaches through the configurator's gateway; `generative-driver serve` is the one way to

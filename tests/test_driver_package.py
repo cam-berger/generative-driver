@@ -2,7 +2,7 @@
 
 Packages are emitted here from invented models with replayed evidence; the device is the smoke's stand-in device on a
 localhost port. Nothing here is physical evidence. The tests of a package's own copy of the runtime went with that
-copy: a package holds data and no code (docs/features/package-format/03-package.md), and what its uses run on is
+copy: a package holds data and no code (docs/adr/0010-a-package-is-data-in-one-format.md), and what its uses run on is
 shown in `tests/test_package_child.py`."""
 import copy
 import hashlib

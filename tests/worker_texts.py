@@ -2,8 +2,8 @@
 
 The interface model is the one statement of a driver, in one format, and workers get one document for it
 (docs/adr/0010-a-package-is-data-in-one-format.md, decision 3). A package holds data and no code
-(docs/features/package-format/03-package.md, Behaviour 03-B16). This file names that document and the words no text a
-worker gets may still hold.
+(the package-format Run, Behaviour 03-B16, in `.scratch/resolved.md`). This file names that document and the words
+no text a worker gets may still hold.
 """
 import re
 from pathlib import Path
@@ -17,7 +17,7 @@ GONE = re.compile(r"REFERENCE\.md|package reference|python -m driver|package's (
                   r'|runtime_current|mcp-tools\.json|protocol\.json|manifest\.sha256|driver/model\.json'
                   r'|driver/__main__')
 # The interpretation path that wrote a static description and no driver: its skill, its three tools and its format
-# (docs/features/static-path-removal/01-static-path-removal.md, Behaviour 01-B6).
+# (the static-path-removal Run, Behaviour 01-B6, in `.scratch/resolved.md`).
 STATIC = re.compile(r'interpret-firmware-binary|firmware_(?:prepare|collect|validate)|interface-model/2\b'
                     r'|[Ss]chema[ -]2\b')
 # What BRIEF.md of each front end asks of the worker's model.

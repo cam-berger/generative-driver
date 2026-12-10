@@ -1,5 +1,5 @@
 """Every use of a package runs the installed runtime over the package's data, in a child process started one way
-(docs/features/package-format/03-package.md, Behaviour 03-B4).
+(the package-format Run, Behaviour 03-B4, in `.scratch/resolved.md`).
 
 The serial port here is a stand-in module named `serial` on the import path of the test process, which starts the
 child: it records each process that imports it and answers the invented model's two requests. No port is opened and

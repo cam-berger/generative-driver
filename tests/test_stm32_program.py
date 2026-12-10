@@ -1,6 +1,6 @@
 """The operator saves the command of STM32CubeProgrammer's command-line program, and `doctor` reports it.
 
-Feature 01 of the stm32-acquire Run (docs/features/stm32-acquire/01-stm32-flash-read.md), 01-B1 and 01-B2, at the
+Feature 01 of the stm32-acquire Run (`.scratch/resolved.md`), 01-B1 and 01-B2, at the
 command line: `generative_driver.cli.main` and `generative_driver.setup.doctor`. The program is the operator's own
 installation. No test here starts it, or anything else: a path that names no file is saved as it is given.
 

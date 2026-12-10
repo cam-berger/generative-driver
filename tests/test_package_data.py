@@ -1,5 +1,5 @@
 """A package is five files of data, and the package check refuses everything else
-(docs/features/package-format/03-package.md, Behaviours 03-B1, 03-B2, 03-B3 and 03-B15).
+(the package-format Run, Behaviours 03-B1, 03-B2, 03-B3 and 03-B15, in `.scratch/resolved.md`).
 
 Packages are emitted here from invented models with replayed evidence; the device is the smoke's stand-in device on a
 localhost port. Nothing here is physical evidence."""

@@ -61,8 +61,7 @@ def configure(executor, command, model=None, provider=None, home=None, reasoning
 
 
 # The programs an operator configures for a tool to start, by the name `configure-program` takes: STM32CubeProgrammer's
-# command-line program, `STM32_Programmer_CLI` (Feature 01 of the stm32-acquire Run,
-# docs/features/stm32-acquire/01-stm32-flash-read.md).
+# command-line program, `STM32_Programmer_CLI` (Feature 01 of the stm32-acquire Run, `.scratch/resolved.md`).
 STM32_PROGRAMMER = 'stm32-programmer'
 PROGRAMS = (STM32_PROGRAMMER,)
 

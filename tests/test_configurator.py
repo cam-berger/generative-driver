@@ -799,7 +799,7 @@ class DeviceRepairTests(unittest.TestCase):
 
     def test_unobserved02_A1_to_A3_a_relative_tool_path_names_a_place_in_the_stage_workspace(self):
         # A worker runs in its stage workspace, so a relative path is its own folder there, not one under the
-        # configurator's working directory (`.scratch/unobserved-conditions/spec.md`, section 5).
+        # configurator's working directory (unobserved-conditions, section 5, in `.scratch/resolved.md`).
         got = {'refused': []}
         def probe(call, assigned, workspace):
             record = workspace / 'record.json'
@@ -2113,7 +2113,7 @@ class FinalVerdictTests(unittest.TestCase):
     """Each run ends with one functional-equivalence verdict, recorded once after reuse. A generic run's verdict is
     self-evidence: the emitted package passed emit_check replay and every live operation of fresh reuse succeeded,
     one of them a generated tool call that ran a function of the frozen package
-    (docs/features/package-format/03-package.md, Behaviour 03-B6)."""
+    (the package-format Run, Behaviour 03-B6, in `.scratch/resolved.md`)."""
     BINDING = {'host': '127.0.0.1', 'port': 9}
     # The generated tools of the scripted thermometer's package.
     IDENTIFY, READ = 'scripted_thermometer_identify', 'scripted_thermometer_read_temperature'

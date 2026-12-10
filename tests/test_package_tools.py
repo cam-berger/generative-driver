@@ -1,5 +1,5 @@
 """The server and the tools of a package are named after its device, and one module renders the tools with the same
-words on every path (docs/features/package-format/03-package.md, Behaviours 03-B8 and 03-B9).
+words on every path (the package-format Run, Behaviours 03-B8 and 03-B9, in `.scratch/resolved.md`).
 
 Packages are emitted from invented models with replayed evidence. A reuse worker's server is the configurator's own
 gateway, started as an MCP child over standard input and output against a configurator in this process; no model

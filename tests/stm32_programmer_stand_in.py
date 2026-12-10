@@ -1,6 +1,6 @@
 """A stand-in for `STM32_Programmer_CLI`, the command-line program of STM32CubeProgrammer.
 
-Feature 01 of the stm32-acquire Run (docs/features/stm32-acquire/01-stm32-flash-read.md). The real program is the
+Feature 01 of the stm32-acquire Run (`.scratch/resolved.md`). The real program is the
 operator's own installation and is on none of the machines the tests run on. A test gives a tool the command
 `[sys.executable, <this file>]`, which starts the same way on macOS and Windows.
 

@@ -1,15 +1,16 @@
 """The behaviour ledger: which rows of a model's behaviour table are listed, implemented and checked on the device.
 
-Decision of the user, 2026-11-28 (`.scratch/pilot-20261127/spec.md`, ticket 02 part E): the firmware's answers are
-tracked row by row, and the configurator computes the marks from its own records: its `behaviour_check` of the
-handed-on model and table, and the `row` report of each device call it dispatched. A worker's report never sets a
-mark. The ledger is `configurator.behaviour` in `stage-notes/1`. Nothing in it stops a run or withholds a driver.
+Decision of the user, 2026-11-28 (`.scratch/pilot-20261127/spec.md`; ticket 02, part E, in `.scratch/resolved.md`):
+the firmware's answers are tracked row by row, and the configurator computes the marks from its own records: its
+`behaviour_check` of the handed-on model and table, and the `row` report of each device call it dispatched. A worker's
+report never sets a mark. The ledger is `configurator.behaviour` in `stage-notes/1`. Nothing in it stops a run or
+withholds a driver.
 
 A row's `checked` is `agreed`, `differed`, `condition_not_met`, `condition_not_observed` or `not_tested`. The newest
 call that tested a row wins, except that `differed` is kept until the model is repaired. Two values say why a call
 did not test its row, and are recorded only while no call has tested it, the newer replacing the other:
 `condition_not_met`, the device showed that another row applies, and `condition_not_observed`, the device could not
-show which row applied and did otherwise (`.scratch/unobserved-conditions/spec.md`, decision of the user,
+show which row applied and did otherwise (unobserved-conditions in `.scratch/resolved.md`, decision of the user,
 2026-11-30). Marks belong to one model digest and one table digest: a repair that hands back the same bytes keeps
 them, and other bytes start `not_tested` (decision of the user, 2026-11-28).
 

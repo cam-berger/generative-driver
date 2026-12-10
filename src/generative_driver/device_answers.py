@@ -6,8 +6,8 @@ firmware when it sends the request and reports the answer. The interpret skill a
 the rule to the workers that write a model. `REPAIRING` gives it to the worker that repairs one from a device
 difference, so a repair does not force a request through; `ANSWERED` says what the answers listed beside that
 difference are. `TESTING` tells a probe or ground worker how to test the rows of the model's behaviour table
-(`.scratch/pilot-20261127/issues/02-answers-are-not-differences.md`, part G), and what a test needs that the device
-could not confirm (`.scratch/unobserved-conditions/spec.md`, section 4)."""
+(pilot-20261127 ticket 02, part G), and what a test needs that the device could not confirm (unobserved-conditions,
+section 4), both in `.scratch/resolved.md`."""
 
 REPAIRING = ("A device rejection or silence that the firmware explains is the device's answer, not a defect: keep the "
              'operation as it is and say in its description when the firmware rejects or ignores the request. Never '

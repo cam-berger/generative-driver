@@ -1,6 +1,6 @@
 # The kit analysis loads the images real devices ship
 
-Status: ready-for-agent (tickets 01 to 04); needs-triage (05)
+Status: resolved (02); ready-for-agent (the open parts of 01, 03 and 04); needs-triage (05)
 
 Corrections and extensions to the kit analysis. No ADR: the kit analysis's contract (`kit-analysis-index/1`, the
 decision record) only gains fields. Seams: configurator (kit analysis), toolchain (acquire), analysis kit scripts.
@@ -19,8 +19,8 @@ The kit analysis decides how to load an image in `kit_analysis._decide`:
   only in the first 64 KiB (`SCAN_LIMIT`), and the second program is never seeded.
 - **File formats.** Only raw bytes and ELF are read. Intel HEX, Motorola S-record and UF2, the usual distribution
   formats for AVR, PIC and many vendor tools, are not.
-- **Machines.** `ELF_LANGUAGES` maps ARM, AArch64 and Xtensa only. AVR (83) and MSP430 (105) are absent; RISC-V comes
-  with `.scratch/esp-riscv-images`.
+- **Machines.** `ELF_LANGUAGES` maps ARM, AArch64 and Xtensa only. AVR (83) and MSP430 (105) are absent; RISC-V came
+  with the esp-riscv-images workstream (`.scratch/resolved.md`).
 - **Peripherals** are unnamed: without an SVD file a worker sees `DAT_40013804`, not `USART1.DR`.
 
 ## Terms
@@ -64,7 +64,7 @@ The kit analysis decides how to load an image in `kit_analysis._decide`:
 ## Tickets
 
 1. [Seed every vector](issues/01-seed-every-vector.md)
-2. [Find and seed a later program](issues/02-later-programs.md)
+2. Find and seed a later program: resolved, see [resolved work](../resolved.md#analysis-front-end-ticket-02)
 3. [Read Intel HEX, S-record and UF2](issues/03-firmware-file-formats.md)
 4. [Map AVR and MSP430 ELFs](issues/04-more-elf-machines.md)
 5. [Name peripherals from an SVD file](issues/05-svd-peripherals.md)

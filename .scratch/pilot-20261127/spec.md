@@ -1,6 +1,6 @@
 # Pilot fixes: reproduce what the firmware does when it says no
 
-Status: ready-for-agent
+Status: resolved (01 to 03); ready-for-agent (04, whose first step, ADR 0012, waits for the user's acceptance)
 
 Handoff from the 2026-11-27/28 pilot: Generative Driver, Codex `gpt-6.1-sol`, `assistive/1`, emulator only, five
 generated devices. One driver of five was equivalent. Two kit gaps explain the failed checks that are the kit's to
@@ -58,11 +58,14 @@ devices 3 and 4 reach 645/646 and 1116/1118.
 
 ## Tickets
 
-1. [A rejection line ends a line read](issues/01-rejection-line-ends-line-read.md). Runtime. Small and certain.
-2. [The driver reproduces the firmware's answers, tracked row by row](issues/02-answers-are-not-differences.md).
+1. A rejection line ends a line read. Runtime. Small and certain. Resolved, see
+   [resolved work](../resolved.md#pilot-20261127-tickets-01-to-03).
+2. The driver reproduces the firmware's answers, tracked row by row. Resolved, see
+   [resolved work](../resolved.md#pilot-20261127-tickets-01-to-03).
    The behaviour table, its offline check, the ledger, device calls that name a row, and what the configurator counts
    as a device difference. The largest gain and the largest ticket.
-3. [A whole-valued float binds to an integer parameter](issues/03-number-inputs.md). Capability binding. Small.
+3. A whole-valued float binds to an integer parameter. Capability binding. Small. Resolved, see
+   [resolved work](../resolved.md#pilot-20261127-tickets-01-to-03).
 4. [Firmware alone still yields a driver, marked untested](issues/04-firmware-alone-yields-a-driver.md). Starts with
    an ADR the user accepts before any code.
 
@@ -95,6 +98,9 @@ Do them in order. 01 and 03 are one commit each; 02 and 04 commit by part. 02's 
   requires it.
 
 ## Check after 01–03 (primary agent)
+
+Done on 2026-11-30: a rerun of ten generated devices at `0fd81e0` found all ten drivers equivalent (emulator
+only; [resolved work](../resolved.md#unobserved-conditions)). The prediction below is kept as written.
 
 Regrade or rerun the five devices. Predicted from the hand-applied regrades: device 1 equivalent; device 5 within two
 steps of it; devices 3 and 4 within two steps once grading follows the scaling decision above. A rerun also shows

@@ -23,7 +23,7 @@ Seams: configurator (ledger, verdict), client interface (verdict fields), dashbo
 
 ## Tickets
 
-1. [Count hidden rows](issues/01-count-hidden-rows.md)
+1. Count hidden rows: resolved, see [resolved work](../resolved.md#honest-ledger-ticket-01)
 2. [Verdict needs coverage](issues/02-verdict-needs-coverage.md)
 
 ## Check after

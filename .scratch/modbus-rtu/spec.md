@@ -159,15 +159,16 @@ toolchain (acquire, interpret and device-first briefs), client interface.
     engine checks every reading against the rule as it does today. An `enum` of several members pins nothing:
     `enum: [1, 256]` admits the bytes `0001` read in either byte order. Bytes that are all `00` or all `ff` pin nothing,
     since a register nobody set reads the same. An `expect` or a rule written after the device had answered that request
-    anchors nothing, since the device's own reply would then confirm itself. A pin confirms the item and the value its
-    decoder gives; the unit stays the document's. `readback`: an `agreed` row report with an effect that read back
-    through the output. `coverage` gains `outputs` (the anchor of each) and `outputs_unconfirmed` (those with neither
-    `reference` nor `pinned`). The stage notes name the unconfirmed outputs as one open question for ground. In
-    device-first interpretation the brief asks for the uncertainty `not_confirmed_on_device` on each output it does not
-    pin in this way, as it asks for `not_exercised` on a write today, and the tool renders it as a `Warning:` line. When
-    ground is observed in such a run, an unconfirmed output without it is one `anchor` entry of the device diff: it
-    starts a repair once and is then an open question, as a behaviour defect is. The notes also name a confirmed output
-    that still carries it.
+    anchors nothing, since the device's own reply would then confirm itself. A pin confirms the value its decoder gives
+    at the requested address, and a pinned output stays out of `outputs_unconfirmed`; which item that address holds
+    rests on the documents, since a reply does not name its address, and the unit stays the document's. `readback`: an
+    `agreed` row report with an effect that read back through the output. `coverage` gains `outputs` (the anchor of
+    each) and `outputs_unconfirmed` (those with neither `reference` nor `pinned`). The stage notes name the unconfirmed
+    outputs as one open question for ground. In device-first interpretation the brief asks for the uncertainty
+    `not_confirmed_on_device` on each output it does not pin in this way, as it asks for `not_exercised` on a write
+    today, and the tool renders it as a `Warning:` line. When ground is observed in such a run, an unconfirmed output
+    without it is one `anchor` entry of the device diff: it starts a repair once and is then an open question, as a
+    behaviour defect is. The notes also name a confirmed output that still carries it.
 11. **Start from documents.** `start` accepts `documents`, a list of `{path, sha256}`, with `device` and `mission`, and
     with or without `firmware`. Without `firmware` the descriptor holds no `firmware_sha256`. The service hashes each
     document as it hashes the firmware. Without `firmware`, interpretation runs device first with the documents laid out
@@ -237,6 +238,8 @@ a corpus entry that needs it.
   reading outside the rule, so the check costs no hardware, and it would catch a scale wrong by ten and most wrong word
   orders. A range that contains zero would not catch the word-swapped float of the experiment, which decodes to
   2.36e-41.
+- Whether a pinned value must be one that few registers hold. A reply does not name its address, so a common value such
+  as 1 also matches a neighbouring register that the model reads by mistake.
 - Whether a model written from firmware needs the warning of interface 10 as well. This spec asks for it in device-first
   interpretation only.
 - Whether the device generator can emit Modbus slaves with random register maps. If it can, a cell can be drawn and not

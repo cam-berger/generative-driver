@@ -71,7 +71,7 @@ state sequencing" (`docs/support.md`).
    | Anchor | What the configurator holds | What it confirms |
    | --- | --- | --- |
    | `reference` | An instrument reading of the same unit that agreed within the mission's tolerance | The value: item, encoding, scale and unit |
-   | `pinned` | A live reply that met the bytes and the decoded value the model stated before the device first answered that request | The item and the value its decoder gives, for an item that is constant; the unit stays the document's |
+   | `pinned` | A live reply that met the bytes and the decoded value the model stated before the device first answered that request | The value its decoder gives at the requested address, for an item that is constant; which item the address holds rests on the documents, and the unit stays the document's |
    | `readback` | An `agreed` row whose effect read back through this output | That the output reads what the write changes; a scale or word order wrong in both still agrees |
    | `none` | A well-formed reply | Nothing about the meaning |
 

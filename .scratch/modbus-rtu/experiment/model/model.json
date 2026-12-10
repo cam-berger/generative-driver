@@ -1,0 +1,742 @@
+{
+ "schema": "interface-model/7",
+ "device": {
+  "name": "experiment slave"
+ },
+ "channel": {
+  "type": "tcp"
+ },
+ "identity": {
+  "operation": "identify"
+ },
+ "operations": {
+  "identify": {
+   "effect": "read",
+   "parameters": {},
+   "description": "Device type and firmware version.",
+   "steps": [
+    {
+     "op": "exchange",
+     "tx": [
+      {
+       "hex": "010300000002"
+      },
+      {
+       "check": "crc16_modbus",
+       "over_parts": [
+        0,
+        1
+       ],
+       "byteorder": "little"
+      }
+     ],
+     "rx": {
+      "mode": "frame",
+      "sync_hex": "0103",
+      "length": {
+       "offset": 2,
+       "size": 1,
+       "byteorder": "big",
+       "add": 5
+      },
+      "max_bytes": 64,
+      "check": {
+       "algorithm": "crc16_modbus",
+       "from": 0,
+       "byteorder": "little"
+      }
+     },
+     "timeout_ms": 1000,
+     "capture": "id",
+     "expect": {
+      "prefix_hex": "0103041234"
+     }
+    }
+   ],
+   "outputs": {
+    "device_type": {
+     "from": "id",
+     "kind": "integer",
+     "offset": 3,
+     "size": 2,
+     "byteorder": "big",
+     "signed": false,
+     "unit": "1",
+     "description": "Device type code."
+    },
+    "firmware": {
+     "from": "id",
+     "kind": "integer",
+     "offset": 5,
+     "size": 2,
+     "byteorder": "big",
+     "signed": false,
+     "unit": "1",
+     "description": "Firmware version word."
+    }
+   }
+  },
+  "read_setpoint": {
+   "effect": "read",
+   "parameters": {},
+   "description": "Read the setpoint.",
+   "steps": [
+    {
+     "op": "exchange",
+     "tx": [
+      {
+       "hex": "010300020001"
+      },
+      {
+       "check": "crc16_modbus",
+       "over_parts": [
+        0,
+        1
+       ],
+       "byteorder": "little"
+      }
+     ],
+     "rx": {
+      "mode": "frame",
+      "sync_hex": "0103",
+      "length": {
+       "offset": 2,
+       "size": 1,
+       "byteorder": "big",
+       "add": 5
+      },
+      "max_bytes": 64,
+      "check": {
+       "algorithm": "crc16_modbus",
+       "from": 0,
+       "byteorder": "little"
+      }
+     },
+     "timeout_ms": 1000,
+     "capture": "sp",
+     "expect": {
+      "prefix_hex": "010302"
+     }
+    }
+   ],
+   "outputs": {
+    "setpoint": {
+     "from": "sp",
+     "kind": "integer",
+     "offset": 3,
+     "size": 2,
+     "byteorder": "big",
+     "signed": true,
+     "scale": 0.1,
+     "unit": "Cel",
+     "description": "Setpoint."
+    }
+   }
+  },
+  "read_register": {
+   "effect": "read",
+   "description": "Read one holding register by its wire address.",
+   "parameters": {
+    "address": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 65535,
+     "description": "Wire address of the holding register."
+    }
+   },
+   "steps": [
+    {
+     "op": "exchange",
+     "tx": [
+      {
+       "hex": "0103"
+      },
+      {
+       "arg": "address",
+       "format": "u16be"
+      },
+      {
+       "hex": "0001"
+      },
+      {
+       "check": "crc16_modbus",
+       "over_parts": [
+        0,
+        3
+       ],
+       "byteorder": "little"
+      }
+     ],
+     "rx": {
+      "mode": "frame",
+      "sync_hex": "0103",
+      "length": {
+       "offset": 2,
+       "size": 1,
+       "byteorder": "big",
+       "add": 5
+      },
+      "max_bytes": 64,
+      "check": {
+       "algorithm": "crc16_modbus",
+       "from": 0,
+       "byteorder": "little"
+      }
+     },
+     "timeout_ms": 1000,
+     "capture": "reg",
+     "expect": {
+      "prefix_hex": "010302",
+      "reject_prefix_hex": [
+       "0183"
+      ]
+     }
+    }
+   ],
+   "outputs": {
+    "value": {
+     "from": "reg",
+     "kind": "integer",
+     "offset": 3,
+     "size": 2,
+     "byteorder": "big",
+     "signed": false,
+     "unit": "1",
+     "description": "Register value."
+    }
+   }
+  },
+  "read_float_abcd": {
+   "effect": "read",
+   "parameters": {},
+   "description": "Float32 stored high word first.",
+   "steps": [
+    {
+     "op": "exchange",
+     "tx": [
+      {
+       "hex": "0103000a0002"
+      },
+      {
+       "check": "crc16_modbus",
+       "over_parts": [
+        0,
+        1
+       ],
+       "byteorder": "little"
+      }
+     ],
+     "rx": {
+      "mode": "frame",
+      "sync_hex": "0103",
+      "length": {
+       "offset": 2,
+       "size": 1,
+       "byteorder": "big",
+       "add": 5
+      },
+      "max_bytes": 64,
+      "check": {
+       "algorithm": "crc16_modbus",
+       "from": 0,
+       "byteorder": "little"
+      }
+     },
+     "timeout_ms": 1000,
+     "capture": "f",
+     "expect": {
+      "prefix_hex": "010304"
+     }
+    }
+   ],
+   "outputs": {
+    "value_big": {
+     "from": "f",
+     "kind": "float32",
+     "offset": 3,
+     "byteorder": "big",
+     "unit": "Cel",
+     "description": "Decoded big-endian."
+    }
+   }
+  },
+  "read_float_cdab": {
+   "effect": "read",
+   "parameters": {},
+   "description": "The same float32 stored low word first.",
+   "steps": [
+    {
+     "op": "exchange",
+     "tx": [
+      {
+       "hex": "0103000c0002"
+      },
+      {
+       "check": "crc16_modbus",
+       "over_parts": [
+        0,
+        1
+       ],
+       "byteorder": "little"
+      }
+     ],
+     "rx": {
+      "mode": "frame",
+      "sync_hex": "0103",
+      "length": {
+       "offset": 2,
+       "size": 1,
+       "byteorder": "big",
+       "add": 5
+      },
+      "max_bytes": 64,
+      "check": {
+       "algorithm": "crc16_modbus",
+       "from": 0,
+       "byteorder": "little"
+      }
+     },
+     "timeout_ms": 1000,
+     "capture": "f",
+     "expect": {
+      "prefix_hex": "010304"
+     }
+    }
+   ],
+   "outputs": {
+    "value_big": {
+     "from": "f",
+     "kind": "float32",
+     "offset": 3,
+     "byteorder": "big",
+     "unit": "Cel",
+     "description": "Decoded big-endian."
+    },
+    "value_little": {
+     "from": "f",
+     "kind": "float32",
+     "offset": 3,
+     "byteorder": "little",
+     "unit": "Cel",
+     "description": "Decoded little-endian."
+    },
+    "raw": {
+     "from": "f",
+     "kind": "hex",
+     "description": "The frame."
+    }
+   }
+  },
+  "read_float64": {
+   "effect": "read",
+   "parameters": {},
+   "description": "Float64 across four registers.",
+   "steps": [
+    {
+     "op": "exchange",
+     "tx": [
+      {
+       "hex": "0103000e0004"
+      },
+      {
+       "check": "crc16_modbus",
+       "over_parts": [
+        0,
+        1
+       ],
+       "byteorder": "little"
+      }
+     ],
+     "rx": {
+      "mode": "frame",
+      "sync_hex": "0103",
+      "length": {
+       "offset": 2,
+       "size": 1,
+       "byteorder": "big",
+       "add": 5
+      },
+      "max_bytes": 64,
+      "check": {
+       "algorithm": "crc16_modbus",
+       "from": 0,
+       "byteorder": "little"
+      }
+     },
+     "timeout_ms": 1000,
+     "capture": "d",
+     "expect": {
+      "prefix_hex": "010308"
+     }
+    }
+   ],
+   "outputs": {
+    "as_integer": {
+     "from": "d",
+     "kind": "integer",
+     "offset": 3,
+     "size": 8,
+     "byteorder": "big",
+     "signed": false,
+     "unit": "1",
+     "description": "The 8 bytes as an integer."
+    }
+   }
+  },
+  "read_inputs": {
+   "effect": "read",
+   "parameters": {},
+   "description": "Temperature, humidity and pressure.",
+   "steps": [
+    {
+     "op": "exchange",
+     "tx": [
+      {
+       "hex": "010400000003"
+      },
+      {
+       "check": "crc16_modbus",
+       "over_parts": [
+        0,
+        1
+       ],
+       "byteorder": "little"
+      }
+     ],
+     "rx": {
+      "mode": "frame",
+      "sync_hex": "0104",
+      "length": {
+       "offset": 2,
+       "size": 1,
+       "byteorder": "big",
+       "add": 5
+      },
+      "max_bytes": 64,
+      "check": {
+       "algorithm": "crc16_modbus",
+       "from": 0,
+       "byteorder": "little"
+      }
+     },
+     "timeout_ms": 1000,
+     "capture": "ir",
+     "expect": {
+      "prefix_hex": "010406"
+     }
+    }
+   ],
+   "outputs": {
+    "temperature": {
+     "from": "ir",
+     "kind": "integer",
+     "offset": 3,
+     "size": 2,
+     "byteorder": "big",
+     "signed": true,
+     "scale": 0.1,
+     "unit": "Cel",
+     "description": "Temperature."
+    },
+    "humidity": {
+     "from": "ir",
+     "kind": "integer",
+     "offset": 5,
+     "size": 2,
+     "byteorder": "big",
+     "signed": false,
+     "scale": 0.1,
+     "unit": "%",
+     "description": "Relative humidity."
+    },
+    "pressure": {
+     "from": "ir",
+     "kind": "integer",
+     "offset": 7,
+     "size": 2,
+     "byteorder": "big",
+     "signed": false,
+     "unit": "hPa",
+     "description": "Pressure."
+    }
+   }
+  },
+  "read_coil_2": {
+   "effect": "read",
+   "parameters": {},
+   "description": "State of coil 2.",
+   "steps": [
+    {
+     "op": "exchange",
+     "tx": [
+      {
+       "hex": "010100000008"
+      },
+      {
+       "check": "crc16_modbus",
+       "over_parts": [
+        0,
+        1
+       ],
+       "byteorder": "little"
+      }
+     ],
+     "rx": {
+      "mode": "frame",
+      "sync_hex": "0101",
+      "length": {
+       "offset": 2,
+       "size": 1,
+       "byteorder": "big",
+       "add": 5
+      },
+      "max_bytes": 64,
+      "check": {
+       "algorithm": "crc16_modbus",
+       "from": 0,
+       "byteorder": "little"
+      }
+     },
+     "timeout_ms": 1000,
+     "capture": "c",
+     "expect": {
+      "prefix_hex": "010101"
+     }
+    }
+   ],
+   "outputs": {
+    "on": {
+     "from": "c",
+     "kind": "integer",
+     "offset": 3,
+     "size": 1,
+     "byteorder": "big",
+     "signed": false,
+     "shift": 2,
+     "mask": 1,
+     "unit": "1",
+     "description": "1 when on.",
+     "value": {
+      "type": "integer",
+      "enum": [
+       0,
+       1
+      ]
+     }
+    }
+   }
+  },
+  "write_setpoint": {
+   "effect": "write",
+   "description": "Write the setpoint.",
+   "parameters": {
+    "value": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 1000,
+     "unit": "1",
+     "description": "Setpoint in tenths of a degree."
+    }
+   },
+   "steps": [
+    {
+     "op": "exchange",
+     "tx": [
+      {
+       "hex": "01060002"
+      },
+      {
+       "arg": "value",
+       "format": "u16be"
+      },
+      {
+       "check": "crc16_modbus",
+       "over_parts": [
+        0,
+        2
+       ],
+       "byteorder": "little"
+      }
+     ],
+     "rx": {
+      "mode": "exact",
+      "length": 8
+     },
+     "timeout_ms": 1000,
+     "capture": "ack",
+     "expect": {
+      "prefix_hex": "01060002",
+      "reject_prefix_hex": [
+       "0186"
+      ]
+     }
+    }
+   ],
+   "outputs": {}
+  },
+  "write_register": {
+   "effect": "write",
+   "description": "Write one holding register by its wire address.",
+   "parameters": {
+    "address": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 65535,
+     "description": "Address."
+    },
+    "value": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 65535,
+     "description": "Value."
+    }
+   },
+   "steps": [
+    {
+     "op": "exchange",
+     "tx": [
+      {
+       "hex": "0106"
+      },
+      {
+       "arg": "address",
+       "format": "u16be"
+      },
+      {
+       "arg": "value",
+       "format": "u16be"
+      },
+      {
+       "check": "crc16_modbus",
+       "over_parts": [
+        0,
+        3
+       ],
+       "byteorder": "little"
+      }
+     ],
+     "rx": {
+      "mode": "exact",
+      "length": 8
+     },
+     "timeout_ms": 1000,
+     "capture": "ack",
+     "expect": {
+      "prefix_hex": "0106",
+      "reject_prefix_hex": [
+       "0186"
+      ]
+     }
+    }
+   ],
+   "outputs": {}
+  },
+  "read_register_up_to": {
+   "effect": "read",
+   "description": "As read_register, but with an up_to receive in place of a frame.",
+   "parameters": {
+    "address": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 65535,
+     "description": "Address."
+    }
+   },
+   "steps": [
+    {
+     "op": "exchange",
+     "tx": [
+      {
+       "hex": "0103"
+      },
+      {
+       "arg": "address",
+       "format": "u16be"
+      },
+      {
+       "hex": "0001"
+      },
+      {
+       "check": "crc16_modbus",
+       "over_parts": [
+        0,
+        3
+       ],
+       "byteorder": "little"
+      }
+     ],
+     "rx": {
+      "mode": "up_to",
+      "max_bytes": 64
+     },
+     "timeout_ms": 1000,
+     "capture": "reg",
+     "expect": {
+      "prefix_hex": "010302",
+      "reject_prefix_hex": [
+       "0183"
+      ]
+     }
+    }
+   ],
+   "outputs": {
+    "value": {
+     "from": "reg",
+     "kind": "integer",
+     "offset": 3,
+     "size": 2,
+     "byteorder": "big",
+     "signed": false,
+     "unit": "1",
+     "description": "Register value."
+    }
+   }
+  }
+ },
+ "provenance": [
+  {
+   "item": "operations.identify",
+   "source": "experiment: written by hand from the Modbus specification"
+  },
+  {
+   "item": "operations.read_setpoint",
+   "source": "experiment: written by hand from the Modbus specification"
+  },
+  {
+   "item": "operations.read_register",
+   "source": "experiment: written by hand from the Modbus specification"
+  },
+  {
+   "item": "operations.read_float_abcd",
+   "source": "experiment: written by hand from the Modbus specification"
+  },
+  {
+   "item": "operations.read_float_cdab",
+   "source": "experiment: written by hand from the Modbus specification"
+  },
+  {
+   "item": "operations.read_float64",
+   "source": "experiment: written by hand from the Modbus specification"
+  },
+  {
+   "item": "operations.read_inputs",
+   "source": "experiment: written by hand from the Modbus specification"
+  },
+  {
+   "item": "operations.read_coil_2",
+   "source": "experiment: written by hand from the Modbus specification"
+  },
+  {
+   "item": "operations.write_setpoint",
+   "source": "experiment: written by hand from the Modbus specification"
+  },
+  {
+   "item": "operations.write_register",
+   "source": "experiment: written by hand from the Modbus specification"
+  },
+  {
+   "item": "operations.read_register_up_to",
+   "source": "experiment: written by hand from the Modbus specification"
+  }
+ ]
+}

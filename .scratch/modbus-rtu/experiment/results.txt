@@ -1,0 +1,77 @@
+### Modbus RTU experiment, run 2026-12-10T10:50Z against generative-driver main 66e9b87, pymodbus 3.16.3
+
+### 1. Independent check of the simulated device (pymodbus's own client): oracle.py
+holding 0..19: ['0x1234', '0x102', '0xfa', '0x0', '0x0', '0x0', '0x0', '0x0', '0x0', '0x0', '0x41ac', '0x0', '0x0', '0x41ac', '0x4093', '0x4a45', '0x6d5c', '0xfaad', '0x0', '0x0']
+input 0..2: [215, 480, 1013]
+coils 0..7: [True, False, True, False, False, False, False, False]
+holding 20: ExceptionResponse(dev_id=1, function_code=131, exception_code=2) | isError: True | exception_code: 2
+
+### 2. The hand-written model through the repository's engine and TCP transport: run_engine.py
+validate_model: True []
+
+-- the success path --
+identify               {}                           {"ok": true, "outputs": {"device_type": 4660, "firmware": 258}, "error": null, "last_tx": "010300000002c40b", "last_rx": "010304123401023ed4", "device_rejected": false, "ms": 3}
+read_setpoint          {}                           {"ok": true, "outputs": {"setpoint": 25.0}, "error": null, "last_tx": "01030002000125ca", "last_rx": "01030200fa3807", "device_rejected": false, "ms": 1}
+read_register          {"address": 1}               {"ok": true, "outputs": {"value": 258}, "error": null, "last_tx": "010300010001d5ca", "last_rx": "01030201023815", "device_rejected": false, "ms": 2}
+read_inputs            {}                           {"ok": true, "outputs": {"temperature": 21.5, "humidity": 48.0, "pressure": 1013}, "error": null, "last_tx": "010400000003b00b", "last_rx": "01040600d701e003f5d43c", "device_rejected": false, "ms": 1}
+read_coil_2            {}                           {"ok": true, "outputs": {"on": 1}, "error": null, "last_tx": "0101000000083dcc", "last_rx": "01010105918b", "device_rejected": false, "ms": 1}
+write_setpoint         {"value": 275}               {"ok": true, "outputs": {}, "error": null, "last_tx": "0106000201136857", "last_rx": "0106000201136857", "device_rejected": false, "ms": 1}
+read_setpoint          {}                           {"ok": true, "outputs": {"setpoint": 27.5}, "error": null, "last_tx": "01030002000125ca", "last_rx": "0103020113f819", "device_rejected": false, "ms": 2}
+write_setpoint         {"value": 250}               {"ok": true, "outputs": {}, "error": null, "last_tx": "0106000200faa849", "last_rx": "0106000200faa849", "device_rejected": false, "ms": 1}
+
+-- multi-register values --
+read_float_abcd        {}                           {"ok": true, "outputs": {"value_big": 21.5}, "error": null, "last_tx": "0103000a0002e409", "last_rx": "01030441ac00002e2e", "device_rejected": false, "ms": 2}
+read_float_cdab        {}                           {"ok": true, "outputs": {"value_big": 2.3558629782228825e-41, "value_little": -2.7426949600339867e-12, "raw": "010304000041acca1e"}, "error": null, "last_tx": "0103000c00020408", "last_rx": "010304000041acca1e", "device_rejected": false, "ms": 2}
+read_float64           {}                           {"ok": true, "outputs": {"as_integer": 4653144502051863213}, "error": null, "last_tx": "0103000e000425ca", "last_rx": "01030840934a456d5cfaadaee8", "device_rejected": false, "ms": 2}
+
+-- the device answers with an exception (illegal data address) --
+read_register          {"address": 20}              {"ok": false, "outputs": {}, "error": {"code": "framing", "message": "reply does not begin with the declared sync bytes", "fault": "model"}, "last_tx": "010300140001c40e", "last_rx": "", "device_rejected": false, "ms": 1}
+write_register         {"address": 20, "value": 1}  {"ok": false, "outputs": {}, "error": {"code": "timeout", "message": "timed out", "fault": "model"}, "last_tx": "010600140001080e", "last_rx": "018602c3a1", "device_rejected": false, "ms": 1003}
+read_register_up_to    {"address": 20}              {"ok": false, "outputs": {}, "error": {"code": "execution_error", "message": "response expectation mismatch", "fault": "model"}, "last_tx": "010300140001c40e", "last_rx": "018302c0f1", "device_rejected": true, "ms": 2}
+read_register_up_to    {"address": 1}               {"ok": true, "outputs": {"value": 258}, "error": null, "last_tx": "010300010001d5ca", "last_rx": "01030201023815", "device_rejected": false, "ms": 2}
+
+### 3. The kit's offline gates on the same model: run_checks.py
+validate_model: True
+
+== qualifier ==
+identify [BINARY]: QUALIFIES; positives 7/7, faults rejected 8/8, stable outputs True, guard gaps: none
+read_setpoint [BINARY]: FAILS; positives 7/7, faults rejected 14/16, stable outputs True, guard gaps: operation:unrelated, operation:mutate:010302
+read_register [BINARY]: FAILS; positives 7/7, faults rejected 14/16, stable outputs True, guard gaps: operation:unrelated, operation:mutate:010302
+read_float_abcd [BINARY]: FAILS; positives 7/7, faults rejected 14/16, stable outputs True, guard gaps: operation:unrelated, operation:mutate:010304
+read_float_cdab: uncovered (no replies supplied for this operation or its identity)
+read_float64: uncovered (no replies supplied for this operation or its identity)
+read_inputs [BINARY]: FAILS; positives 7/7, faults rejected 14/16, stable outputs True, guard gaps: operation:unrelated, operation:mutate:010406
+read_coil_2 [BINARY]: FAILS; positives 7/7, faults rejected 14/16, stable outputs True, guard gaps: operation:unrelated, operation:mutate:010101
+write_setpoint [BINARY]: QUALIFIES; positives 7/7, faults rejected 12/12, stable outputs True, guard gaps: none
+write_register: uncovered (no replies supplied for this operation or its identity)
+read_register_up_to [BINARY]: FAILS; positives 5/7, faults rejected 11/12, stable outputs False, guard gaps: operation:truncated
+all supplied operations qualify: False
+
+== behaviour check ==
+ok: False
+defect: {"where": "operations.read_register.rows.0", "row": "read_register.no_such_address", "what": "the row says the firmware rejects, but with the row's replies the driver fails otherwise (framing: reply does not begin with the declared sync bytes). A rejection is a reply the step's reject_line_prefix or reject_prefix_hex names; silence is no reply before the deadline"}
+defect: {"where": "operations.write_register.rows.0", "row": "write_register.no_such_address", "what": "the row says the firmware rejects, but with the row's replies the driver fails otherwise (timeout: serial response deadline expired). A rejection is a reply the step's reject_line_prefix or reject_prefix_hex names; silence is no reply before the deadline"}
+row identify.ok implemented: True
+row read_setpoint.ok implemented: True
+row read_register.no_such_address implemented: False
+row read_register.ok implemented: True
+row read_float_abcd.ok implemented: True
+row read_float_cdab.ok implemented: True
+row read_float64.ok implemented: True
+row read_inputs.ok implemented: True
+row read_coil_2.ok implemented: True
+row write_setpoint.ok implemented: True
+row write_register.no_such_address implemented: False
+row write_register.ok implemented: True
+row read_register_up_to.no_such_address implemented: True
+row read_register_up_to.ok implemented: True
+
+### 4. The same qualifier on an invented non-Modbus device: toy_dataonly.py
+validate_model: True []
+identify [BINARY]: QUALIFIES; positives 7/7, faults rejected 8/8, stable outputs True, guard gaps: none
+read_level_echo [BINARY]: QUALIFIES; positives 7/7, faults rejected 16/16, stable outputs True, guard gaps: none
+read_level_bare [BINARY]: FAILS; positives 7/7, faults rejected 14/16, stable outputs True, guard gaps: operation:unrelated, operation:mutate:aa5502
+all supplied operations qualify: False
+identify {"qualifies": true}
+read_level_echo {"qualifies": true}
+read_level_bare {"qualifies": false}

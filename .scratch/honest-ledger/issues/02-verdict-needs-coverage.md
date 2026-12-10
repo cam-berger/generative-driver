@@ -18,3 +18,8 @@ Seams: configurator (`_self_evidence`, `_emitted_ledger`), client interface.
 - C3. Replay passes, one row `differed`: `equivalent: null`, `diff` names the row.
 - C4. No replay of live exchanges: `equivalent: false`, as today.
 - C5. A posted evaluator verdict keeps its `equivalent` and gains `coverage`.
+
+## Comments
+
+- 2026-12-10, planning agent: ADR 0017 (Proposed) adds `outputs` and `outputs_unconfirmed` to `coverage`
+  (`.scratch/modbus-rtu` ticket 14). Neither changes `equivalent`.

@@ -14,3 +14,9 @@ tasks the firmware actually serves, and write the answer key from the source cod
 
 Each of cells A to D and N has at least three entries whose emulator recipe boots and answers one identity request
 through the provider of ticket 01.
+
+## Comments
+
+- 2026-12-10, planning agent: the library the spec names as cell D's first candidate shaped the design of ADR 0017
+  (Proposed), so it is a development entry. `.scratch/modbus-rtu` ticket 01 asks someone other than the designer to
+  choose and seal the cell's test entries, and proposes cells H, K and P and an axis for what the kit was given.

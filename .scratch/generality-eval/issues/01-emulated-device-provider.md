@@ -20,3 +20,10 @@ Against the kit's `client_interface` and a tiny Cortex-M echo firmware built for
 - D3. `observe` returns the declared readings with units.
 - D4. `replace` yields a new session at the snapshot's initial state, with `initial_state_verified: true`.
 - D5. A full kit run with the `replay` executor reaches `completed` on the provider.
+
+## Comments
+
+- 2026-12-10, planning agent: in cell D the binding carries binary frames. Renode's socket terminal starts in telnet
+  mode, which doubles `0xFF` on write and reads `0xFF` as a command, so the provider has to create it with telnet mode
+  off. This is read in Renode's source and was not run (`docs/research/2026-12-10-modbus-rtu.md`, section 6). A
+  behaviour to add: D6, a frame that holds `0xFF` reaches the emulated UART and comes back unchanged.

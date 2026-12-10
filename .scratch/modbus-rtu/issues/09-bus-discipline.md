@@ -40,7 +40,10 @@ Most USB adapters switch direction themselves; `rts` and `local_echo` are for th
   the call returns. Bytes that arrive in it are discarded, and the entry holds them as `late_hex`.
 - B11. A read's reply that arrives 100 ms after its deadline of 1000 ms is discarded in that listening, and the next
   call's read of the same function and quantity returns its own data. The same reply arriving after the listening, while
-  the next call's identity read waits, fails that call at an identity that pins data; no output holds the late data.
+  the next call's identity read waits, fails that call where it does not meet the identity's pin; no output holds the
+  late data. A late reply to an earlier identity read meets the pin and is accepted, and the reply to the current
+  identity read, arriving during the next read of the same shape with no `expect`, is then decoded by that read. The
+  test records this limit, which spec interface 5 states.
 - B12. A reply accepted on a second try is followed by the same listening, and a second reply that arrives in it is
   discarded as `late_hex`.
 

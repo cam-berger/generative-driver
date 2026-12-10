@@ -23,9 +23,9 @@ fifth anchor.
 `tests/test_driver_contract.py`:
 
 - N1. An output that names an instrument, compared within the mission's tolerance on a live call: `reference`.
-- N2. An output decoded only from bytes a step's `expect` pins, with its value stated as an `enum` or as bounds no
-  further apart than one hundredth of the larger one's magnitude, where the run's first live exchange with that request
-  already ran under both and succeeded: `pinned`.
+- N2. An output decoded only from bytes a step's `expect` pins, with its one value stated as an `enum` of one member or
+  as bounds no further apart than one millionth of the larger one's magnitude, where the run's first live exchange with
+  that request already ran under both and succeeded: `pinned`.
 - N3. The same output where an earlier live exchange sent that request without the `expect` or without the stated value,
   or failed under them: `none`. The record of a dispatch holds the expectation and the value rule each exchange ran
   under, so the order can be read back.
@@ -44,8 +44,9 @@ fifth anchor.
   is.
 - N11. The notes name a confirmed output that still carries the uncertainty.
 - N12. A run with firmware starts no repair for a missing uncertainty.
-- N13. An output whose bytes are pinned and whose value is not stated, or is stated with wider bounds, or whose pinned
-  bytes are all `00` or all `ff`: `none`.
+- N13. An output whose bytes are pinned and whose value is not stated, or is stated with wider bounds or as an `enum` of
+  more than one member, or whose pinned bytes are all `00` or all `ff`: `none`. The bytes `0001` stated as
+  `enum: [1, 256]`, which either byte order meets, give `none`.
 - N14. `validate_model` refuses a model whose pinned bytes decode outside the output's `value` rule, naming the output.
   A float pinned as `41ac0000` and stated as 21.5, decoded with `word_swap` set, gives 2.36e-41 and is refused before
   any I/O.

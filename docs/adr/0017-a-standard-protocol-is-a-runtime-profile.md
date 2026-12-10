@@ -133,5 +133,8 @@ state sequencing" (`docs/support.md`).
   and fresh reuse runs the emitted package on the device. Emulated firmware shows the firmware path and cannot show bus
   timing; scripted tests show neither. The idle gap, direction control and echo handling are claimed only from recorded
   runs on physical RS-485 hardware.
+- A reply later than the second deadline of decision 4 can still be taken for the next request of its shape, since a
+  frame carries no transaction number. The profile bounds that case and the driver states it for every read with bytes
+  that no `expect` pins (spec interfaces 5 and 6); the profile does not remove it.
 - Out of the first version: Modbus ASCII, Modbus TCP, broadcast, several units on one port within one run, a scale read
   from another register, and values that mean "not implemented".

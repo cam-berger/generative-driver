@@ -31,9 +31,10 @@ kill $SLAVE
 ./.venv/bin/python followup_checks.py model replies.json
 ```
 
-If the port is taken, the simulated device exits and the two device commands do not run. The engine verifies the model's
-identity before each operation, so a listener that is not the simulated device would receive the identity read and no
-write.
+If the port is taken, the simulated device exits and the two device commands do not run. If it has not bound within the
+two seconds, `oracle.py` cannot connect and exits with an error, and the engine does not run. The engine verifies the
+model's identity before each operation: a listener that does not answer with a valid frame beginning `0103041234`
+receives the identity read and no write, and one that does can receive the write.
 
 Run again from this folder on 2026-12-10: the output equalled `results.txt` in every line but the timings, and
 `make_model.py` wrote `model/model.json` byte for byte.

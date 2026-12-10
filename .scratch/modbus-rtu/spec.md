@@ -85,15 +85,17 @@ toolchain (acquire, interpret and device-first briefs), client interface.
    sends anything else or returns: a reply carries no transaction number, so one that comes late would be read as the
    reply to the next request of the same shape. A reply accepted on a later try is followed by the same listening, since
    it may answer an earlier try and leave another on the way. This bounds the lateness the profile tolerates at one
-   further deadline and does not remove the case: the identity read that opens every call refuses a late reply where it
-   pins data, and the statement of interface 6 covers the rest. A request of a read function in an operation labelled
-   `read` is repeated after silence or an `integrity` or `protocol` error, at most `read_retries` times (0 to 3, default
-   0), each try a transcript entry. `silent` needs every try silent through its listening; a try with `late_hex` is a
-   `timeout`, since the device answered. A write, a declared function and every request of an operation labelled `write`
-   or `actuate` are sent once: a read that changes the device is labelled so (interface 3), and repeating it would
-   repeat its effect. `rts` (`high_on_send`, `low_on_send`) uses the serial library's RS-485 mode where the platform has
-   one, never a toggle from user space. With `local_echo`, the profile reads back exactly the bytes it sent before the
-   reply; other bytes are a `protocol` error. Unit 0 is refused in the model and in the binding.
+   further deadline and does not remove the case. The identity read that opens every call refuses a late reply that does
+   not meet its pin. A late reply to an earlier identity read holds the pinned data and passes, and the reply to the
+   current one can then arrive during the next read and be decoded there if that read has the same shape; the statement
+   of interface 6 covers this case and the rest. A request of a read function in an operation labelled `read` is
+   repeated after silence or an `integrity` or `protocol` error, at most `read_retries` times (0 to 3, default 0), each
+   try a transcript entry. `silent` needs every try silent through its listening; a try with `late_hex` is a `timeout`,
+   since the device answered. A write, a declared function and every request of an operation labelled `write` or
+   `actuate` are sent once: a read that changes the device is labelled so (interface 3), and repeating it would repeat
+   its effect. `rts` (`high_on_send`, `low_on_send`) uses the serial library's RS-485 mode where the platform has one,
+   never a toggle from user space. With `local_echo`, the profile reads back exactly the bytes it sent before the reply;
+   other bytes are a `protocol` error. Unit 0 is refused in the model and in the binding.
 6. **Checks.** In `replies.json` and in a row's `replies`, a `modbus` step's reply is `{"data_hex": ...}`,
    `{"exception": code}` or silence, and the kit builds the frames. The qualifier's faults for a `modbus` step are an
    exception reply, another unit, another function code, a wrong byte count, a bad CRC, a truncated reply and split
@@ -150,20 +152,22 @@ toolchain (acquire, interpret and device-first briefs), client interface.
 10. **Anchors.** The configurator computes, for each `operation.output`, the strongest of `reference`, `pinned`,
     `readback` and `none`, from its own records and never from a worker's report. `reference`: an instrument comparison
     of `supplied/instrument_evidence` that agreed. `pinned`: a step `expect` covers every byte the output decodes, the
-    output states the value those bytes stand for as a `value` rule (an `enum`, or bounds no further apart than one
-    hundredth of the larger one's magnitude), and the run's first live exchange with that request already ran under both
-    and succeeded. Validation refuses a model whose pinned bytes decode outside that rule, so a decoder with the wrong
-    word order or scale fails before any I/O, and the engine checks every reading against the rule as it does today.
-    Bytes that are all `00` or all `ff` pin nothing, since a register nobody set reads the same. An `expect` or a rule
-    written after the device had answered that request anchors nothing, since the device's own reply would then confirm
-    itself. A pin confirms the item and the value its decoder gives; the unit stays the document's. `readback`: an
-    `agreed` row report with an effect that read back through the output. `coverage` gains `outputs` (the anchor of
-    each) and `outputs_unconfirmed` (those with neither `reference` nor `pinned`). The stage notes name the unconfirmed
-    outputs as one open question for ground. In device-first interpretation the brief asks for the uncertainty
-    `not_confirmed_on_device` on each output it does not pin in this way, as it asks for `not_exercised` on a write
-    today, and the tool renders it as a `Warning:` line. When ground is observed in such a run, an unconfirmed output
-    without it is one `anchor` entry of the device diff: it starts a repair once and is then an open question, as a
-    behaviour defect is. The notes also name a confirmed output that still carries it.
+    output states the one value those bytes stand for as a `value` rule (an `enum` of one member, or bounds no further
+    apart than one millionth of the larger one's magnitude, room for a float32's rounding), and the run's first live
+    exchange with that request already ran under both and succeeded. Validation refuses a model whose pinned bytes
+    decode outside that rule, so a pinned output reads the stated value or the model fails before any I/O, and the
+    engine checks every reading against the rule as it does today. An `enum` of several members pins nothing:
+    `enum: [1, 256]` admits the bytes `0001` read in either byte order. Bytes that are all `00` or all `ff` pin nothing,
+    since a register nobody set reads the same. An `expect` or a rule written after the device had answered that request
+    anchors nothing, since the device's own reply would then confirm itself. A pin confirms the item and the value its
+    decoder gives; the unit stays the document's. `readback`: an `agreed` row report with an effect that read back
+    through the output. `coverage` gains `outputs` (the anchor of each) and `outputs_unconfirmed` (those with neither
+    `reference` nor `pinned`). The stage notes name the unconfirmed outputs as one open question for ground. In
+    device-first interpretation the brief asks for the uncertainty `not_confirmed_on_device` on each output it does not
+    pin in this way, as it asks for `not_exercised` on a write today, and the tool renders it as a `Warning:` line. When
+    ground is observed in such a run, an unconfirmed output without it is one `anchor` entry of the device diff: it
+    starts a repair once and is then an open question, as a behaviour defect is. The notes also name a confirmed output
+    that still carries it.
 11. **Start from documents.** `start` accepts `documents`, a list of `{path, sha256}`, with `device` and `mission`, and
     with or without `firmware`. Without `firmware` the descriptor holds no `firmware_sha256`. The service hashes each
     document as it hashes the firmware. Without `firmware`, interpretation runs device first with the documents laid out

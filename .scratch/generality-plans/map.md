@@ -28,14 +28,17 @@ Two smaller decisions sit inside specs: how an emulated I2C/SPI bus reaches the 
 
 | Workstream | Kind | Tickets | Ready now | Depends on |
 | --- | --- | --- | --- | --- |
-| [esp-riscv-images](../esp-riscv-images/spec.md) | Correction (bug) | 2 | all | none |
-| [analysis-front-end](../analysis-front-end/spec.md) | Correction and extension | 5 | 01 to 04 | none |
-| [honest-ledger](../honest-ledger/spec.md) | Measurement integrity | 2 | 01 | ADR 0016 for 02 |
+| esp-riscv-images ([resolved](../resolved.md#esp-riscv-images)) | Correction (bug) | 2 | done | none |
+| [analysis-front-end](../analysis-front-end/spec.md) | Correction and extension | 5 | open parts of 01, 03, 04 (02 done) | none |
+| [honest-ledger](../honest-ledger/spec.md) | Measurement integrity | 2 | none (01 done) | ADR 0016 for 02 |
 | [supplied-transports](../supplied-transports/spec.md) | Gap: graded runs beyond UART | 2 | none | bus-bridge decision |
 | [generality-eval](../generality-eval/spec.md) | Measurement (lives with the benchmark) | 5 | none | ADR 0013 |
 | [interface-triage](../interface-triage/spec.md) | Gap: firmware without a dispatcher | 7 | none | ADR 0014, analysis-front-end 01 |
 | [interface-model-8](../interface-model-8/spec.md) | Gap: protocols /7 cannot express | 8 | none | ADR 0015 |
 | [modbus-rtu](../modbus-rtu/spec.md) | Gap: a published protocol with a per-device register map | 17 | 01 (human), 03 | ADR 0017, interface-model-8 01, sealed test devices |
+
+Done so far, in PRs 54, 55 and 57 (2026-12-05): esp-riscv-images, analysis-front-end 02 with parts of 01, 03 and 04,
+and honest-ledger 01. Each is recorded in [resolved work](../resolved.md).
 
 ## Order
 

@@ -34,7 +34,8 @@ representative of the wider firmware population.
 | G | Cortex-M raw | register file | I2C (bus bridge) | STM32 HAL I2C slave example, two others |
 | N (negative control) | any | interpreted | UART text lines | MicroPython REPL |
 
-Cells E and G depend on `.scratch/esp-riscv-images` and `.scratch/supplied-transports`. Run cells A to D first.
+Cells E and G depend on esp-riscv-images (resolved, `.scratch/resolved.md`) and `.scratch/supplied-transports`.
+Run cells A to D first.
 
 ## Interfaces
 

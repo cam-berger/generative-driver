@@ -1,5 +1,5 @@
 """The tools of a package as an MCP client gets them from `generative-driver serve`, over standard input and output
-(docs/features/package-format/03-package.md, Behaviours 03-B9 and 03-B10).
+(the package-format Run, Behaviours 03-B9 and 03-B10, in `.scratch/resolved.md`).
 
 The command runs as a child process on a package emitted from an invented model. The device is a scripted one on a
 local socket; a test that only lists tools gives a binding no call ever opens."""

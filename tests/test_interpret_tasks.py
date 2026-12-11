@@ -498,7 +498,7 @@ TABLED = {name: {**entry, 'rows': rows(name, entry['replies']['steps'][0])} for 
 
 class BehaviourTableTests(TaskCase):
     """Task mode writes the behaviour table: each handler its operation's rows, the configurator joins them
-    (`.scratch/pilot-20261127/issues/02-answers-are-not-differences.md`, part B)."""
+    (pilot-20261127 ticket 02, part B, in `.scratch/resolved.md`)."""
 
     def test_pilot02_B4_the_rows_of_each_fragment_are_assembled_into_the_behaviour_table(self):
         controller, run, _, folder = self.tasks_run({'inventory': INVENTORY, 'fragments': TABLED})

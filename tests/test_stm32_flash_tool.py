@@ -1,6 +1,6 @@
 """The acquire tool that reads an STM32's flash through STM32CubeProgrammer's command-line program.
 
-Feature 01 of the stm32-acquire Run (docs/features/stm32-acquire/01-stm32-flash-read.md), 01-B9 to 01-B14, by
+Feature 01 of the stm32-acquire Run (`.scratch/resolved.md`), 01-B9 to 01-B14, by
 `toolkit.call_tool`. The program is the stand-in of `tests/stm32_programmer_stand_in.py`: it reads no chip, and what
 it prints is remembered, not observed. So these tests show how the tool starts the program and what it does with the
 program's files and exit codes. They give no physical evidence.

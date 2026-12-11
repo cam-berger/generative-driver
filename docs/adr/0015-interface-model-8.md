@@ -19,8 +19,8 @@ inexpressible:
 The behaviour table (`interface-behaviour/1`) has the matching limit on the device side: a state test is `eq`/`ne` on
 one output, and an effect sets an output to a constant or a parameter (`interface_runtime/behaviour.py`). Counters,
 toggles and relative changes cannot be stated, so they end up as `unobservable` text that no call can test. Rows
-cannot carry the requests that bring a device into their state, which `.scratch/unobserved-conditions/spec.md`
-parked as future work.
+cannot carry the requests that bring a device into their state, which the unobserved-conditions workstream parked
+as future work (`.scratch/resolved.md`).
 
 ## Decision
 

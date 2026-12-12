@@ -128,17 +128,17 @@ _BLANK_LINES = (b'\n', b'\r\n')
 
 def until_end(data, delimiter, skip_blank_lines=False):
     """Byte count of the `until` reply at the start of `data`, through its delimiter, or None while the delimiter has
-    not arrived. With `skip_blank_lines` the blank lines before the reply are read with it: the reply ends at the
-    delimiter of the first line that is not blank. The engine checks every reply's shape with the same rule."""
+    not arrived. With `skip_blank_lines` the blank lines before the reply are read with it, with either line end
+    whichever the delimiter is: the reply ends at the delimiter of the first line that is not blank. The engine checks
+    every reply's shape with the same rule."""
     start = 0
-    while True:
-        end = data.find(delimiter, start)
-        if end < 0:
-            return None
-        stop = end + len(delimiter)
-        if not skip_blank_lines or bytes(data[start:stop]) not in _BLANK_LINES:
-            return stop
-        start = stop
+    while skip_blank_lines:
+        blank = [line for line in _BLANK_LINES if data.startswith(line, start)]
+        if not blank:
+            break
+        start += len(blank[0])
+    end = data.find(delimiter, start)
+    return None if end < 0 else end + len(delimiter)
 
 
 def _request(tx, rx, timeout_ms, modes):

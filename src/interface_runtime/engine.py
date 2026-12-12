@@ -451,9 +451,10 @@ def _decoder(decoder, captures, where, tag=SCHEMA):
                 _integer(decoder["mask"], 1, (1 << 64) - 1, where)
             if "shift" in decoder:
                 _integer(decoder["shift"], 0, 8 * size - 1, where)
-        for key in ("scale", "offset_value"):
-            if key in decoder:
-                _require(_finite(decoder[key]), where, "numeric transform must be finite")
+    # Every decoder that scales its number, those that read it from text included.
+    for key in ("scale", "offset_value"):
+        if key in decoder:
+            _require(_finite(decoder[key]), where, "numeric transform must be finite")
     bound = captures[decoder["from"]]
     if kind == "cstring":
         _integer(decoder["offset"], 0, 65535, where)
@@ -850,7 +851,8 @@ def _list_field(value, decoder):
     _require(index < len(fields), "output", f"reply has no field {index}: its list holds {len(fields)}")
     field = fields[index]
     bare = field.strip(" \t")
-    if quote and len(bare) >= 2 and bare[0] == quote and bare[-1] == quote:
+    # One pair holds the field whole when the quote that opens it closes at its last character.
+    if quote and len(bare) >= 2 and bare[0] == quote and bare.find(quote, 1) == len(bare) - 1:
         return bare[1:-1], True
     return field, False
 

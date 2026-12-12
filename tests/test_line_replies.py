@@ -138,6 +138,15 @@ class ListFieldTests(unittest.TestCase):
         plain = reading(decoder, 'AT+CCLK?', '+CCLK:', replies)
         self.assertEqual(plain['outputs'], {'value': '"94/05/06'}, plain)
 
+    def test_a_field_that_no_one_pair_of_quotes_holds_whole_is_returned_as_written(self):
+        decoder = {'kind': 'line_text', 'line_prefix': '+X:', 'delimiter': ',', 'index': 1, 'quote': '"'}
+        for field, expected in (('"A"-"B"', '"A"-"B"'), ('"A""B"', '"A""B"'), ('"A"x', '"A"x'), ('x"A"', 'x"A"'),
+                                ('"A,B"', 'A,B'), ('""', ''), (' "A" ', 'A')):
+            with self.subTest(field=field):
+                replies = {**REPLIES, b'AT+X?': information('+X: 1,' + field + ',2')}
+                result = reading(decoder, 'AT+X?', '+X:', replies)
+                self.assertEqual(result['outputs'], {'value': expected}, result)
+
     def test_a_field_the_reply_does_not_hold_fails_the_operation(self):
         result = reading({'kind': 'line_number', 'line_prefix': '+CSQ:', 'delimiter': ',', 'index': 2},
                          'AT+CSQ', '+CSQ:')
@@ -201,6 +210,16 @@ class DecoderValidationTests(unittest.TestCase):
                       defect(with_output({'kind': 'line_number', 'line_prefix': '+CSQ:', 'skip_blank': True})))
         self.assertIn('unknown fields', defect(with_output({'kind': 'utf8', 'delimiter': ',', 'index': 0})))
 
+    def test_the_scale_and_offset_of_a_number_read_from_text_are_finite_numbers(self):
+        for decoder in ({'kind': 'kv_number', 'key': '+CSQ:', 'skip_blank': True},
+                        {'kind': 'line_number', 'line_prefix': '+CSQ:'}):
+            for name in ('scale', 'offset_value'):
+                for value in ('2', True, None, [1]):
+                    with self.subTest(kind=decoder['kind'], name=name, value=value):
+                        self.assertIn('numeric transform must be finite',
+                                      defect(with_output({**decoder, name: value})) or 'valid')
+                self.assertIsNone(defect(with_output({**decoder, name: 0.5})))
+
     def test_a_line_number_is_a_number_to_the_meaning_rules(self):
         number = {'kind': 'line_number', 'line_prefix': '+CSQ:'}
         self.assertIsNone(defect(with_output({**number, 'value': {'type': 'integer', 'minimum': 0, 'maximum': 99}})))
@@ -241,13 +260,23 @@ class BlankLineTests(unittest.TestCase):
         self.assertEqual(seen, [b'AT+CGMM', b'AT', b'AT+CGMM', b'AT'])
 
     def test_until_passes_over_several_blank_lines_and_either_line_end(self):
-        for reply, delimiter in ((b'\r\n\r\n\r\nOK\r\n', '0a'), (b'\n\nOK\r\n', '0a'), (b'\r\n\r\nOK\r\n', '0d0a')):
+        for reply, delimiter in ((b'\r\n\r\n\r\nOK\r\n', '0a'), (b'\n\nOK\r\n', '0a'), (b'\r\n\r\nOK\r\n', '0d0a'),
+                                 (b'\n\r\nOK\r\n', '0d0a'), (b'\r\n\n\nOK\r\n', '0d0a'), (b'\nOK\r\n', '0d0a')):
             with self.subTest(reply=reply, delimiter=delimiter):
                 with v250_modem.serving({**REPLIES, b'AT': reply}) as binding:
                     result = execute(self.until(skip_blank_lines=True, delimiter_hex=delimiter), 'attend',
                                      binding=binding)
                 self.assertEqual((result['ok'], result['outputs'].get('result')), (True, 'OK'), result)
                 self.assertEqual(result['transcript'][-1]['rx_hex'], reply.hex())
+
+    def test_a_blank_line_of_the_other_line_end_leaves_nothing_for_the_next_request(self):
+        seen = []
+        with v250_modem.serving({**REPLIES, b'AT': b'\n\r\nOK\r\n'}, seen=seen) as binding:
+            first = execute(self.until(skip_blank_lines=True, delimiter_hex='0d0a'), 'attend', binding=binding)
+            again = execute(self.until(skip_blank_lines=True, delimiter_hex='0d0a'), 'attend', binding=binding)
+        for result in (first, again):
+            self.assertEqual((result['ok'], result['outputs'].get('bytes')), (True, b'OK\r\n'.hex()), result)
+            self.assertEqual(result['transcript'][-1]['rx_hex'], b'\n\r\nOK\r\n'.hex())
 
     def test_until_without_the_option_still_returns_the_blank_line_alone(self):
         for extra in ({}, {'skip_blank_lines': False}):
@@ -504,6 +533,13 @@ class EvidenceTests(unittest.TestCase):
         waiting = model()
         del waiting['operations']['read_operator']['steps'][0]['rx']['end_on_reject']
         self.assertTrue(behaviour_check(waiting, v250_modem.behaviour())['ok'])
+        # A row that says more follows the rejection contradicts the step: the driver would leave it unread.
+        longer = v250_modem.behaviour()
+        [row] = [row for row in longer['operations']['read_operator']['rows'] if row['id'] == 'read_operator.pin']
+        row['replies']['steps'][-1] += ['', 'OK']
+        said = {row['id']: (row['implemented'], row.get('reason'))
+                for row in behaviour_check(model(), longer)['rows']}
+        self.assertEqual(said['read_operator.pin'], (False, "the driver leaves part of the row's replies unread"))
 
     def test_a_live_probe_of_each_operation_replays_to_the_same_results(self):
         from interface_runtime.evidence import check_probe, run_samples

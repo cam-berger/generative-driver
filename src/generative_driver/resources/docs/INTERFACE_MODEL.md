@@ -125,7 +125,7 @@ A rejection line is a reply, with or without a completion line. `max_lines` is t
 
 ### A rejection that ends the reply
 
-*(8)* Where the accepted reply has several lines and the rejection is one line that nothing follows, `max_lines` cannot be 1, and the read above waits out its deadline before it returns the rejection. `"end_on_reject":true` on the `lines` receive says that the firmware sends nothing after its rejection line: the first line starting with a `reject_line_prefix` then ends the reply, as the completion line does, and the rejection returns at once. Set it only where the code shows that nothing follows; a completion line that does follow is left for the next request to read. Qualification and the behaviour check send such a step its rejection line alone.
+*(8)* Where the accepted reply has several lines and the rejection is one line that nothing follows, `max_lines` cannot be 1, and the read above waits out its deadline before it returns the rejection. `"end_on_reject":true` on the `lines` receive says that the firmware sends nothing after its rejection line: the first line starting with a `reject_line_prefix` then ends the reply, as the completion line does, and the rejection returns at once. Set it only where the code shows that nothing follows; a completion line that does follow is left for the next request to read. Qualification sends such a step its rejection line alone, and a `rejects` row replies with it alone: the behaviour check reports a row whose `replies` continue after it as left unread.
 
 ### Blank lines
 

@@ -1,0 +1,10 @@
+{"schema":"interface-replies/2","operations":{
+ "identify":{"steps":[{"hex":"010304123401023ed4"}]},
+ "read_setpoint":{"steps":[{"hex":"01030200fa3807"}]},
+ "read_register":{"steps":[{"hex":"01030201023815"}],"parameters":{"address":1}},
+ "read_inputs":{"steps":[{"hex":"01040600d701e003f5d43c"}]},
+ "read_coil_2":{"steps":[{"hex":"01010105918b"}]},
+ "read_float_abcd":{"steps":[{"hex":"01030441ac00002e2e"}]},
+ "write_setpoint":{"steps":[{"hex":"0106000201136857"}],"parameters":{"value":275}},
+ "read_register_up_to":{"steps":[{"hex":"01030201023815"}],"parameters":{"address":1}}
+}}

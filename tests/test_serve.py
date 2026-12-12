@@ -1,5 +1,5 @@
 """One command serves a package to an agent: `generative-driver serve PACKAGE --binding JSON`
-(docs/features/package-format/03-package.md, Behaviours 03-B8 to 03-B13).
+(the package-format Run, Behaviours 03-B8 to 03-B13, in `.scratch/resolved.md`).
 
 The command runs as a child process and is spoken to over MCP on its standard input and output. The device is a
 scripted one on a local socket, or a stand-in serial module on the child's import path; packages are emitted from

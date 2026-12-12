@@ -1,0 +1,9 @@
+== who owns an invalid frame (identify, frame receive with crc16_modbus) ==
+corrupt_check  code=integrity  fault=host   frame check value does not match its contents
+bad_sync       code=framing    fault=model  reply does not begin with the declared sync bytes
+bad_length     code=limit      fault=model  declared frame length 65 exceeds max_bytes 64
+
+== what the qualifier sends for read_setpoint ==
+positive reply       01030200fa3807
+mutate:010302        01030200fa3807 applicable=True equals_positive=True (last pinned byte changed, frame kept well formed)
+unrelated            0103025afa02a7 applicable=True equals_positive=False (content byte 3 changed, frame kept well formed)

@@ -1,5 +1,5 @@
 """No text a worker gets names what a package no longer holds, and the tools table says what the three emit tools do
-now (docs/features/package-format/03-package.md, Behaviour 03-B16).
+now (the package-format Run, Behaviour 03-B16, in `.scratch/resolved.md`).
 
 The prompts are those of scripted runs: no model runs and no device is touched."""
 import json
@@ -98,7 +98,7 @@ class WorkerTextTests(unittest.TestCase):
 
 class UnconfirmedRowTextTests(unittest.TestCase):
     """What a worker is told about a test of a row that the device could not confirm
-    (`.scratch/unobserved-conditions/spec.md`, section 4; decision of the user, 2026-11-30)."""
+    (unobserved-conditions, section 4, in `.scratch/resolved.md`; decision of the user, 2026-11-30)."""
     RULE = ('holds `unobserved` did not count', 'the device cannot show the condition it names',
             "by a known sequence of the model's operations and name the row again")
 

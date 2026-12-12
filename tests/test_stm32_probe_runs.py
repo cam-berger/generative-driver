@@ -1,6 +1,6 @@
 """Runs whose binding declares an ST-LINK debug probe.
 
-Feature 01 of the stm32-acquire Run (docs/features/stm32-acquire/01-stm32-flash-read.md), 01-B3 to 01-B8 and 01-B15,
+Feature 01 of the stm32-acquire Run (`.scratch/resolved.md`), 01-B3 to 01-B8 and 01-B15,
 at the configurator. The operator declares the probe as `debug_probe` in a run's binding. The configurator takes it
 out of the binding, leases it, assigns the acquire worker the tool that reads an STM32's flash, and supplies that tool
 the program, the probe and the reset permission.

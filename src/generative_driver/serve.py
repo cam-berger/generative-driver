@@ -1,6 +1,6 @@
 """`generative-driver serve PACKAGE --binding JSON`, the one way a package is served to an agent
-(docs/adr/0010-a-package-is-data-in-one-format.md; docs/features/package-format/03-package.md, Behaviours 03-B10 to
-03-B12; .scratch/serve-over-http/spec.md).
+(docs/adr/0010-a-package-is-data-in-one-format.md; the package-format Run, Behaviours 03-B10 to 03-B12, in
+`.scratch/resolved.md`; .scratch/serve-over-http/spec.md).
 
 The command checks the package, opens a managed session through the service and serves the package's tools over MCP on
 its standard input and output or, with `--transport streamable-http`, over Streamable HTTP. Every call runs through that session, so the service keeps exclusive device access, the

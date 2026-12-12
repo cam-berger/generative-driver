@@ -1,5 +1,5 @@
 """Fresh reuse gets the generated tools of the package and nothing else, and what it leaves behind names the model
-and the manifest (docs/features/package-format/03-package.md, Behaviours 03-B5 and 03-B7).
+and the manifest (the package-format Run, Behaviours 03-B5 and 03-B7, in `.scratch/resolved.md`).
 
 The generic runs skip the stages before emit and reuse a package emitted from an invented model, on the smoke's
 stand-in device. The run on a supplied device is the scripted one of `tests/test_supplied_runs.py`, on its

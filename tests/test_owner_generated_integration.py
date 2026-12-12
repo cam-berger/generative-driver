@@ -206,7 +206,8 @@ class OwnerGeneratedTests(unittest.TestCase):
                 self.assertFalse(result['ok'])
                 self.assertEqual(len(sent),1)
                 self.assertEqual(len(timeouts),1)
-                self.assertTrue(600 < timeouts[0] <= 620, timeouts)
+                # deadline - monotonic() can round above 620 when the clock does not move between the two reads.
+                self.assertTrue(600 < timeouts[0] <= 620 + 1e-6, timeouts)
 
     def test_recovery_accepts_only_owner_proven_generated_completed_model_failure(self):
         from generative_driver.device_recovery import unresolved_outcomes

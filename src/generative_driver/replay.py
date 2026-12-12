@@ -144,11 +144,11 @@ async def _replay(root, steps, context, gateway, workspace):
     async with contextlib.AsyncExitStack() as stack:
         session, listed, unavailable = None, set(), 'No gateway tools are assigned to this stage'
         if gateway and any('call' in step for step in steps):
-            from mcp import ClientSession, StdioServerParameters
-            from mcp.client.stdio import stdio_client
+            from mcp import ClientSession
+            from .scripted_worker import gateway_streams
             try:
-                streams = await stack.enter_async_context(stdio_client(StdioServerParameters(
-                    command=gateway['command'], args=list(gateway.get('args') or []))))
+                streams = await stack.enter_async_context(gateway_streams(
+                    gateway if gateway.get('url') else {**gateway, 'args': list(gateway.get('args') or [])}))
                 session = await stack.enter_async_context(ClientSession(*streams, read_timeout_seconds=CALL_TIMEOUT))
                 await session.initialize()
                 listed = {tool.name for tool in (await session.list_tools()).tools}
@@ -223,7 +223,8 @@ def main(argv=None):
     parser.add_argument('--candidate', required=True)
     parser.add_argument('--candidate-sha256', required=True)
     parser.add_argument('--stage', required=True, choices=STAGES)
-    parser.add_argument('--gateway', help='JSON {"command", "args"} of the stage gateway')
+    parser.add_argument('--gateway', help='JSON {"command", "args"} or {"url", "bearer_token_env_var"} of the stage '
+                                          'gateway')
     args = parser.parse_args(argv)
     # The configurator writes the prompt as UTF-8; a pipe's platform encoding (Windows' ANSI code page) is unreliable.
     report = replay_stage(args.candidate, args.candidate_sha256, args.stage, sys.stdin.buffer.read().decode('utf-8'),

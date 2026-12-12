@@ -54,7 +54,7 @@ A run emits a package: five files of data that hold the driver, its MCP tools, i
 uv run generative-driver serve PACKAGE --binding '{"host": "127.0.0.1", "port": 12345}'
 ```
 
-The binding above is an example; the package's `README.md` gives the form for its device. The server and its tools are named after the device. See [the package](docs/extending-drivers-and-mcp.md#the-package) and [the command](docs/extending-drivers-and-mcp.md#serve-a-package).
+The binding above is an example; the package's `README.md` gives the form for its device. The server and its tools are named after the device. Codex starts the command over standard input and output; for a client that connects to a URL, such as Open WebUI, add `--transport streamable-http --port 8000`. See [client configuration](docs/extending-drivers-and-mcp.md#client-configuration), [the package](docs/extending-drivers-and-mcp.md#the-package) and [the command](docs/extending-drivers-and-mcp.md#serve-a-package).
 
 ## Next
 

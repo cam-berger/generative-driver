@@ -35,13 +35,23 @@ def main(argv=None):
     dashboard.add_argument("run_id")
     dashboard.add_argument("--port", type=int, default=0, help="Local port; default selects an available port")
     dashboard.add_argument("--no-open", action="store_true", help="Print the URL without opening a browser")
-    serving = commands.add_parser("serve", help="Serve the tools of a package over MCP on standard input and output, "
-                                                "through a managed session of its own")
+    serving = commands.add_parser("serve", help="Serve the tools of a package over MCP, on standard input and output "
+                                                "or over Streamable HTTP, through a managed session of its own")
     serving.add_argument("package", help="Folder of a package in the format interface-package/3")
     serving.add_argument("--binding", required=True,
                          help="The connection to the device as JSON; README.md of the package shows its form")
     serving.add_argument("--allow-effect", action="append", default=[], choices=["write", "actuate", "reset"],
                          help="Permit calls that have this effect; repeat the flag for each effect. A read needs none")
+    serving.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio",
+                         help="stdio (the default) for a client that starts the command, such as Codex; "
+                              "streamable-http for one that connects to a URL, such as Open WebUI")
+    serving.add_argument("--host", default="127.0.0.1",
+                         help="Address to listen on with streamable-http; default 127.0.0.1. Any other address "
+                              "needs --token-env")
+    serving.add_argument("--port", type=int, default=8000,
+                         help="Port to listen on with streamable-http; default 8000, 0 selects a free port")
+    serving.add_argument("--token-env", metavar="NAME",
+                         help="Environment variable holding the bearer token every HTTP request must carry")
     run = commands.add_parser("run", help="Start a durable run from a JSON specification")
     run.add_argument("--spec", required=True)
     commands.add_parser("tools", help="List installed low-level developer tools")
@@ -91,7 +101,8 @@ def main(argv=None):
         return 0 if report["ok"] else 1
     if args.command == "serve":
         from .serve import serve
-        return serve(args.package, args.binding, args.allow_effect, home=args.home)
+        return serve(args.package, args.binding, args.allow_effect, home=args.home, transport=args.transport,
+                     host=args.host, port=args.port, token_env=args.token_env)
     if args.command == "dashboard":
         from .dashboard import watch
         return watch(args.run_id, home=args.home, port=args.port, open_browser=not args.no_open)

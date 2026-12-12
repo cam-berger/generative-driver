@@ -467,24 +467,33 @@ def _check_copy(pkg, checked, expected_manifest_sha256):
                   if (pkg/name).read_bytes() != rendered]
         if edited:
             return {'ok':False,'defects':edited,'integrity_ok':False,'replay_status':'passed','_exit':1}
+    served = None
+    if compared['ok']:
+        # The same samples, through the server a package is served by (.scratch/serve-over-http).
+        from .served_replay import served_replay
+        served = served_replay(pkg, checked, evidence)
+        if served['status'] == 'failed':
+            compared = {**compared,'ok':False,'defects':[{'where':'served_replay','what':served['reason']}]}
     return {'ok':compared['ok'],'defects':compared['defects'],'integrity_ok':True,
-            'replay_status':'passed' if compared['ok'] else 'failed','evidence_kind':'replay',
+            'replay_status':'passed' if compared['ok'] or served is not None else 'failed',
+            'served_replay':served,'evidence_kind':'replay',
             'source_evidence_kind':compared['source_evidence_kind'],
             'evidence_sha256':checked['manifest']['files'][entry['evidence']],
             'manifest_pin_verified':expected_manifest_sha256 is not None,'_exit':0 if compared['ok'] else 1}
 
 
-def run_child(package, operation, parameters, binding, grants):
+def run_child(package, operation, parameters, binding, grants, replay=None):
     """One operation of the checked package in the folder `package`, run by the installed runtime in a child process
     (`interface_runtime.child`), which is given this process's import path. Every use of a package starts it here. The
     call counts as passed with exit 0, ok true and a verified identity. A host failure around the call (its working
-    folder, starting the process, a timeout) is this call's host fault."""
+    folder, starting the process, a timeout) is this call's host fault. With `replay`, an `interface-replay/1`
+    fixture, the child runs on those recorded transactions instead of opening `binding`."""
     from interface_runtime import child
     command = child.command()
     try:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as cwd:
             done = subprocess.run(command, cwd=cwd, env={**os.environ,'PYTHONPATH':''},
-                                  input=child.request(package, operation, parameters, binding, grants),
+                                  input=child.request(package, operation, parameters, binding, grants, replay),
                                   capture_output=True, text=True, timeout=300)
     except subprocess.TimeoutExpired:
         return {'operation':operation,'command':command,'returncode':None,'stdout_json':None,'stderr':'',

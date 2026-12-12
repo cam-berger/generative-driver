@@ -86,6 +86,44 @@ The command refuses before it serves, for a package the check refuses, a binding
 
 The command closes its session when it ends. When the client closes the command's standard input, the command waits for a call that is still running and then closes the session, which frees the binding. On macOS and Linux, SIGINT or SIGTERM makes it try the close once and exit. On Windows the close is claimed only for a closed standard input. The close is refused while an invocation is still active or an effect is uncertain. The command then writes the reason and the session's id to standard error, exits with a non-zero status and leaves the session as it is for the operator to resolve. It never repeats a call and never closes by force. [Setup](setup.md#serve-a-package) says how the operator frees such a session, and one that a killed command left open.
 
+### Over Streamable HTTP
+
+A client that connects to a URL instead of starting a process, such as Open WebUI, needs the Streamable HTTP transport:
+
+```text
+generative-driver serve PACKAGE --binding '{"host": "127.0.0.1", "port": 12345}' --transport streamable-http --port 8000
+```
+
+The command opens the same session, writes `serving http://127.0.0.1:8000/mcp` to standard error once it listens, and serves the same tools at that URL. `--port 0` selects a free port. Clients may connect and leave; every client is served through the one session, with the effects the command was started with. The command serves until it gets SIGINT or SIGTERM on macOS and Linux, or Ctrl+C in its console on Windows, where SIGTERM ends the process at once and leaves the session open. It then lets a running call end and makes the one attempt to close, as above. A server that cannot listen, for a port in use, closes its session and exits with a non-zero status.
+
+The server listens on `127.0.0.1` unless `--host` says otherwise. Whoever reaches the port may call every tool with every granted effect, so the command refuses any other host unless `--token-env NAME` names an environment variable that holds a bearer token. Every request must then carry `Authorization: Bearer <token>`. A request without it is answered `401` and never reaches the session. The token may also be used on the loopback. The token is read from the environment so that it never appears in a process list. The server speaks plain HTTP, so the token and every call cross the network in cleartext: listen beyond the loopback only on a network you trust, such as the host's Docker bridge.
+
+### What the evidence covers
+
+The served tools earn the driver's verdict through the same code that serves them; no separate server is generated.
+
+- **Emit** replays the probe record through the served path: the package's tools on a Streamable HTTP server on the loopback with a fresh bearer token, called by the MCP SDK's HTTP client, each call checked by the tool adapter and run in the child runtime over the sample's recorded exchanges. Each sample's outputs, `ok` and transcript must equal the probe's. The emit result's `served_replay` says `passed`, `failed` or `not_run` with the reason: a channel that resets on open, or an operation with preconditions, cannot be replayed from the probe and is never a pass.
+- **Fresh reuse** reaches the generated tools over Streamable HTTP: the worker is given the gateway's loopback URL and a token of its own, so the live operations that decide equivalence pass through the same transport, adapter and child runtime as `serve`.
+
+`serve`'s session bookkeeping belongs to the service; reuse exercises the run's twin of it, not the same function. Nothing here is a formal proof, for the driver or the server.
+
+### Client configuration
+
+**Codex** starts the command. Add it to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.samp1]
+command = "generative-driver"
+args = ["serve", "/path/to/package", "--binding", '{"host": "127.0.0.1", "port": 12345}']
+startup_timeout_sec = 30
+```
+
+or run `codex mcp add samp1 -- generative-driver serve /path/to/package --binding '{"host": "127.0.0.1", "port": 12345}'`. The command checks the package, may start the configurator and opens a session before it answers, so raise `startup_timeout_sec` above Codex's default of ten seconds. Append `"--allow-effect", "write"` and so on to `args` for each effect. Use the full path of `generative-driver` if Codex does not find it on its `PATH`.
+
+**Open WebUI** (0.6.31 or later) speaks Streamable HTTP only. Start the command with `--transport streamable-http --port 8000`, then under Admin Settings, Integrations, External Tool Servers add a connection of the type MCP (Streamable HTTP) with the URL `http://127.0.0.1:8000/mcp` and the auth None. Open WebUI in Docker reaches the host at `http://host.docker.internal:8000/mcp`; the command then needs `--host 0.0.0.0 --token-env GD_TOKEN`, and the connection the auth Bearer with that token.
+
+Any other client that takes a command and arguments, or a Streamable HTTP URL, is configured the same way.
+
 This command is the one way to serve a package. The module `generative_driver.device_mcp` refuses a `--package` option as unknown; the configurator still starts that module to serve the reuse worker of a run.
 
 ## Managed use and generated MCP

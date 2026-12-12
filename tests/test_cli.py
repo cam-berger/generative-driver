@@ -84,7 +84,13 @@ class CliTests(unittest.TestCase):
                     if original['status']=='blocked':break
                     time.sleep(.01)
                 command=[sys.executable,'-m','generative_driver','--home',temp,'resume',run['run_id'],'--budget-seconds','120']
-                refused=subprocess.run(command,cwd=temp,capture_output=True,text=True)
+                # The run is blocked a moment before its worker is gone; until then resume says so instead.
+                until=time.monotonic()+10
+                while True:
+                    refused=subprocess.run(command,cwd=temp,capture_output=True,text=True)
+                    if ('Previous worker is still stopping' not in refused.stdout
+                            or time.monotonic()>until):break
+                    time.sleep(.1)
                 self.assertEqual(refused.returncode,1,refused.stderr)
                 self.assertIn('budget_reason',json.loads(refused.stdout)['reason'])
                 resumed=subprocess.run([*command,'--budget-reason','Operator approved test extension'],cwd=temp,capture_output=True,text=True)

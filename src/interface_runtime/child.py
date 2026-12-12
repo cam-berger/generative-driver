@@ -20,12 +20,16 @@ def command():
     return [sys.executable, '-I', '-B', '-c', _BOOT]
 
 
-def request(package, operation, parameters, binding, allow_effects):
+def request(package, operation, parameters, binding, allow_effects, replay=None):
     """What the child reads from its standard input: the import path of this process, the package's folder, the
-    operation, its parameters, the binding and the effect grants, as one JSON document."""
-    return json.dumps({'path': [os.path.abspath(entry) for entry in sys.path], 'package': str(package),
-                       'operation': operation, 'parameters': parameters, 'binding': binding,
-                       'allow_effects': list(allow_effects)}, allow_nan=False)
+    operation, its parameters, the binding and the effect grants, as one JSON document. With `replay`, an
+    `interface-replay/1` fixture, the call runs on those recorded transactions instead of opening the binding."""
+    given = {'path': [os.path.abspath(entry) for entry in sys.path], 'package': str(package),
+             'operation': operation, 'parameters': parameters, 'binding': binding,
+             'allow_effects': list(allow_effects)}
+    if replay is not None:
+        given['replay'] = replay
+    return json.dumps(given, allow_nan=False)
 
 
 def main(request):
@@ -34,7 +38,8 @@ def main(request):
     from .driver import execute_package
     try:
         result = execute_package(request['package'], request['operation'], request['parameters'],
-                                 binding=request['binding'], allow_effects=tuple(request['allow_effects']))
+                                 binding=request['binding'], allow_effects=tuple(request['allow_effects']),
+                                 replay=request.get('replay'))
     except (OSError, ValueError, TypeError, KeyError) as exc:
         result = {'ok': False, 'error': {'code': 'package_error', 'message': str(exc)}}
     print(json.dumps(result, allow_nan=False))

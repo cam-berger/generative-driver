@@ -38,7 +38,10 @@ def _launch(arguments):
             key, _, setting = value[len('mcp_servers.stage.'):].partition('=')
             overrides[key] = setting
     gateway = None
-    if 'command' in overrides:
+    if 'url' in overrides:
+        gateway = {'url': json.loads(overrides['url']),
+                   'bearer_token_env_var': json.loads(overrides.get('bearer_token_env_var', 'null'))}
+    elif 'command' in overrides:
         gateway = {'command': json.loads(overrides['command']), 'args': json.loads(overrides.get('args', '[]'))}
     return workspace, gateway, json.loads(overrides.get('enabled_tools', '[]'))
 
@@ -93,14 +96,32 @@ class _Gateway:
 
 @contextlib.asynccontextmanager
 async def _gateway(gateway, enabled, record):
-    from mcp import ClientSession, StdioServerParameters
-    from mcp.client.stdio import stdio_client
-    async with stdio_client(StdioServerParameters(command=gateway['command'], args=gateway['args'])) as streams:
+    from mcp import ClientSession
+    async with gateway_streams(gateway) as streams:
         async with ClientSession(*streams, read_timeout_seconds=_CALL_TIMEOUT) as session:
             await session.initialize()
             tools = _Gateway(session, enabled, record)
             await tools.list()
             yield tools
+
+
+@contextlib.asynccontextmanager
+async def gateway_streams(gateway):
+    """The MCP streams of a stage gateway: a process on standard input and output (`command`, `args`), or a Streamable
+    HTTP server (`url`) whose bearer token is in the environment variable `bearer_token_env_var`."""
+    if gateway.get('url'):
+        import os
+        from mcp.client.streamable_http import streamable_http_client
+        from mcp.shared._httpx_utils import create_mcp_http_client
+        token = os.environ.get(gateway.get('bearer_token_env_var') or '', '')
+        async with create_mcp_http_client(headers={'Authorization': 'Bearer ' + token} if token else None) as client:
+            async with streamable_http_client(gateway['url'], http_client=client) as streams:
+                yield streams[0], streams[1]
+    else:
+        from mcp import StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        async with stdio_client(StdioServerParameters(command=gateway['command'], args=gateway['args'])) as streams:
+            yield streams
 
 
 async def _acquire(tools, task, workspace):

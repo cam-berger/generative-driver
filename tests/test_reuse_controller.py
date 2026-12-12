@@ -63,7 +63,19 @@ class FreshReuseControllerTests(unittest.TestCase):
             return {'ok': True, 'artifacts': artifacts,
                     'checks': [{'name': 'scripted_artifact_exists', 'passed': True}]}
 
-        with patch.object(controller, '_prepare', side_effect=prepare), patch.object(controller, '_check', side_effect=check):
+        class Gateway:
+            # No service serves this in-process controller, so the reuse gateway could not reach it; this worker never
+            # calls it. test_service_smoke starts the real one.
+            url, env = 'http://127.0.0.1:9/mcp', {}
+
+            def __init__(self, command, args):
+                pass
+
+            def stop(self):
+                pass
+
+        with patch.object(controller, '_prepare', side_effect=prepare), patch.object(controller, '_check', side_effect=check), \
+                patch('generative_driver.device_mcp.HttpGateway', Gateway):
             run = controller.call('start', {'goal': 'Use the emitted driver for the desired functions',
                                             'executor_config': {'command': command}})
             result = self.wait_stopped(controller, run)

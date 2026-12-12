@@ -3,9 +3,11 @@ smoke` checks: a service of its own, a scripted worker in place of Codex, the si
 
 The model the worker hands on reads its values with the decoders and the line framing that `interface-model/8` added,
 so the run takes them through the configurator's own checks, the device calls of probe and ground, the package and its
-replay, and fresh reuse. It shows that the kit's machinery carries such a model; it shows nothing about a model, a
-firmware image or a real modem. A temporary home only; no Codex and no hardware.
+replay, on the engine and through the Streamable HTTP server a package is served by, and fresh reuse over that
+transport. It shows that the kit's machinery carries such a model; it shows nothing about a model, a firmware image or
+a real modem. A temporary home only; no Codex and no hardware.
 """
+import json
 import os
 import shutil
 import sys
@@ -55,6 +57,17 @@ class StandInModemRunTests(unittest.TestCase):
         self.assertEqual(observed['verdict'], {'equivalent': True, 'basis': 'self-evidence', 'failed_checks': []})
         # The device was asked every command of the model, each in V.250 framing.
         self.assertLessEqual({b'AT+CGMM', b'AT+CPAS', b'AT+CSQ', b'AT+COPS?'}, set(seen))
+        # What ships beside the driver earned the same evidence (.scratch/serve-over-http/verified-serving.md): emit
+        # replayed the probe record through the served tools, and fresh reuse called its tool at the gateway's URL.
+        run = home / 'runs' / observed['run_id']
+        checks = [json.loads(line) for record in sorted(run.glob('checks/*/events.jsonl'))
+                  for line in record.read_text(encoding='utf-8').splitlines()]
+        served = [check['result']['served_replay'] for check in checks if check.get('tool') == 'emit_check']
+        self.assertEqual(served, [{'status': 'passed', 'reason': None, 'samples': 1}])
+        [launch] = [json.loads(record.read_text(encoding='utf-8'))
+                    for record in run.glob('work/reuse/*/_scripted_worker.json')]
+        self.assertRegex(launch['gateway']['url'], r'^http://127\.0\.0\.1:\d+/mcp$')
+        self.assertTrue(launch['called_tools'], launch)
 
 
 if __name__ == '__main__':

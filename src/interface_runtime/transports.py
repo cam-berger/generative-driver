@@ -116,6 +116,31 @@ def validate_channel(channel):
                     _fail(f'{field} has wrong endpoint direction/address')
 
 
+def _flags(rx, names):
+    for name in names:
+        if name in rx and type(rx[name]) is not bool:
+            _fail(f'{name} must be boolean')
+
+
+# A blank line as a stream holds it: a line end alone.
+_BLANK_LINES = (b'\n', b'\r\n')
+
+
+def until_end(data, delimiter, skip_blank_lines=False):
+    """Byte count of the `until` reply at the start of `data`, through its delimiter, or None while the delimiter has
+    not arrived. With `skip_blank_lines` the blank lines before the reply are read with it: the reply ends at the
+    delimiter of the first line that is not blank. The engine checks every reply's shape with the same rule."""
+    start = 0
+    while True:
+        end = data.find(delimiter, start)
+        if end < 0:
+            return None
+        stop = end + len(delimiter)
+        if not skip_blank_lines or bytes(data[start:stop]) not in _BLANK_LINES:
+            return stop
+        start = stop
+
+
 def _request(tx, rx, timeout_ms, modes):
     if not isinstance(tx, bytes) or len(tx) > MAX_BYTES:
         _fail('tx must be bytes of length 0..65536')
@@ -134,7 +159,9 @@ def _request(tx, rx, timeout_ms, modes):
         bound = _integer(rx['length'], 0, MAX_BYTES, 'length')
         delimiter = None
     elif mode == 'lines':
-        _fields(rx, ['mode','max_bytes','end','newline','max_lines'], ['mode','max_bytes','end'], 'rx')
+        _fields(rx, ['mode','max_bytes','end','newline','max_lines','skip_blank_lines','end_on_reject'],
+                ['mode','max_bytes','end'], 'rx')
+        _flags(rx, ('skip_blank_lines', 'end_on_reject'))
         bound = _integer(rx['max_bytes'], 2, MAX_BYTES, 'max_bytes')
         end = rx['end']
         if (not isinstance(end, dict) or len(end) != 1 or next(iter(end)) not in ('line_equals','line_token','line_prefix')):
@@ -148,7 +175,8 @@ def _request(tx, rx, timeout_ms, modes):
         delimiter = None
     else:
         required = ['mode','max_bytes'] + (['delimiter_hex'] if mode == 'until' else [])
-        _fields(rx, required, required, 'rx')
+        _fields(rx, required + (['skip_blank_lines'] if mode == 'until' else []), required, 'rx')
+        _flags(rx, ('skip_blank_lines',))
         bound = _integer(rx['max_bytes'], 1, MAX_BYTES, 'max_bytes')
         delimiter = None
         if mode == 'until':
@@ -158,6 +186,8 @@ def _request(tx, rx, timeout_ms, modes):
             delimiter = bytes.fromhex(value)
             if len(delimiter) > bound:
                 _fail('delimiter exceeds max_bytes')
+            if rx.get('skip_blank_lines') and delimiter not in _BLANK_LINES:
+                _fail('skip_blank_lines needs delimiter_hex 0a or 0d0a')
     return mode, bound, delimiter
 
 
@@ -283,6 +313,9 @@ class _Stream(_Handle):
         late. A device may answer a refused request with its rejection
         line in place of its completion line (.scratch/pilot-20261127/spec.md, ticket 01, which reverses the
         2026-10-27 rule that a rejection counts only with its completion line).
+        With rx['end_on_reject'] the rejection line itself ends the reply, as the completion line does: the device
+        sends nothing after it. With rx['skip_blank_lines'] a blank line is read and kept but is no line of the
+        reply: it is not counted against rx['max_lines'], and its bytes still count against `bound`.
         Framing violations and bound overruns fail the transaction."""
         end = rx['end']
         key, value = next(iter(end.items()))
@@ -303,10 +336,14 @@ class _Stream(_Handle):
             if newline == 'crlf' and not had_cr or newline == 'lf' and had_cr:
                 _fail('reply line framing does not match the declared newline', 'framing')
             line = (raw[:-1] if had_cr else raw).decode('utf-8', 'replace')
+            if not line and rx.get('skip_blank_lines'):
+                start = cut + 1
+                continue
             lines += 1
             if lines > rx.get('max_lines', 4096):
                 _fail('line count exceeds max_lines', 'limit')
-            rejected = rejected or any(line.startswith(prefix) for prefix in rejects)
+            rejects_here = any(line.startswith(prefix) for prefix in rejects)
+            rejected = rejected or rejects_here
             words = line.split(None, 1)
             token = words[0] if words else ''
             if (key == 'line_equals' and line == value) or (key == 'line_token' and token == value) \
@@ -316,7 +353,7 @@ class _Stream(_Handle):
                 if cut + 1 > bound:
                     _fail('completion line exceeds max_bytes', 'limit')
                 return cut + 1
-            if rejected and lines == rx.get('max_lines', 4096):
+            if rejected and (lines == rx.get('max_lines', 4096) or rejects_here and rx.get('end_on_reject')):
                 if cut + 1 > bound:
                     _fail('rejection reply exceeds max_bytes', 'limit')
                 return cut + 1
@@ -349,9 +386,8 @@ class _Stream(_Handle):
                         _remaining(deadline)
                         continue
                 elif mode == 'until':
-                    end = self.buffer.find(delimiter)
-                    if end >= 0 and end + len(delimiter) <= bound:
-                        count = end + len(delimiter)
+                    count = until_end(self.buffer, delimiter, rx.get('skip_blank_lines', False))
+                    if count is not None and count <= bound:
                         break
                     if len(self.buffer) >= bound:
                         _fail('delimiter not found within max_bytes', 'limit')

@@ -7,7 +7,7 @@ model and when it decodes an output; the driver contract is a view of the same f
 import math
 
 # The decoders that give a number; every other decoder gives text.
-NUMERIC_DECODERS = ('integer', 'float32', 'ascii_number', 'kv_number')
+NUMERIC_DECODERS = ('integer', 'float32', 'ascii_number', 'kv_number', 'line_number')
 
 
 def _exactly(value, fields, message):

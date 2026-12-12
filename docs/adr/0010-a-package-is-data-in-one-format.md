@@ -20,3 +20,5 @@ We considered three other ways:
 - Keep earlier formats readable. The owner starts fresh from the product as it is, and the drivers emitted so far are graded.
 
 The cost: a driver emitted before this change is made again by a new run. Using a driver on another machine needs the tool installed there. The worker's instructions change, and the benchmark has to show what that does to results.
+
+Amended 2026-12-12, by the owner's decision: the third rule holds for the package format and for every driver format the tool does not read. The driver format became `interface-model/8` when decoders and receive options for line replies were added (`INTERFACE_MODEL.md`, the parts marked *(8)*), and the tool still reads `interface-model/7` as the same language without them, with no conversion: a driver emitted as 7 is not made again. A model that names 7 and uses an addition is refused by the addition's name. The two other ways the owner was shown: refuse 7 as this record first said, or add the fields under the tag 7.

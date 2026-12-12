@@ -10,7 +10,7 @@ kit analysis; what it cannot do falls back to the single worker.
 A fragment's operation is the operation as it stands in the model, with what it means beside its wire steps
 (docs/adr/0010-a-package-is-data-in-one-format.md, decision 3). A precondition spans operations and a handler sees
 one, so the assembly takes each operation without preconditions and the cross-check, which sees the whole model,
-writes them. The configurator writes the model's one format tag itself.
+writes them. The configurator writes the model's format tag itself.
 
 The configurator calls `choose` from its interpret preparation and `run` from its stage launch; the attempt's output is
 left in the sealed workspace prepared for the single worker, and the interpret check collects it from there."""
@@ -460,7 +460,7 @@ class _Attempt:
 
 
 def _schema():
-    """The one format tag of an interface model, which the configurator writes into the frame a handler gets and into
+    """The format tag of a new interface model, which the configurator writes into the frame a handler gets and into
     the assembled model. An inventory names no format, and a `schema` a worker still writes there is ignored."""
     from interface_runtime.engine import SCHEMA
     return SCHEMA

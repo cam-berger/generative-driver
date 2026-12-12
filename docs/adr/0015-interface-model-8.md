@@ -2,6 +2,10 @@
 
 Status: Proposed, 2026-12-04.
 
+Note, 2026-12-12: the tag `interface-model/8` is now in use. It adds decoders and receive options for line replies, and `interface-model/7` is still read with no conversion
+([ADR 0010](0010-a-package-is-data-in-one-format.md), amendment). None of the five decisions below is built. If this record is accepted, its additions need the next tag, or join 8 as
+further fields; that choice is the owner's, and it holds for the additions of [ADR 0017](0017-a-standard-protocol-is-a-runtime-profile.md) too.
+
 `interface-model/7` describes an operation as straight-line steps whose transmitted bytes are built only from
 literals, parameters and checks (`interface_runtime/engine.py`, TX parts `hex`, `text`, `arg`/`format`, `check`).
 Each call opens its own connection (ADR 0008, "How it runs" in `docs/design.md`). These limits keep a model

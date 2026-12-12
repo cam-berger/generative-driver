@@ -14,7 +14,7 @@ Device-specific Python plugins, dynamic imports and expressions are outside the 
 
 ## Public operation
 
-The [model document](../src/generative_driver/resources/docs/INTERFACE_MODEL.md) describes the interface model, `interface-model/7`: the one document that states a driver. Each operation holds its meaning beside its wire steps. The driver contract is the public part of that model and the declarative protocol its wire part. The tool computes both as views and stores neither as a file.
+The [model document](../src/generative_driver/resources/docs/INTERFACE_MODEL.md) describes the interface model, `interface-model/8`: the one document that states a driver. Each operation holds its meaning beside its wire steps. The driver contract is the public part of that model and the declarative protocol its wire part. The tool computes both as views and stores neither as a file.
 
 Start with a `model.json` that validates and independently checked probe evidence. Write each meaning into the model, beside the wire steps. A meaning is optional: where one is missing, the tool reads `Meaning not documented.` and each result carries a warning. A meaning is part of the model, so changing one changes the model's hash, and a probe record taken with the earlier bytes no longer belongs to it. Changing wire behavior requires new probe/ground evidence. Every run asks its interpret worker for the meanings, and `emit_package` copies the model into the package byte for byte.
 
@@ -171,7 +171,7 @@ Registration refuses an effect declaration weaker than a declared dependency. Th
 
 ## Shared runtime capability
 
-Add reusable behavior in `src/interface_runtime`, never a per-device executable file. The one driver format, `interface-model/7`, names every step and decoder the engine knows; step/decoder IDs are validated allowlists. See the [model document](../src/generative_driver/resources/docs/INTERFACE_MODEL.md) for supported fields and bounds.
+Add reusable behavior in `src/interface_runtime`, never a per-device executable file. The driver format, `interface-model/8`, names every step and decoder the engine knows; step/decoder IDs are validated allowlists. See the [model document](../src/generative_driver/resources/docs/INTERFACE_MODEL.md) for supported fields and bounds.
 
 Add a behavior test that the current public CLI/package path fails. Implement typed configuration validation, execution bounds and an independent transaction fixture in the shared runtime. Update the model document and the validator; reject unknown capabilities before I/O. Add optional dependencies at the point of use, exercise replay, then qualify native macOS and Windows separately.
 
@@ -179,7 +179,7 @@ Add a behavior test that the current public CLI/package path fails. Implement ty
 
 The tool runs its installed runtime over a package's data in every use: a managed session, a generated MCP call, `emit_test_live` and the `emit_check` replay. A package holds no code, and nothing in its folder is imported or run. Every file must match the manifest and any pin. A package has no command line of its own, and every call opens the connection for that call. Using a driver on another machine needs the tool installed there.
 
-There is one package format, `interface-package/3`, and one driver format, `interface-model/7`. The tool refuses a package or a model of any other format and names the format it found. A driver emitted in an earlier format is made again by a new run. [ADR 0010](adr/0010-a-package-is-data-in-one-format.md) records the decision.
+There is one package format, `interface-package/3`. The driver format is `interface-model/8`, and the tool still reads `interface-model/7`, the same language without the parts the model document marks *(8)*: a driver emitted as 7 keeps working, and a model that names 7 and uses one of those parts is refused by that part's name. The tool refuses a package or a model of any other format and names the format it found. A driver emitted in a format the tool no longer reads is made again by a new run. [ADR 0010](adr/0010-a-package-is-data-in-one-format.md) records the decision and its amendment.
 
 ## Conformance evidence
 

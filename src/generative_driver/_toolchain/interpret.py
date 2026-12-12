@@ -14,7 +14,7 @@ from . import core
 SKILLS = os.path.join(core.BENCH, "toolchain", "skills")
 REPOSITORY = os.path.dirname(core.BENCH)
 
-# Every front end writes an executable interface model in the one format, so each gets the same model document and the
+# Every front end writes an executable interface model in the same format, so each gets the same model document and the
 # shared runtime as its kit (docs/adr/0010-a-package-is-data-in-one-format.md, decision 3).
 FRONT_ENDS = {"interpret-interface", "interpret-selfdescribing"}
 MODEL_DOC = "INTERFACE_MODEL.md"

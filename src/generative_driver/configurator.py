@@ -308,10 +308,10 @@ def _refuse_unknown_format(model):
     before it classifies the call by the model's effects, so a model of another format is refused whatever the run
     grants: the tool never starts, and nothing is marked uncertain.
     """
-    from interface_runtime.engine import SCHEMA, format_refusal
+    from interface_runtime.engine import READS, format_refusal
     if format_refusal(model) is not None:
         found = model.get('schema') if isinstance(model, dict) else None
-        raise ValueError('The model format is not one the runtime knows (it reads ' + SCHEMA + '), so it would refuse '
+        raise ValueError('The model format is not one the runtime knows (it reads ' + READS + '), so it would refuse '
                          'it before opening the device; nothing was dispatched: ' + repr(found)[:120])
 
 

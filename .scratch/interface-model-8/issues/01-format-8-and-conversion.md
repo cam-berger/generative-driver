@@ -19,3 +19,9 @@ Seams: runtime (`engine.validate_model`, `behaviour.validate_table`, `package`).
   `word_swap` on decoders and TX parts, a `float64` decoder and 64-bit TX formats (`.scratch/modbus-rtu/spec.md`,
   interfaces 1, 2 and 4). This ticket can then start when either ADR 0015 or ADR 0017 is accepted; its `Blocked by:`
   line and the spec's status say the same.
+- 2026-12-12, implementing agent: `interface-model/8` exists since the line-reply additions (decoder options
+  `skip_blank`, `delimiter`/`index`/`quote` and `line`, decoder `line_number`, receive options `skip_blank_lines` and
+  `end_on_reject`). `engine.validate_model` reads 8 and 7 by the tag a model names and converts nothing; `checks_run`
+  names the tag read; 6 and earlier are refused by name (V4, `tests/test_line_replies.py`, `FormatTests`). Still open
+  here: V1 and V3 (conversion and the manifest entry), `interface-behaviour/2`, and which tag the additions of ADR 0015
+  and ADR 0017 take.

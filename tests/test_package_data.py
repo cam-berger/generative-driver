@@ -298,7 +298,7 @@ class PackageCheckTests(PackageCheckCase):
         earlier = rewrite(self.package('earlier'), 'drivers/samp1.json',
                           lambda model: model.update(schema='interface-model/6'))
         self.assertRefused(earlier, "model format is not one this kit knows: 'interface-model/6'; "
-                                    'it reads interface-model/7')
+                                    'it reads interface-model/8 and interface-model/7')
         invalid = rewrite(self.package('invalid'), 'drivers/samp1.json',
                           lambda model: model['operations']['measure'].update(effect='observe'))
         self.assertRefused(invalid, 'drivers/samp1.json is not a valid interface model', 'operations.measure')

@@ -140,7 +140,7 @@ The frozen driver is a folder of data in the format `interface-package/3`. It ho
 | `README.md` | The documentation: the device's name, its operations, how to serve the driver, what was tested and what the evidence does not show. |
 | `manifest.json` | The format, the name, the version, the drivers and the SHA-256 of each of the other four files. |
 | `mcp.json` | The MCP side: the tools an agent is served, and an entry for an MCP client. |
-| `drivers/<driver>.json` | The driver of one controller: an interface model in the format `interface-model/7`. |
+| `drivers/<driver>.json` | The driver of one controller: an interface model in the format `interface-model/8`, or the `interface-model/7` before it. |
 | `evidence/<driver>.probe.json` | The probe record that driver wrote. |
 
 `<driver>` is the name of the driver, which the manifest gives in `drivers`. A frozen driver holds one driver. The tool refuses a folder of any other format.

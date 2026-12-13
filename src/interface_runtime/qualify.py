@@ -51,8 +51,9 @@ def _require(condition, message):
 def _rejection_lines(step, prefix, newline=b'\n'):
     """Smallest declared error prefix/completion witness, without invented message text, within the step's
     `max_lines` and, ended with `newline`, its `max_bytes`: where a bound leaves no room for a separate completion
-    line, the rejection line is the reply."""
-    lines = _rejection_witness(step, prefix)[:step['rx'].get('max_lines', 4096)]
+    line, the rejection line is the reply. So it is where the step ends its reply at a rejection (`end_on_reject`):
+    the device sends nothing after it."""
+    lines = _rejection_witness(step, prefix)[:1 if step['rx'].get('end_on_reject') else step['rx'].get('max_lines', 4096)]
     size = lambda lines: sum(len(line.encode('utf-8')) + len(newline) for line in lines)
     return lines[:1] if size(lines) > step['rx']['max_bytes'] >= size(lines[:1]) else lines
 

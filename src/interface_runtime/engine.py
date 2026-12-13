@@ -1,7 +1,9 @@
-"""Bounded declarative validation and transaction execution of the interface model, in its one format.
+"""Bounded declarative validation and transaction execution of the interface model.
 
-A driver is stated once, as an interface model tagged `interface-model/7`; a model that names any other tag is refused
-by that name (docs/adr/0010-a-package-is-data-in-one-format.md, decision 3).
+A driver is stated once, as an interface model tagged `interface-model/8`. The earlier tag, `interface-model/7`, is
+still read: it is the same language without the additions of 8 (`_newer`), and a model that names it and uses one
+is refused by the addition's name. A model that names any other tag is refused by that name
+(docs/adr/0010-a-package-is-data-in-one-format.md, decision 3).
 Only the trusted binding selects a host resource. Effects are caller grants to
 model declarations, not a proof that a byte sequence is physically harmless.
 """
@@ -74,7 +76,12 @@ def _json_model(model):
     return raw
 
 
-SCHEMA = "interface-model/7"
+SCHEMA = "interface-model/8"
+# The earlier tag, still read: the language of `SCHEMA` without its additions (`_newer`).
+EARLIER = "interface-model/7"
+FORMATS = (SCHEMA, EARLIER)
+# The formats this runtime reads, as a refusal names them.
+READS = " and ".join(FORMATS)
 GRANTS = ("read", "write", "actuate", "reset")
 
 _FORMATS = {
@@ -91,11 +98,17 @@ _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 
 
 def format_refusal(model):
-    """Why this runtime refuses `model` for its format, or None for a model that names the one format it reads. The
-    reason names the tag found and the tag read."""
+    """Why this runtime refuses `model` for its format, or None for a model that names a format it reads. The reason
+    names the tag found and the tags read."""
     found = model.get("schema") if type(model) is dict else None
-    return None if found == SCHEMA else ("model format is not one this kit knows: " + repr(found)[:120]
-                                         + "; it reads " + SCHEMA)
+    return None if type(found) is str and found in FORMATS else (
+        "model format is not one this kit knows: " + repr(found)[:120] + "; it reads " + READS)
+
+
+def _newer(tag, where, addition):
+    """Refuse `addition`, a part of the language that `SCHEMA` added, in a model that names the earlier tag: the tag
+    says which language a model is written in, so a runtime that reads only the earlier one refuses it by its tag."""
+    _require(tag == SCHEMA, where, addition + " needs " + SCHEMA + "; this model names " + str(tag))
 
 
 # What an operation, a parameter and an output may say of their meaning; a parameter may also state its unit.
@@ -227,9 +240,21 @@ def _end(end, where):
         _require(value.split() == [value], where, "line_token must be a single token")
 
 
-def _rx(rx, channel_type, control, where):
+# Receive options that `SCHEMA` added, for line replies: `skip_blank_lines` (`lines`, `until`) reads blank lines
+# without counting or showing them, and `end_on_reject` (`lines`) ends the reply at a rejection line.
+_LINE_OPTIONS = ("skip_blank_lines", "end_on_reject")
+
+
+def _line_options(rx, where, tag):
+    for option in _LINE_OPTIONS:
+        if option in rx:
+            _newer(tag, where, option)
+            _require(type(rx[option]) is bool, where, option + " must be boolean")
+
+
+def _rx(rx, channel_type, control, where, tag=SCHEMA):
     _fields(rx, ("mode",), ("length", "max_bytes", "delimiter_hex", "end", "newline", "max_lines",
-                            "sync_hex", "check", "end_hex", "max_reads"), where)
+                            "sync_hex", "check", "end_hex", "max_reads") + _LINE_OPTIONS, where)
     mode = rx["mode"]
     from .transports import capabilities
     allowed = ("exact", "up_to") if control else capabilities()[channel_type]["exchange_modes"]
@@ -248,7 +273,8 @@ def _rx(rx, channel_type, control, where):
     if mode == "lines":
         # Completion-aware line protocol: read whole lines until one satisfies `end`, consume
         # exactly through that line, and leave later bytes for the next exchange.
-        _fields(rx, ("mode", "max_bytes", "end"), ("newline", "max_lines"), where)
+        _fields(rx, ("mode", "max_bytes", "end"), ("newline", "max_lines") + _LINE_OPTIONS, where)
+        _line_options(rx, where, tag)
         _integer(rx["max_bytes"], 2, 65536, where)
         _end(rx["end"], where)
         _require(rx.get("newline", "auto") in ("auto", "lf", "crlf"), where, "newline must be auto, lf or crlf")
@@ -258,11 +284,16 @@ def _rx(rx, channel_type, control, where):
         _fields(rx, ("mode", "length"), (), where)
         _integer(rx["length"], 0, 65536, where)
         return rx["length"]
-    _fields(rx, ("mode", "max_bytes") + (("delimiter_hex",) if mode == "until" else ()), (), where)
+    _fields(rx, ("mode", "max_bytes") + (("delimiter_hex",) if mode == "until" else ()),
+            ("skip_blank_lines",) if mode == "until" else (), where)
+    _line_options(rx, where, tag)
     _integer(rx["max_bytes"], 1, 65536, where)
     if mode == "until":
         delimiter = _hex(rx["delimiter_hex"], where, True)
         _require(len(delimiter) <= rx["max_bytes"], where, "delimiter exceeds receive bound")
+        # A blank line is a line end alone, so only a read that ends at a line end can pass over one.
+        _require(not rx.get("skip_blank_lines") or delimiter in (b"\n", b"\r\n"), where,
+                 "skip_blank_lines needs delimiter_hex 0a or 0d0a")
     return rx["max_bytes"]
 
 
@@ -343,22 +374,38 @@ def _setup(setup, parameters, tx_bound, rx_bound, where, effect="read"):
              "SET_ADDRESS, SET_CONFIGURATION and SET_INTERFACE belong to the host and cannot be modelled")
 
 
-def _decoder(decoder, captures, where):
+# The decoders that read a value out of text: after a key (`kv_`) or on a line (`line_`), as a number or as text.
+_TEXT_FIELD_DECODERS = ("kv_number", "kv_text", "line_text", "line_number")
+# What names one field of a delimited list in the value such a decoder found.
+_LIST_FIELD = ("delimiter", "index", "quote")
+# What `SCHEMA` added to those decoders, in the order a refusal names them.
+_DECODER_ADDITIONS = ("skip_blank",) + _LIST_FIELD + ("line",)
+
+
+def _decoder(decoder, captures, where, tag=SCHEMA):
     meant = _MEANINGS + ("value",)
     _fields(decoder, ("from", "kind"),
             ("unit", "strip", "prefix", "offset", "size", "byteorder", "signed", "scale", "offset_value", "key",
              "line_prefix", "mask", "shift", "max_length", "encoding", "length_offset", "length_size",
-             "includes_terminator") + meant, where)
+             "includes_terminator") + _DECODER_ADDITIONS + meant, where)
     _require(type(decoder["from"]) is str and decoder["from"] in captures, where, "unknown source capture")
     kind = decoder["kind"]
     options = {"hex": (), "utf8": ("strip",), "ascii_number": ("prefix",),
                "integer": ("offset", "size", "byteorder", "signed", "scale", "offset_value", "mask", "shift"),
                "float32": ("offset", "byteorder", "scale", "offset_value"),
-               "kv_number": ("scale", "offset_value"), "kv_text": (), "line_text": ("strip",),
+               "kv_number": ("scale", "offset_value", "skip_blank") + _LIST_FIELD,
+               "kv_text": ("skip_blank",) + _LIST_FIELD,
+               "line_text": ("strip", "line_prefix", "line") + _LIST_FIELD,
+               "line_number": ("scale", "offset_value", "line_prefix", "line") + _LIST_FIELD,
                "cstring": ("max_length", "encoding"), "lpstring": ("encoding",)}
     _require(type(kind) is str and kind in options, where, "unknown decoder")
+    if kind == "line_number":
+        _newer(tag, where, "decoder line_number")
+    for addition in _DECODER_ADDITIONS:
+        if addition in decoder and addition in options[kind]:
+            _newer(tag, where, addition)
     required = {"integer": ("offset", "size", "byteorder", "signed"), "float32": ("offset", "byteorder"),
-                "kv_number": ("key",), "kv_text": ("key",), "line_text": ("line_prefix",), "cstring": ("offset",),
+                "kv_number": ("key",), "kv_text": ("key",), "cstring": ("offset",),
                 "lpstring": ("length_offset", "length_size", "byteorder", "offset", "includes_terminator")}.get(kind, ())
     _fields(decoder, ("from", "kind") + required, ("unit",) + options[kind] + meant, where)
     _meaning(decoder, where)
@@ -367,6 +414,23 @@ def _decoder(decoder, captures, where):
     if "key" in decoder:
         _text(decoder["key"], where)
         _require(decoder["key"].split() == [decoder["key"]], where, "key must not contain whitespace")
+    if "skip_blank" in decoder:
+        _require(type(decoder["skip_blank"]) is bool, where, "skip_blank must be boolean")
+    if kind in ("line_text", "line_number"):
+        _require(("line_prefix" in decoder) != ("line" in decoder), where,
+                 "a line decoder requires exactly one of line_prefix or line")
+    if "line" in decoder:
+        _integer(decoder["line"], 0, 4095, where)
+    if "delimiter" in decoder or "index" in decoder:
+        _require("delimiter" in decoder and "index" in decoder, where, "delimiter and index name a field together")
+        delimiter = _text(decoder["delimiter"], where, "delimiter must be 1-8 characters of printable ASCII text")
+        _require(len(delimiter) <= 8, where, "delimiter must be 1-8 characters of printable ASCII text")
+        _integer(decoder["index"], 0, 4095, where)
+    if "quote" in decoder:
+        quote = decoder["quote"]
+        _require("delimiter" in decoder and type(quote) is str and len(quote) == 1 and 32 < ord(quote) < 127
+                 and quote not in decoder["delimiter"], where,
+                 "quote is one printable ASCII character, no blank and no part of the delimiter, beside delimiter and index")
     if "line_prefix" in decoder:
         _text(decoder["line_prefix"], where)
     if "unit" in decoder:
@@ -387,9 +451,10 @@ def _decoder(decoder, captures, where):
                 _integer(decoder["mask"], 1, (1 << 64) - 1, where)
             if "shift" in decoder:
                 _integer(decoder["shift"], 0, 8 * size - 1, where)
-        for key in ("scale", "offset_value"):
-            if key in decoder:
-                _require(_finite(decoder[key]), where, "numeric transform must be finite")
+    # Every decoder that scales its number, those that read it from text included.
+    for key in ("scale", "offset_value"):
+        if key in decoder:
+            _require(_finite(decoder[key]), where, "numeric transform must be finite")
     bound = captures[decoder["from"]]
     if kind == "cstring":
         _integer(decoder["offset"], 0, 65535, where)
@@ -483,7 +548,7 @@ def _validate(model):
             _integer(step["timeout_ms"], 1, 60000, sloc)
             duration += step["timeout_ms"]
             tx_bound = _tx_bound(step["tx"], parameters, sloc + ".tx")
-            rx_bound = _rx(step["rx"], model["channel"]["type"], control, sloc + ".rx")
+            rx_bound = _rx(step["rx"], model["channel"]["type"], control, sloc + ".rx", model["schema"])
             if "match" in step:
                 _require(model["channel"]["type"] == "usb" and not control
                          and step["rx"]["mode"] == "frame", sloc,
@@ -522,7 +587,7 @@ def _validate(model):
         _require(type(outputs) is dict, loc, "outputs must be object")
         for oname, decoder in outputs.items():
             _require(_name(oname), loc, "invalid output name")
-            _decoder(decoder, captures, loc + ".outputs." + oname)
+            _decoder(decoder, captures, loc + ".outputs." + oname, model["schema"])
     # A precondition observes another operation, so it is checked once every operation is.
     for name, operation in operations.items():
         if "preconditions" in operation:
@@ -543,13 +608,15 @@ def _validate(model):
 
 
 def validate_model(model):
-    """Return a serializable validation report; never opens a transport."""
+    """Return a serializable validation report; never opens a transport. `checks_run` names the format the model
+    was read as: the tag it names when that is one this runtime reads, else `SCHEMA`."""
+    read = model["schema"] if format_refusal(model) is None else SCHEMA
     try:
         _validate(model)
     except (ModelError, ValueError, TypeError, KeyError, OverflowError, RecursionError, UnicodeError) as exc:
         return {"ok": False, "defects": [{"where": getattr(exc, "where", "model"), "what": str(exc)}],
-                "checks_run": [SCHEMA]}
-    return {"ok": True, "defects": [], "checks_run": [SCHEMA]}
+                "checks_run": [read]}
+    return {"ok": True, "defects": [], "checks_run": [read]}
 
 
 def _arguments(specs, parameters):
@@ -612,6 +679,15 @@ def _keep_received(entry, exc):
         entry["rx_hex"] = received.hex()
 
 
+def _visible(data, rx):
+    """The reply as expectations and decoders read it: `data` itself, or, for a step that skips blank lines, `data`
+    without them. The transcript keeps every byte read."""
+    if not rx.get("skip_blank_lines"):
+        return data
+    *whole, tail = data.split(b"\n")
+    return b"".join(line + b"\n" for line in whole if line not in (b"", b"\r")) + tail
+
+
 def _rejects(step):
     """The line prefixes a `lines` step declares as the device's rejections. A reply holding such a line may end
     without its completion line: the transport ends the read there (`transports._Stream._line_end`)."""
@@ -643,11 +719,16 @@ def _response(data, rx, rejects=()):
             _require(all(part.endswith(b"\r") for part in raw), "rx", "reply lines must end with CRLF")
         if newline == "lf":
             _require(not any(part.endswith(b"\r") for part in raw), "rx", "reply lines must end with LF only")
-        lines = _lines(data)
+        lines = _lines(_visible(data, rx))
         _require(1 <= len(lines) <= rx.get("max_lines", 4096), "rx", "line count exceeds max_lines")
         matches = [_end_matches(line, rx["end"]) for line in lines]
-        rejected = any(line.startswith(prefix) for line in lines for prefix in rejects)
-        _require(not any(matches[:-1]) and (matches[-1] or rejected), "rx",
+        rejections = [any(line.startswith(prefix) for prefix in rejects) for line in lines]
+        if rx.get("end_on_reject"):
+            ends = [match or rejected for match, rejected in zip(matches, rejections)]
+            _require(not any(ends[:-1]) and ends[-1], "rx",
+                     "reply must end at its first completion or rejection line")
+            return
+        _require(not any(matches[:-1]) and (matches[-1] or any(rejections)), "rx",
                  "reply must end at the first completion line")
         return
     if rx["mode"] == "exact":
@@ -655,8 +736,9 @@ def _response(data, rx, rejects=()):
     else:
         _require(len(data) <= rx["max_bytes"], "rx", "response exceeds bound")
         if rx["mode"] == "until":
-            delimiter = bytes.fromhex(rx["delimiter_hex"])
-            _require(data.endswith(delimiter) and data.find(delimiter) == len(data) - len(delimiter), "rx", "response must end at first delimiter")
+            from .transports import until_end
+            _require(until_end(data, bytes.fromhex(rx["delimiter_hex"]), rx.get("skip_blank_lines", False))
+                     == len(data), "rx", "response must end at first delimiter")
 
 
 def _matches(data, expect):
@@ -717,6 +799,64 @@ def _string(raw, decoder):
         raise ModelError("output", f"string is not valid {encoding}") from None
 
 
+def _keyed(text, key, skip_blank):
+    """The value of `key` in `text`: what follows the key in the first whitespace token that starts with it. With
+    `skip_blank`, when that token is the key alone, the value is the next token of the same line: it may follow its
+    key after spaces or tabs, never on another line."""
+    position = 0
+    for token in text.split():
+        position = text.index(token, position) + len(token)
+        if not token.startswith(key):
+            continue
+        rest = token[len(key):]
+        if skip_blank and not rest:
+            after = text[position:].lstrip(" \t")
+            if after and not after[0].isspace():
+                rest = after.split(None, 1)[0]
+        return rest
+    raise ModelError("output", "key not present in reply")
+
+
+def _line(data, decoder):
+    """The text a line decoder reads: what follows `line_prefix` on the first line that starts with it, or the whole
+    line at index `line`, counted from 0."""
+    lines = _lines(data)
+    if "line" in decoder:
+        _require(decoder["line"] < len(lines), "output", f"reply has no line {decoder['line']}")
+        return lines[decoder["line"]]
+    prefix = decoder["line_prefix"]
+    found = [line for line in lines if line.startswith(prefix)]
+    _require(bool(found), "output", "no line with the requested prefix")
+    return found[0][len(prefix):]
+
+
+def _list_field(value, decoder):
+    """`(field, quoted)`: the field of the list `value` at the decoder's `index`, counted from 0. Fields are parted
+    by `delimiter`, except inside a pair of `quote` characters. A field held whole by one pair comes without it and
+    is `quoted`; any other comes as written, blanks around it included."""
+    delimiter, index, quote = decoder["delimiter"], decoder["index"], decoder.get("quote")
+    fields, start, position, inside = [], 0, 0, False
+    while position < len(value):
+        if value[position] == quote:
+            inside = not inside
+            position += 1
+        elif not inside and value.startswith(delimiter, position):
+            fields.append(value[start:position])
+            position += len(delimiter)
+            start = position
+        else:
+            position += 1
+    _require(not inside, "output", "a quoted field has no closing quote")
+    fields.append(value[start:])
+    _require(index < len(fields), "output", f"reply has no field {index}: its list holds {len(fields)}")
+    field = fields[index]
+    bare = field.strip(" \t")
+    # One pair holds the field whole when the quote that opens it closes at its last character.
+    if quote and len(bare) >= 2 and bare[0] == quote and bare.find(quote, 1) == len(bare) - 1:
+        return bare[1:-1], True
+    return field, False
+
+
 def _decode(decoder, captures):
     data, kind = captures[decoder["from"]], decoder["kind"]
     if kind == "hex":
@@ -741,23 +881,23 @@ def _decode(decoder, captures):
     if kind == "utf8":
         text = data.decode("utf-8")
         return text.strip() if decoder.get("strip", False) else text
-    if kind in ("kv_number", "kv_text"):
-        key = decoder["key"]
-        tokens = [t for t in data.decode("utf-8", "replace").split() if t.startswith(key)]
-        _require(bool(tokens), "output", "key not present in reply")
-        rest = tokens[0][len(key):]
+    if kind in _TEXT_FIELD_DECODERS:
+        if kind in ("kv_number", "kv_text"):
+            value = _keyed(data.decode("utf-8", "replace"), decoder["key"], decoder.get("skip_blank", False))
+        else:
+            value = _line(data, decoder)
+        quoted = False
+        if "delimiter" in decoder:
+            value, quoted = _list_field(value, decoder)
         if kind == "kv_text":
-            _require(bool(rest), "output", "key has no value")
-            return rest
-        result = _number_prefix(rest) * decoder.get("scale", 1) + decoder.get("offset_value", 0)
+            _require(bool(value), "output", "key has no value")
+            return value
+        if kind == "line_text":
+            return value.strip() if decoder.get("strip", True) and not quoted else value
+        result = (_number_prefix(value.strip(" \t")) * decoder.get("scale", 1)
+                  + decoder.get("offset_value", 0))
         _require(_finite(result), "output", "non-finite numeric output")
         return result
-    if kind == "line_text":
-        prefix = decoder["line_prefix"]
-        found = [line for line in _lines(data) if line.startswith(prefix)]
-        _require(bool(found), "output", "no line with the requested prefix")
-        rest = found[0][len(prefix):]
-        return rest.strip() if decoder.get("strip", True) else rest
     if kind == "ascii_number":
         text = data.decode("ascii")
         prefix = decoder.get("prefix", "")
@@ -898,6 +1038,9 @@ class Session:
                         entry["rx_hex"] = data.hex()
                     _response(data, step["rx"], rejects)
                     entry["status"] = "completed"
+                    # What the transcript holds is every byte read; expectations and decoders read the reply
+                    # without the blank lines its step skips.
+                    data = _visible(data, step["rx"])
                     for rule in step.get("match", ()):
                         start, stop = rule["tx_offset"], rule["tx_offset"] + rule["size"]
                         other = rule["rx_offset"]

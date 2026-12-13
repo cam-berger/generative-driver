@@ -1,6 +1,6 @@
 # Executable interface model
 
-One model, `model.json`, states one driver: how the bytes travel on one channel of one device, and what each operation, parameter and output means. Its tag is `interface-model/7`, the one format the tools read; a model with any other tag is refused. Write both parts from supplied evidence. The host supplies physical bindings. Validation checks structure, not firmware fidelity or physical safety.
+One model, `model.json`, states one driver: how the bytes travel on one channel of one device, and what each operation, parameter and output means. Its tag is `interface-model/8`. The tools still read `interface-model/7`, the same language without the parts this document marks *(8)*: a model that names 7 and uses one of them is refused by that part's name. A model with any other tag is refused. Write both parts from supplied evidence. The host supplies physical bindings. Validation checks structure, not firmware fidelity or physical safety.
 
 A model is a JSON object with exactly `schema`, `device`, `channel`, `identity`, `operations` and `provenance`. The sections on the wire come first. "Meanings" says what a model states beside its wire steps, and the worked example shows both.
 
@@ -46,7 +46,7 @@ USB endpoints must match descriptor types/directions; exactly one device must ma
 
 Results use `interface-result/1`: `ok`, operation, outputs, units, `identity_verified` and ordered transcript (operation/step, TX/RX hex, USB setup). Failure adds `error:{code,message}` and empty outputs/units. A decoded output outside the `value` its model states fails with `output_schema_violation`, and the reading is kept under `invalid_outputs`. `attempted` does not prove bytes reached the device; `completed` means response shape passed, not expectations/decoding. Replay cannot imply hardware verification. Model errors are `validation_error`, post-open expectation/decoder errors `execution_error`; transport errors retain their own codes.
 
-`validate_model` returns `ok`, `defects:[{where,what}]`, and `checks_run`, which names `interface-model/7`. A model with any other tag is refused, and the defect names the tag. Unknown fields are rejected, not ignored.
+`validate_model` returns `ok`, `defects:[{where,what}]`, and `checks_run`, which names the format the model was read as. A model with a tag other than the two read is refused, and the defect names the tag. Unknown fields are rejected, not ignored.
 
 ## Operations and bounds
 
@@ -97,9 +97,14 @@ Text-field decoders read UTF-8 with invalid bytes replaced by U+FFFD:
 |---|---|
 | `kv_number` | First whitespace token starting with `key`; parse the following run of `+-0123456789.eE` containing a digit, then scale (default 1) and offset (default 0). `T:33.58/0.00` gives 33.58. Missing key/nonfinite value fails. |
 | `kv_text` | Same token search; nonempty remainder after `key` |
-| `line_text` | First line starting with `line_prefix`; return remainder, stripped unless `strip:false` |
+| `line_text` | First line starting with `line_prefix`; return remainder, stripped unless `strip:false`. With `line` *(8)* in place of `line_prefix`: the whole line at that index, 0–4095 counted from 0, for a line no key starts. |
+| `line_number` *(8)* | The text `line_text` finds, by `line_prefix` or `line`; parse the number at its start, after spaces or tabs, as `kv_number` does, with its `scale` and `offset_value` |
 
 Keys are nonempty printable ASCII without whitespace; line prefixes are nonempty printable ASCII.
+
+**A value after a blank** *(8)*. `kv_number` and `kv_text` need key and value in one token. With `"skip_blank":true`, a key that is its whole token takes the next token of the same line as its value: key `+CSQ:` reads 20 from `+CSQ: 20,99`. Spaces and tabs are passed over, never a line end.
+
+**One field of a list** *(8)*. Each of the four decoders may name one field of a delimited list with `delimiter`, 1–8 printable ASCII characters, and `index`, 0–4095 counted from 0. The value the decoder found is parted at every delimiter, and the field at `index` is decoded in its place: `{"kind":"line_number","line_prefix":"+CSQ:","delimiter":",","index":1}` reads 99 from `+CSQ: 20,99`. A reply whose list is shorter fails `execution_error`. Optional `quote` is one printable ASCII character, no blank and no part of the delimiter. A delimiter between a pair of quotes does not part, and a field that one pair holds whole is returned without the pair, blanks inside it kept: with `"quote":"\""`, index 2 of `+COPS: 0,0,"RADIOLINJA"` is `RADIOLINJA`, and `"94/05/06,22:10:00+08"` is one field. A quote that does not close fails. The value of a `kv_` decoder ends at the next whitespace, so a list with blanks inside needs a `line_` decoder.
 
 ## Complete line replies
 
@@ -110,13 +115,30 @@ UART/TCP only. Read through the first completion line, retaining later bytes for
 {"mode":"lines","max_bytes":256,"end":{"line_token":"ok"},"newline":"crlf","max_lines":8}
 ```
 
-`end` has exactly one nonempty printable ASCII form: `line_equals`, `line_token` (single first word), or `line_prefix`. `newline` is `auto` (default), `lf` or `crlf`; `max_lines` is 1–4096, default 4096. Split on LF and remove one trailing CR. Auto accepts LF/CRLF per line; mismatched explicit policy fails `framing`.
+`end` has exactly one nonempty printable ASCII form: `line_equals`, `line_token` (single first word), or `line_prefix`. `newline` is `auto` (default), `lf` or `crlf`; `max_lines` is 1–4096, default 4096. Split on LF and remove one trailing CR. Auto accepts LF/CRLF per line; mismatched explicit policy fails `framing`. Optional `skip_blank_lines` and `end_on_reject` *(8)* are booleans; see "Blank lines" and "A rejection that ends the reply".
 
-The complete reply, including final newline, must fit byte/line bounds. Missing completion at a bound fails `limit`; expired deadline `timeout`; early TCP close `disconnect`. The engine repeats shape checks for replay/injected transports: final LF, bounds, newline policy, and last line being the first completion match, or a rejection line with no completion match.
+The complete reply, including final newline, must fit byte/line bounds. Missing completion at a bound fails `limit`; expired deadline `timeout`; early TCP close `disconnect`. The engine repeats shape checks for replay/injected transports: final LF, bounds, newline policy, and last line being the first completion match, or a rejection line with no completion match; with `end_on_reject`, last line being the first completion or rejection line.
 
 Use completion-aware `lines`, never `up_to` or newline-only `until`, for multi-line replies: either can leave a tail that contaminates the next exchange. Pin acknowledgments with `final_line_equals`/`final_line_token` plus error prefixes; substring `ok` also matches `not ok` and `token`. Pin identity family/version/type separately, including token boundaries (trailing space or whole-line `contains_line`). Status must pin its own line shape.
 
 A rejection line is a reply, with or without a completion line. `max_lines` is the most lines the firmware sends for the request. Once a line starting with a `reject_line_prefix` has arrived, the read ends at the completion line, at `max_lines` lines or at the deadline, whichever comes first; the operation fails `execution_error` with `device_rejected`, and the transcript holds the lines read. Where the firmware answers a refused command with one line in place of the completion line, as `ERR busy` for `SET DONE`, name that line under `reject_line_prefix` and keep `end` on the success line; `max_lines` 1 returns the rejection at once. Where it follows the error line with the completion line, allow both lines, or the completion line is left for the next request to read. Without a rejection line, a missing completion line waits out its deadline and fails `timeout`, and the transcript keeps the bytes received.
+
+### A rejection that ends the reply
+
+*(8)* Where the accepted reply has several lines and the rejection is one line that nothing follows, `max_lines` cannot be 1, and the read above waits out its deadline before it returns the rejection. `"end_on_reject":true` on the `lines` receive says that the firmware sends nothing after its rejection line: the first line starting with a `reject_line_prefix` then ends the reply, as the completion line does, and the rejection returns at once. Set it only where the code shows that nothing follows; a completion line that does follow is left for the next request to read. Qualification sends such a step its rejection line alone, and a `rejects` row replies with it alone: the behaviour check reports a row whose `replies` continue after it as left unread.
+
+### Blank lines
+
+*(8)* Some firmware puts an empty line before each line of a reply. A device that follows ITU-T V.250, as cellular, Wi-Fi and Bluetooth modules with AT commands do, answers `AT+CSQ` with `<CR><LF>+CSQ: 20,99<CR><LF><CR><LF>OK<CR><LF>`, and a refused command with `<CR><LF>ERROR<CR><LF>` alone. `"skip_blank_lines":true` on a `lines` or `until` receive reads such lines and passes over them. A blank line is a line end alone, `0a` or `0d0a`. It is not counted against `max_lines`, and expectations and decoders get the reply without it, so `first_line_prefix` meets the first line that holds text. Its bytes count against `max_bytes`, the declared `newline` holds for it, and the transcript keeps every byte read. An `until` receive then ends at the delimiter of the first line that is not blank, and needs `delimiter_hex` `0a` or `0d0a`; without the option it returns the blank line alone. In `replies.json` and in a row's `replies`, write a blank line as the empty text `""`.
+
+```json
+{"op":"exchange","tx":[{"text":"AT+CSQ\r"}],
+ "rx":{"mode":"lines","max_bytes":256,"end":{"line_equals":"OK"},"max_lines":2,"skip_blank_lines":true,"end_on_reject":true},
+ "timeout_ms":2000,"capture":"csq",
+ "expect":{"first_line_prefix":"+CSQ: ","final_line_equals":"OK","reject_line_prefix":["ERROR","+CME ERROR:"]}}
+```
+
+With the outputs `{"from":"csq","kind":"line_number","line_prefix":"+CSQ:","delimiter":",","index":0}` and the same at `index` 1, the reply above gives 20 and 99, and its `replies.json` entry is `["", "+CSQ: 20,99", "", "OK"]`. A line the device sends unasked between a request and its reply is read as a line of that reply; see "Unsupported".
 
 ## Binary frames and integrity
 
@@ -242,7 +264,7 @@ When the evidence states no unit for a number, leave `unit` out and add an uncer
 
 ### Narrowed values
 
-An output's `value` says what the decoded value may be. `type` is required: `integer` or `number` for a decoder that gives a number (`integer`, `float32`, `ascii_number`, `kv_number`), `string` for every other. With a number, `minimum`, `maximum` and `enum` may follow; with a string, `enum`, `minLength` and `maxLength`. Bounds are finite and ordered, an `enum` is a list that is not empty, and lengths are integers from 0 to 65536. No other keyword is allowed.
+An output's `value` says what the decoded value may be. `type` is required: `integer` or `number` for a decoder that gives a number (`integer`, `float32`, `ascii_number`, `kv_number`, `line_number`), `string` for every other. With a number, `minimum`, `maximum` and `enum` may follow; with a string, `enum`, `minLength` and `maxLength`. Bounds are finite and ordered, an `enum` is a list that is not empty, and lengths are integers from 0 to 65536. No other keyword is allowed.
 
 ```json
 {"from":"st","kind":"integer","offset":2,"size":2,"byteorder":"little","signed":false,"mask":7,
@@ -317,7 +339,7 @@ Invented protocol; these values describe no real product. Replace every illustra
 
 ```json
 {
-  "schema":"interface-model/7",
+  "schema":"interface-model/8",
   "device":{"name":"FROSTLINE TL-9 thermal logger (name from the firmware's name reply)"},
   "channel":{"type":"usb","interface":0,"in_endpoint":130,"out_endpoint":1,"transfer":"bulk"},
   "identity":{"operation":"identify"},
@@ -413,7 +435,7 @@ What the example says of meaning: every operation, parameter and output has a de
 
 Run configured Python 3.11+ (full interpreter path on Windows): `python3 validate.py .`, then `python3 qualify.py . replies.json`. Fix defects; submit only when every operation with replies qualifies. Beside `ok` and `defects`, `validate.py` prints `advice` and writes it to `validation/result.json`: each operation, parameter and output without a `description`, and each number with neither a `unit` nor a `unit_not_stated` uncertainty. Advice is no defect and changes neither `ok` nor the exit status; answer each line from the evidence, or with an uncertainty. The result is `qualification/result.json`, exit 0 on success. List uncovered operations in notes.
 
-`interface-replies/1` supplies one array of reply lines per exchange, including completion, excluding delays; include `parameters` when required. Derive replies from supplied evidence, not from model guards.
+`interface-replies/1` supplies one array of reply lines per exchange, including completion and blank lines (`""`), excluding delays; include `parameters` when required. Derive replies from supplied evidence, not from model guards.
 
 The real engine/stream adapter receives complete replies and 1, 2, 7, 16, 32, 64-byte fragments under LF/CRLF. Faults cover unrelated replies, changed identity anchors, truncation, missing completion, declared errors, malformed lines, timeout and disconnect. Trailing bytes are a diagnostic. Qualification tests predicted replies and guards, not whether the device behaves that way; probe/ground establish behavior later.
 
@@ -434,4 +456,4 @@ Predicted replies for the example:
 
 ## Unsupported
 
-CAN, GPIO, 1-Wire, USB isochronous, automatic reconnect/retry, custom conversion code, SPI full-duplex and custom dummy fill are unsupported. Also unsupported: byte stuffing/escaping (SLIP, COBS, HDLC), non-byte-count lengths and searching noise for sync. Also excluded: nonzero USB alternate settings, data-dependent multi-frame aggregation, host-appended ZLP, UTF-16 text and sign extension of narrow bit fields. Record unsupported behavior; do not approximate it.
+CAN, GPIO, 1-Wire, USB isochronous, automatic reconnect/retry, custom conversion code, SPI full-duplex and custom dummy fill are unsupported. Also unsupported: byte stuffing/escaping (SLIP, COBS, HDLC), non-byte-count lengths and searching noise for sync. Also excluded: nonzero USB alternate settings, data-dependent multi-frame aggregation, host-appended ZLP, UTF-16 text and sign extension of narrow bit fields. A line protocol's unsolicited lines, sent between a request and its reply, and the echo of a request are not told apart from the reply: turn them off on the device where it has a command for that. Record unsupported behavior; do not approximate it.

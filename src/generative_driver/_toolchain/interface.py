@@ -46,8 +46,8 @@ def load(model_dir):
 
 
 def unknown_format(model):
-    """Why the kit refuses `model` for its format, naming the schema found and the one the installed runtime reads, or
-    None for that one format. A tool asks this before it reads any other file: a model is data the installed runtime
+    """Why the kit refuses `model` for its format, naming the schema found and those the installed runtime reads, or
+    None for a format it reads. A tool asks this before it reads any other file: a model is data the installed runtime
     executes, so a model of another format is refused and nothing of its directory is loaded
     (docs/adr/0010-a-package-is-data-in-one-format.md)."""
     return format_refusal(model)

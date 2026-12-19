@@ -295,8 +295,7 @@ class ToolFaultTests(unittest.TestCase):
                     ("too many samples", text, {"n": 101}, "ValueError: sample count must be integer 1..100"),
                     ("no samples", text, {"n": 0}, "ValueError: sample count must be integer 1..100"),
                     ("an evidence bound the model exceeds", json.dumps(bounded), {"operation": "dump", "n": 100},
-                     "ValueError: requested probe exceeds evidence bound"),
-                    ("a replay fixture that is not there", text, {"replay": str(root / "missing-replay.json")}, "FileNotFoundError: ")):
+                     "ValueError: requested probe exceeds evidence bound")):
                 with self.subTest(refusal=name):
                     model = root / name.replace(" ", "-"); model.mkdir()
                     if content is not None:
@@ -308,6 +307,14 @@ class ToolFaultTests(unittest.TestCase):
                     self.assertTrue(refused["error"].startswith(says), refused)
                     self.assertNotIn("results", refused)
                     self.assertNotIn("probe", refused)
+            # A replay fixture that is not there is refused by its argument's name, before the tool runs.
+            model = root / "no-replay"; model.mkdir()
+            (model / "model.json").write_text(text)
+            refused = call_tool("probe_run", {"run_dir": str(root / "run"), "model_dir": str(model), "operation": "measure",
+                                              "n": 1, "replay": str(root / "missing-replay.json")})
+            self.assertEqual((refused["_exit"], refused["ok"], refused["transport_open_attempted"]),
+                             (1, False, False), refused)
+            self.assertEqual([defect["where"] for defect in refused["defects"]], ["replay"], refused)
             self.assertEqual((seen, opened), ([], []))
             # The same tool reaches the device with a model it accepts.
             model = root / "model"; model.mkdir()
@@ -505,8 +512,9 @@ class RegisterFamilyTests(unittest.TestCase):
             (model / "model.json").write_text(json.dumps(REGISTER_MODEL))
             (model / "convert.py").write_text(marking(marker))
             supplied = contents(model)
-            # No tool reads the probe record: none exists.
-            probe = str(root / "no-such-probe.json")
+            # No tool reads the probe record: it is not JSON, and a tool that read it would fail on that instead.
+            probe = str(root / "unread-probe.json")
+            Path(probe).write_text("not JSON")
             for tool, arguments in (("model_validate", {}),
                                     ("probe_run", {"binding": {"url": "ftdi://ftdi:232h/1"}}),
                                     ("probe_diff", {"probe": probe}),
@@ -609,8 +617,11 @@ class EarlierFormatTests(unittest.TestCase):
         binding = {"binding": {"port": "/dev/null"}}
         with tempfile.TemporaryDirectory() as temp, patch("interface_runtime.evidence.open_transport", transport):
             root = Path(temp).resolve()
-            # Neither the probe record nor the replies exist: a tool that read one would fail on that instead.
-            probe, replies = str(root / "no-such-probe.json"), str(root / "no-such-replies.json")
+            # Neither the probe record nor the replies is JSON: a tool that read one would fail on that instead. (One
+            # that is not there at all is refused first, by its argument: run-faults ticket 01.)
+            probe, replies = str(root / "unread-probe.json"), str(root / "unread-replies.json")
+            for unread in (probe, replies):
+                Path(unread).write_text("not JSON")
             for tag in EARLIER_TAGS:
                 model = root / ("model-" + tag[-1]); model.mkdir()
                 (model / "model.json").write_text(json.dumps(dict(example_model(), schema=tag)))

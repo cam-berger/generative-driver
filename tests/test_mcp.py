@@ -74,7 +74,7 @@ class McpTests(unittest.TestCase):
                         self.assertFalse((Path(temp)/'runs').exists())
                 expected_error_log.seek(0)
                 error_text = expected_error_log.read()
-                self.assertIn("handler for 'tools/list' raised", error_text)
+                self.assertIn('tools/list refused', error_text)
                 self.assertIn('Configurator is not reachable', error_text)
             finally:
                 expected_error_log.close()

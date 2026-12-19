@@ -99,10 +99,29 @@ def undocumented(model):
     return paths
 
 
+def unreadable_rejections(model):
+    """A line for each `reject_prefix_hex` entry of a `frame` step of `model`, an interface model that validates,
+    that does not start with the step's sync bytes: the frame read fails `framing` on such a reply, so the rejection
+    is never read (docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md)."""
+    lines = []
+    for name, operation in model['operations'].items():
+        for index, step in enumerate(operation['steps']):
+            if step.get('rx', {}).get('mode') != 'frame':
+                continue
+            sync = step['rx']['sync_hex'].lower()
+            lines += [f'operations.{name}.steps.{index}.expect: reject_prefix_hex {entry.lower()} does not start '
+                      f'with the sync bytes {sync}, so the frame read fails framing and that rejection is never '
+                      'read; state it as a frame of a frames receive'
+                      for entry in step.get('expect', {}).get('reject_prefix_hex', ())
+                      if not entry.lower().startswith(sync)]
+    return lines
+
+
 def advice(model):
-    """What `model`, an interface model that validates, leaves undocumented, as lines for the worker who wrote it: one
-    for each operation, parameter and output without a description, and one for each output that is a number with
-    neither a unit nor an uncertainty of the code `unit_not_stated`. Advice is no defect."""
+    """What `model`, an interface model that validates, leaves undocumented or cannot do, as lines for the worker who
+    wrote it: one for each operation, parameter and output without a description, one for each output that is a
+    number with neither a unit nor an uncertainty of the code `unit_not_stated`, and one for each rejection of a
+    `frame` step that its receive can never read (`unreadable_rejections`). Advice is no defect."""
     lines = [path + ' has no description' for path in undocumented(model)]
     for name, operation in model['operations'].items():
         for key, decoder in operation['outputs'].items():
@@ -110,4 +129,4 @@ def advice(model):
             if decoder['kind'] in NUMERIC_DECODERS and 'unit' not in decoder and not stated:
                 lines.append('operations.' + name + '.outputs.' + key
                              + ' has no unit and no unit_not_stated uncertainty')
-    return lines
+    return lines + unreadable_rejections(model)

@@ -110,6 +110,8 @@ def self_test():
 # ---------------------------------------------------------------- length-prefixed frames
 
 FRAME_FIELDS = ("mode", "sync_hex", "length", "max_bytes", "max_reads", "check", "end_hex")
+FRAMES_FIELDS = ("mode", "max_bytes", "frames")
+FRAME_PARTS = ("sync_hex", "length", "check", "end_hex")
 LENGTH_FIELDS = ("offset", "size", "byteorder", "add")
 PADDING_FIELDS = ("shift", "mask", "max_bytes")
 FRAME_CHECK_FIELDS = ("algorithm", "from", "byteorder")
@@ -138,42 +140,55 @@ def frame_spec(rx):
         raise CheckError("not a frame receive")
     if set(rx) - set(FRAME_FIELDS) or not {"mode", "sync_hex", "length", "max_bytes"} <= set(rx):
         raise CheckError("frame receive needs mode, sync_hex, length and max_bytes, and allows check and end_hex")
-    sync = _hexbytes(rx["sync_hex"], "sync_hex", limit=8)
-    length = rx["length"]
-    if not isinstance(length, dict) or not set(LENGTH_FIELDS) <= set(length) or set(length) - set(LENGTH_FIELDS) - {"body_mask", "padding"}:
-        raise CheckError("length needs offset, size, byteorder and add, with optional body_mask and padding")
-    offset, size, add = length["offset"], length["size"], length["add"]
-    if type(offset) is not int or not len(sync) <= offset <= 64:
-        raise CheckError("length offset must follow the sync bytes and be at most 64")
-    if type(size) is not int or size not in (1, 2, 4):
-        raise CheckError("length size must be 1, 2 or 4")
-    if length["byteorder"] not in ("big", "little"):
-        raise CheckError("length byteorder must be big or little")
-    if type(add) is not int or not -65536 <= add <= 65536:
-        raise CheckError("length add must be an integer in -65536..65536")
-    field_max = (1 << (8 * size)) - 1
-    body_mask = length.get("body_mask", field_max)
-    if type(body_mask) is not int or not 0 < body_mask <= field_max or body_mask & (body_mask + 1):
-        raise CheckError("body_mask must be contiguous low bits within the length field")
-    padding = length.get("padding")
-    if padding is not None:
-        if not isinstance(padding, dict) or set(padding) != set(PADDING_FIELDS):
-            raise CheckError("padding needs exactly shift, mask and max_bytes")
-        shift, mask, pad_max = (padding[k] for k in PADDING_FIELDS)
-        if (type(shift) is not int or type(mask) is not int or type(pad_max) is not int
-                or not 0 <= shift < 8 * size or not 0 < mask <= field_max
-                or mask & (mask + 1) or mask << shift > field_max
-                or body_mask & (mask << shift) or not 0 <= pad_max <= mask):
-            raise CheckError("padding mask, shift or bound is invalid or overlaps body_mask")
     if "max_reads" in rx and (type(rx["max_reads"]) is not int or not 1 <= rx["max_reads"] <= 4096):
         raise CheckError("max_reads must be an integer in 1..4096")
     maximum = rx["max_bytes"]
     if type(maximum) is not int or not 2 <= maximum <= 65536:
         raise CheckError("max_bytes must be an integer in 2..65536")
-    end = _hexbytes(rx["end_hex"], "end_hex", limit=8) if "end_hex" in rx else b""
+    return _frame(rx, maximum)
+
+
+def _frame(fields, maximum):
+    """The normalised spec of one frame from its `sync_hex`, `length`, `check` and `end_hex`, within `maximum` bytes.
+
+    `length` is a length field or an integer, the frame's whole length. A fixed length is kept as a length field of
+    no bytes whose `add` is that length, so every reader of a spec serves both
+    (docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md, decision 2)."""
+    sync = _hexbytes(fields["sync_hex"], "sync_hex", limit=8)
+    length = fields["length"]
+    fixed = type(length) is int
+    if fixed:
+        offset, size, byteorder, add, body_mask, padding = len(sync), 0, "big", length, 0, None
+    else:
+        if not isinstance(length, dict) or not set(LENGTH_FIELDS) <= set(length) or set(length) - set(LENGTH_FIELDS) - {"body_mask", "padding"}:
+            raise CheckError("length needs offset, size, byteorder and add, with optional body_mask and padding")
+        offset, size, byteorder, add = length["offset"], length["size"], length["byteorder"], length["add"]
+        if type(offset) is not int or not len(sync) <= offset <= 64:
+            raise CheckError("length offset must follow the sync bytes and be at most 64")
+        if type(size) is not int or size not in (1, 2, 4):
+            raise CheckError("length size must be 1, 2 or 4")
+        if byteorder not in ("big", "little"):
+            raise CheckError("length byteorder must be big or little")
+        if type(add) is not int or not -65536 <= add <= 65536:
+            raise CheckError("length add must be an integer in -65536..65536")
+        field_max = (1 << (8 * size)) - 1
+        body_mask = length.get("body_mask", field_max)
+        if type(body_mask) is not int or not 0 < body_mask <= field_max or body_mask & (body_mask + 1):
+            raise CheckError("body_mask must be contiguous low bits within the length field")
+        padding = length.get("padding")
+        if padding is not None:
+            if not isinstance(padding, dict) or set(padding) != set(PADDING_FIELDS):
+                raise CheckError("padding needs exactly shift, mask and max_bytes")
+            shift, mask, pad_max = (padding[k] for k in PADDING_FIELDS)
+            if (type(shift) is not int or type(mask) is not int or type(pad_max) is not int
+                    or not 0 <= shift < 8 * size or not 0 < mask <= field_max
+                    or mask & (mask + 1) or mask << shift > field_max
+                    or body_mask & (mask << shift) or not 0 <= pad_max <= mask):
+                raise CheckError("padding mask, shift or bound is invalid or overlaps body_mask")
+    end = _hexbytes(fields["end_hex"], "end_hex", limit=8) if "end_hex" in fields else b""
     check = None
-    if "check" in rx:
-        check = rx["check"]
+    if "check" in fields:
+        check = fields["check"]
         if not isinstance(check, dict) or set(check) != set(FRAME_CHECK_FIELDS):
             raise CheckError("frame check needs exactly algorithm, from and byteorder")
         _, _, check_size = resolve(check["algorithm"])
@@ -183,12 +198,61 @@ def frame_spec(rx):
             raise CheckError("check from must be an integer offset 0..64")
     header = offset + size
     minimum = max(header, (check["from"] if check else 0)) + (check_size if check else 0) + len(end)
+    if fixed and length < minimum:
+        raise CheckError("a fixed length must cover the sync, check and end bytes")
+    if fixed and length > maximum:
+        raise CheckError("a fixed length exceeds max_bytes")
     if minimum > maximum:
         raise CheckError("the smallest frame this declaration admits exceeds max_bytes")
-    return {"sync": sync, "offset": offset, "size": size, "byteorder": length["byteorder"], "add": add,
+    return {"sync": sync, "offset": offset, "size": size, "byteorder": byteorder, "add": add,
             "body_mask": body_mask, "padding": padding,
             "max": maximum, "end": end, "check": check, "check_size": check_size if check else 0,
             "header": header, "minimum": minimum}
+
+
+def frames_spec(rx):
+    """Validate a `frames` receive declaration; return the normalised spec of each frame, in order. No frame's sync
+    bytes start another's, so a reply belongs to at most one frame and the order of the list means nothing.
+    Raises CheckError."""
+    if not isinstance(rx, dict) or rx.get("mode") != "frames":
+        raise CheckError("not a frames receive")
+    if set(rx) != set(FRAMES_FIELDS):
+        raise CheckError("frames receive needs exactly mode, max_bytes and frames")
+    maximum = rx["max_bytes"]
+    if type(maximum) is not int or not 1 <= maximum <= 65536:
+        raise CheckError("max_bytes must be an integer in 1..65536")
+    frames = rx["frames"]
+    if not isinstance(frames, list) or not 1 <= len(frames) <= 8:
+        raise CheckError("frames must list 1 to 8 frames")
+    specs = []
+    for index, fields in enumerate(frames):
+        if not isinstance(fields, dict) or set(fields) - set(FRAME_PARTS) or not {"sync_hex", "length"} <= set(fields):
+            raise CheckError(f"frame {index} needs sync_hex and length, and allows check and end_hex")
+        try:
+            specs.append(_frame(fields, maximum))
+        except CheckError as exc:
+            raise CheckError(f"frame {index}: {exc}") from None
+    for first, one in enumerate(specs):
+        for second, other in enumerate(specs):
+            if first != second and other["sync"].startswith(one["sync"]) and (first < second or one["sync"] != other["sync"]):
+                raise CheckError(f"no frame's sync_hex may start another's: {one['sync'].hex()} of frame {first} "
+                                 f"starts {other['sync'].hex()} of frame {second}")
+    return specs
+
+
+def select_frame(buffer, specs):
+    """`(index, spec)` of the frame of `specs` whose sync bytes `buffer` starts with, or `(None, None)` while the
+    bytes buffered are too few to tell. Raises FrameError `framing` at the first byte that rules every frame out."""
+    undecided = False
+    for index, spec in enumerate(specs):
+        sync = spec["sync"]
+        have = bytes(buffer[:len(sync)])
+        if have == sync:
+            return index, spec
+        undecided = undecided or have == sync[:len(have)]
+    if not undecided:
+        raise FrameError("framing", "reply begins with the sync bytes of no declared frame")
+    return None, None
 
 
 def frame_total(buffer, spec):

@@ -259,13 +259,13 @@ def _line_options(rx, where, tag):
 
 def _rx(rx, channel_type, control, where, tag=SCHEMA):
     _fields(rx, ("mode",), ("length", "max_bytes", "delimiter_hex", "end", "newline", "max_lines",
-                            "sync_hex", "check", "end_hex", "max_reads") + _LINE_OPTIONS, where)
+                            "sync_hex", "check", "end_hex", "max_reads", "frames") + _LINE_OPTIONS, where)
     mode = rx["mode"]
     from .transports import capabilities
     allowed = ("exact", "up_to") if control else capabilities()[channel_type]["exchange_modes"]
     _require(mode in allowed, where, "unsupported receive mode for channel")
     if mode == "frame":
-        # Length-prefixed binary frame: sync bytes, a length field, optional check and end bytes.
+        # Binary frame: sync bytes, a length field or a fixed length, optional check and end bytes.
         try:
             spec = checks.frame_spec(rx)
         except checks.CheckError as exc:
@@ -274,7 +274,18 @@ def _rx(rx, channel_type, control, where, tag=SCHEMA):
                  "max_reads applies only to USB frames")
         _require(channel_type != "usb" or "max_reads" in rx, where,
                  "USB frame receive requires max_reads")
+        if type(rx["length"]) is int:
+            _newer(tag, where, "an integer frame length")
+            _require(channel_type != "usb", where, "a fixed frame length applies to UART and TCP")
         return spec["max"]
+    if mode == "frames":
+        # One of several frames, told apart by their sync bytes (ADR 0018, decision 2).
+        _newer(tag, where, "frames")
+        try:
+            checks.frames_spec(rx)
+        except checks.CheckError as exc:
+            raise ModelError(where, str(exc)) from exc
+        return rx["max_bytes"]
     if mode == "lines":
         # Completion-aware line protocol: read whole lines until one satisfies `end`, consume
         # exactly through that line, and leave later bytes for the next exchange.
@@ -347,6 +358,45 @@ def _expect(expect, bound, where, mode, rx):
         pinned = [bytes.fromhex(expect[k]) for k in ("equals_hex", "prefix_hex") if k in expect]
         _require(any(len(p) > len(sync) and p.startswith(sync) for p in pinned), where,
                  "frame receive requires equals_hex or prefix_hex that starts with the sync bytes and pins at least one more byte")
+    if mode == "frames":
+        # The sync bytes say which frame arrived, and `expect` says what each means: one frame is the acceptance and
+        # every other is a rejection the step names, so no declared rejection is one the receive cannot read.
+        specs = checks.frames_spec(rx)
+        accepted = _accepted_frames(specs, expect)
+        _require(len(accepted) == 1, where, "frames receive requires equals_hex or prefix_hex that starts with the "
+                                            "sync bytes of exactly one frame")
+        sync = specs[accepted[0]]["sync"]
+        pinned = [bytes.fromhex(expect[k]) for k in ("equals_hex", "prefix_hex") if k in expect]
+        _require(len(specs) > 1 or any(len(p) > len(sync) and p.startswith(sync) for p in pinned), where,
+                 "a frames receive of one frame requires equals_hex or prefix_hex that pins at least one byte beyond "
+                 "its sync bytes")
+        rejects = [bytes.fromhex(item) for item in expect.get("reject_prefix_hex", ())]
+        for index, spec in enumerate(specs):
+            _require(index == accepted[0] or any(reject.startswith(spec["sync"]) for reject in rejects), where,
+                     f"frame {index} (sync {spec['sync'].hex()}) is neither the accepted frame nor named by a "
+                     "reject_prefix_hex entry")
+        for reject in rejects:
+            _require(any(reject.startswith(spec["sync"]) for spec in specs), where,
+                     f"reject_prefix_hex {reject.hex()} starts with no frame's sync bytes, so that rejection could "
+                     "never be read")
+
+
+def _accepted_frames(specs, expect):
+    """The indexes of the frames of a `frames` receive whose sync bytes start the positive `equals_hex` or
+    `prefix_hex` of `expect`. A model that validates has exactly one, its accepted frame."""
+    pinned = [bytes.fromhex(expect[key]) for key in ("equals_hex", "prefix_hex") if key in expect]
+    return [index for index, spec in enumerate(specs) if any(pin.startswith(spec["sync"]) for pin in pinned)]
+
+
+def _frame_read(data, rx):
+    """`(index, spec)` of the frame that the reply `data` of a `frame` or `frames` receive is. The index is None for
+    a `frame` receive. Raises `checks.FrameError` for a reply that is no declared frame."""
+    if rx["mode"] == "frame":
+        return None, checks.frame_spec(rx)
+    index, spec = checks.select_frame(data, checks.frames_spec(rx))
+    if spec is None:
+        raise checks.FrameError("framing", "reply is shorter than the sync bytes of every declared frame")
+    return index, spec
 
 
 # Standard requests that change the device's address, configuration or alternate setting: the host owns them.
@@ -555,13 +605,14 @@ def _validate(model):
             tx_bound = _tx_bound(step["tx"], parameters, sloc + ".tx")
             rx_bound = _rx(step["rx"], model["channel"]["type"], control, sloc + ".rx", model["schema"])
             if "match" in step:
-                _require(model["channel"]["type"] == "usb" and not control
-                         and step["rx"]["mode"] == "frame", sloc,
-                         "request/reply matching requires a USB frame exchange")
+                usb_frame = model["channel"]["type"] == "usb" and step["rx"]["mode"] == "frame"
+                _require(not control and (usb_frame or step["rx"]["mode"] == "frames"), sloc,
+                         "request/reply matching requires a USB frame exchange or a frames exchange")
                 rules = step["match"]
                 _require(type(rules) is list and 1 <= len(rules) <= 8, sloc + ".match",
                          "match requires 1–8 byte ranges")
-                fixed_header = checks.frame_spec(step["rx"])["header"]
+                # The ranges of a `frames` exchange lie in its accepted frame, which `expect` names: checked below.
+                fixed_header = checks.frame_spec(step["rx"])["header"] if usb_frame else 65535 + 64
                 for rule_index, rule in enumerate(rules):
                     rloc = sloc + f".match.{rule_index}"
                     _fields(rule, ("tx_offset", "rx_offset", "size"), (), rloc)
@@ -581,8 +632,18 @@ def _validate(model):
                      "lines receive mode requires an expectation with reject_line_prefix")
             _require(step["rx"]["mode"] != "frame" or "expect" in step, sloc,
                      "frame receive mode requires an expectation pinning the reply beyond its sync bytes")
+            _require(step["rx"]["mode"] != "frames" or "expect" in step, sloc,
+                     "frames receive mode requires an expectation that says which frame is accepted")
             if "expect" in step:
                 _expect(step["expect"], rx_bound, sloc + ".expect", step["rx"]["mode"], step["rx"])
+            if "match" in step and step["rx"]["mode"] == "frames":
+                specs = checks.frames_spec(step["rx"])
+                spec = specs[_accepted_frames(specs, step["expect"])[0]]
+                # Bytes every accepted frame holds: all before the check of a fixed length, else the header.
+                fixed = spec["add"] - spec["check_size"] - len(spec["end"]) if spec["size"] == 0 else spec["header"]
+                for rule_index, rule in enumerate(step["match"]):
+                    _require(rule["rx_offset"] + rule["size"] <= fixed, sloc + f".match.{rule_index}",
+                             "match range exceeds the accepted frame's bytes before its check")
             if "capture" in step:
                 capture = step["capture"]
                 _require(_name(capture) and capture not in captures, sloc, "invalid or overwritten capture")
@@ -710,9 +771,9 @@ def _end_matches(line, end):
 
 def _response(data, rx, rejects=()):
     _require(type(data) is bytes, "rx", "transport response must be bytes")
-    if rx["mode"] == "frame":
+    if rx["mode"] in ("frame", "frames"):
         try:
-            checks.verify_frame(data, checks.frame_spec(rx))
+            checks.verify_frame(data, _frame_read(data, rx)[1])
         except checks.FrameError as exc:
             raise ModelError("rx", str(exc)) from exc
         return
@@ -1043,10 +1104,18 @@ class Session:
                         entry["rx_hex"] = data.hex()
                     _response(data, step["rx"], rejects)
                     entry["status"] = "completed"
+                    framed = step["rx"]["mode"] in ("frame", "frames")
+                    frame, spec = _frame_read(data, step["rx"]) if framed else (None, None)
+                    matched = step.get("match", ())
+                    if frame is not None:
+                        entry["frame"] = frame
+                        # A request is compared with its acceptance; a rejection frame holds other fields.
+                        if matched and [frame] != _accepted_frames(checks.frames_spec(step["rx"]), step["expect"]):
+                            matched = ()
                     # What the transcript holds is every byte read; expectations and decoders read the reply
                     # without the blank lines its step skips.
                     data = _visible(data, step["rx"])
-                    for rule in step.get("match", ()):
+                    for rule in matched:
                         start, stop = rule["tx_offset"], rule["tx_offset"] + rule["size"]
                         other = rule["rx_offset"]
                         _require(data[other:other + rule["size"]] == tx[start:stop],
@@ -1060,8 +1129,7 @@ class Session:
                         _require(_matches(data, step["expect"]), "expect", "response expectation mismatch")
                     if "capture" in step:
                         captures[step["capture"]] = data
-                        if step["rx"]["mode"] == "frame":
-                            spec = checks.frame_spec(step["rx"])
+                        if framed:
                             data = data[:checks.frame_data_end(data, spec)]
                         decoder_captures[step["capture"]] = data
                 outputs = {name: _decode(decoder, captures if decoder["kind"] == "hex" else decoder_captures)

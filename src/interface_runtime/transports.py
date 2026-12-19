@@ -65,7 +65,8 @@ def _string(value, name):
 
 def capabilities():
     return {kind: {'exchange_modes': modes, 'control': kind == 'usb'} for kind, modes in [
-        ('uart', ['exact', 'until', 'up_to', 'lines', 'frame']), ('tcp', ['exact', 'until', 'up_to', 'lines', 'frame']),
+        ('uart', ['exact', 'until', 'up_to', 'lines', 'frame', 'frames']),
+        ('tcp', ['exact', 'until', 'up_to', 'lines', 'frame', 'frames']),
         ('i2c', ['exact']), ('spi', ['exact']), ('usb', ['exact', 'up_to', 'frame'])]}
 
 
@@ -154,6 +155,12 @@ def _request(tx, rx, timeout_ms, modes):
         except checks.CheckError as exc:
             _fail(str(exc))
         return mode, spec['max'], spec
+    if mode == 'frames':
+        try:
+            specs = checks.frames_spec(rx)
+        except checks.CheckError as exc:
+            _fail(str(exc))
+        return mode, rx['max_bytes'], specs
     if mode == 'exact':
         _fields(rx, ['mode','length'], ['mode','length'], 'rx')
         bound = _integer(rx['length'], 0, MAX_BYTES, 'length')
@@ -360,7 +367,7 @@ class _Stream(_Handle):
             start = cut + 1
     def exchange(self, tx, rx, timeout_ms, rejects=()):
         """`rejects` are the line prefixes the step declares as the device's rejections; see `_line_end`."""
-        mode, bound, delimiter = _request(tx, rx, timeout_ms, ('exact','until','up_to','lines','frame'))
+        mode, bound, delimiter = _request(tx, rx, timeout_ms, ('exact','until','up_to','lines','frame','frames'))
         self._check()
         deadline = time.monotonic() + timeout_ms / 1000
         try:
@@ -372,13 +379,15 @@ class _Stream(_Handle):
                     count = self._line_end(rx, bound, rejects)
                     if count is not None:
                         break
-                elif mode == 'frame':
-                    # `delimiter` carries the frame spec here. No hunting: the reply must start with
-                    # the sync bytes, and a bad length, trailer or check fails the transaction.
-                    total = checks.frame_total(self.buffer, delimiter)
+                elif mode in ('frame', 'frames'):
+                    # `delimiter` carries the frame spec here, or the specs of a `frames` receive, of which the
+                    # reply's first bytes select one. No hunting: the reply must start with the sync bytes, and a
+                    # bad length, trailer or check fails the transaction.
+                    spec = delimiter if mode == 'frame' else checks.select_frame(self.buffer, delimiter)[1]
+                    total = None if spec is None else checks.frame_total(self.buffer, spec)
                     if total is not None and len(self.buffer) >= total:
                         count = total
-                        checks.verify_frame(self.buffer[:count], delimiter)
+                        checks.verify_frame(self.buffer[:count], spec)
                         break
                     if total is not None:
                         size = min(4096, total - len(self.buffer))

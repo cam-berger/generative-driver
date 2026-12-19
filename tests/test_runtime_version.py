@@ -45,11 +45,14 @@ class ObservedVersionTests(unittest.TestCase):
         return [sys.executable, str(script)]
 
     def stopped(self, run):
+        """The run's result once it has stopped and its thread has ended: only then does the service resume it."""
         until = time.monotonic() + 60
-        while self.controller.call('status', run)['status'] in ('queued', 'running'):
+        while True:
+            status = self.controller.call('status', run)
+            if status['status'] not in ('queued', 'running') and not status['stopping']:
+                return self.controller.call('result', run)
             self.assertLess(time.monotonic(), until)
             time.sleep(.02)
-        return self.controller.call('result', run)
 
     def ran(self, source, **config):
         """The run id and the result of a run whose every worker exits with an error, once it has stopped."""

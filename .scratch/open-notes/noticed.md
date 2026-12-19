@@ -213,6 +213,13 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   change of those names or tables breaks them. (untangle, kit-fixes)
 - `tests/test_dashboard.py:149` has the sample reason `emit_test_live failed on the device (dispatch 9)`, which the
   verdict no longer says. (package-format)
+- `tests/test_device_client.py:72` (`test_03_B8_daemon_thread_start_failure_…`) failed in one Windows job on each of
+  2026-12-04, 2026-12-06, 2026-12-10 and 2026-12-19 (Python 3.13, 3.11, 3.11, 3.13), and passed in the other Windows
+  run of the same commit each time. All four are alike: ten seconds, no ping answered, the thread that runs
+  `daemon.serve` still alive. Holding `Controller` for 12 s before the endpoint opens gives the same failure on Linux,
+  so the daemon thread lives and opens no endpoint for ten seconds or more; the logs do not say where it is held.
+  Since 2026-12-19 the test fails there with what a ping raises and the stack of every thread. Not re-checked.
+  (reply-shapes)
 - `tests/test_device_sessions.py:27`: the demonstration device reads with `iter(self.rfile.readline, b'')`, and
   `socketserver` prints a `ConnectionResetError` traceback when a client resets its connection: twice in a run on Linux
   on 2026-12-10, and three `WinError 10054` tracebacks in every hosted Windows run as of 2026-11-19. The tests pass.

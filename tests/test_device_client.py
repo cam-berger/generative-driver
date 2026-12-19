@@ -4,9 +4,28 @@ from multiprocessing.connection import Listener
 import os
 from pathlib import Path
 import secrets
+import sys
 import tempfile
 import threading
+import traceback
 import unittest
+
+
+def unanswered(home, daemon_thread):
+    """Why a daemon run on `daemon_thread` answers no ping: what a ping raises now, then where that thread and every
+    other thread of this process are."""
+    from generative_driver.client import _request
+    try:
+        said = 'is answered {!r}'.format(_request(home, 'ping', {}, reply_timeout=2))
+    except Exception as error:
+        said = 'raises {!r}'.format(error)
+    frames = sys._current_frames()
+    names = {thread.ident: thread.name for thread in threading.enumerate()}
+    stacks = ['{} thread {}:\n{}'.format('Daemon' if ident == daemon_thread.ident else 'Other', names.get(ident, ident),
+                                         ''.join(traceback.format_stack(frames[ident])))
+              for ident in sorted(frames, key=lambda ident: ident != daemon_thread.ident)]
+    return 'The daemon answered no ping within 5 s. A ping now {}. Its thread is {}.\n{}'.format(
+        said, 'alive' if daemon_thread.is_alive() else 'ended', '\n'.join(stacks))
 
 
 class DeviceClientTests(unittest.TestCase):
@@ -67,11 +86,16 @@ class DeviceClientTests(unittest.TestCase):
             srv = threading.Thread(target=daemon.serve, args=(home,), daemon=True)
             srv.start()
             until = time.monotonic() + 5
+            answered = False
             while time.monotonic() < until:
                 if call('ping', home=home, autostart=False).get('ok'):
+                    answered = True
                     break
                 time.sleep(.02)
             try:
+                if not answered:
+                    # A silent daemon otherwise fails two later assertions, neither of which says that it was silent.
+                    self.fail(unanswered(home, srv))
                 real_start = threading.Thread.start
                 failed_once = []
                 def fail_one_request(t):

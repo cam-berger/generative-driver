@@ -1,10 +1,11 @@
 # Run faults: six tool faults a run of the owner's benchmark showed
 
-Status: ready-for-agent (01 to 06). The owner approved the six fixes on 2026-12-19 ("Approve 6 fixes"), after asking
+Status: resolved (01 to 06). The owner approved the six fixes on 2026-12-19 ("Approve 6 fixes"), after asking
 that each be stated for a physical device.
 
-No ADR: no decision of the design changes. Seams: toolkit (`toolkit.call_tool`), supplied stages (`capabilities`),
-analysis kit (`ghidra_run.py`), agents (`execute`), configurator (`start`, `_outcome`, `_check`).
+No ADR: no decision of the design changes; `docs/design.md` gains one sentence, on the absent model. Seams: toolkit
+(`toolkit.call_tool`), supplied stages (`capabilities`, `observe_stage`), analysis kit (`ghidra_run.py`), agents
+(`execute`, `reported_version`), configurator (the run's thread, `result`, `_outcome`, `_check`).
 
 ## Problem
 

@@ -35,4 +35,4 @@
 
 Functional compatibility compares required outputs/effects, not source code. Hashes prove identity/integrity, not physical truth or access control. Keep passwords and answers out of worker inputs; the configurator holds neither.
 
-Only safety, integrity, operator and host stops end runs. Model/device differences drive bounded interpretation repair. Operator stops need configuration; host stops need environment repair. After repair budget is spent, continue with the best revision.
+Only safety, integrity, operator and host stops end runs. Model/device differences drive bounded interpretation repair. A model an interpretation worker did not leave is a model difference. Operator stops need configuration; host stops need environment repair. After repair budget is spent, continue with the best revision.

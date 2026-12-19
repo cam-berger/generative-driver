@@ -434,8 +434,13 @@ def observe_stage(stage, run_dir, workspace, report, accepted=None, options=None
                    **{key: qualification[key] for key in ('status', 'uncovered') if key in qualification}}]
         kept = [p for p in sorted(out.glob('*'))
                 if intact and p.is_file() and p.name in ('model.json', 'NOTES.md', 'replies.json', BEHAVIOUR)]
-        return _observed(kept, checks, scope='Sealed-input integrity, executable model contract and the candidate\'s '
-                         'own predicted-reply qualification; meaning rests on the device')
+        observed = _observed(kept, checks, scope='Sealed-input integrity, executable model contract and the '
+                             'candidate\'s own predicted-reply qualification; meaning rests on the device')
+        if intact and not present:
+            # The worker ran and left no model: a difference the run repairs before any probe is prepared.
+            from ..configurator import absent_model
+            observed['device_diff'] = absent_model()
+        return observed
     if stage in ('probe', 'ground'):
         from .candidate_context import remember
         _, state = _state(run_dir)

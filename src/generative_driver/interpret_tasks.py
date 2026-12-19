@@ -65,6 +65,8 @@ def choose(spec, analysis, accepted):
     account = (((handoff.get('notes') or {}).get('inline') or {}).get('configurator') or {}).get('interpretation') or {}
     model = next((a['path'] for a in handoff.get('artifacts') or () if (Path(a['path']) / 'model.json').is_file()),
                  None)
+    if account.get('mode') == 'tasks' and model is None:
+        return 'single', ['The attempt this repair starts from left no model, so the single worker interprets.'], None
     if account.get('mode') != 'tasks' or not account.get('record') or model is None:
         return 'single', ['The attempt this repair starts from ran the single worker, so the repair does too.'], None
     return 'tasks', [], {'record': account['record'], 'model': model}

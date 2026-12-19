@@ -394,16 +394,26 @@ def _runtime_stop(result):
     return {'category': 'host' if host else 'operator', 'reason': result.get('reason') or 'Configured runtime ' + str(status)}
 
 
+def absent_model():
+    """The difference an interpretation leaves when its worker ran and left no `model.json` behind an intact seal: the
+    configurator's own finding about the model, as `model_validate` answers for a folder without one. No device did
+    anything. An interpretation that was skipped leaves none: no worker could change why."""
+    return [{'source': 'model_contract', 'model': {'name': 'model.json', 'sha256': None},
+             'defects': [{'where': 'model.json', 'what': 'missing'}]}]
+
+
 def _outcome(stage, result, checked, *, uncertain, repairs, max_repairs):
     """Decide one stage. Worker report status, failed or not_run checks and missing artifacts never stop, and neither
-    does anything a stage observation reports beyond its stop: no adapter grades a stage."""
+    does anything a stage observation reports beyond its stop: no adapter grades a stage. A difference revises while
+    repairs remain: what the device did at probe or ground, or a model that interpretation did not leave."""
     stop = _runtime_stop(result) or checked.get('stop') or (uncertain and {'category': 'safety', 'reason':
         checked.get('reason') or 'Outstanding effect is uncertain; operator reconciliation is required before further execution'})
     if stop:
         return Outcome('stop', stop['reason'], stop['category'])
-    diff = checked.get('device_diff') if stage in ('probe', 'ground') else None
+    diff = checked.get('device_diff') if stage in ('interpret', 'probe', 'ground') else None
     if diff and repairs < max_repairs:
-        return Outcome('revise', 'Run evidence contradicts the model', diff=diff)
+        return Outcome('revise', 'Interpretation left no model' if stage == 'interpret' else
+                       'Run evidence contradicts the model', diff=diff)
     return Outcome('advance', 'Repair budget exhausted; continuing with best revision' if diff else None)
 
 
@@ -2869,7 +2879,8 @@ class Controller:
             if not result.get('ok') and re.search(r'(?i)seal|changed|differ', str(result.get('reason') or '')):
                 return changed('Sealed interpretation evidence changed or is unverifiable: ' + str(reason))
             model = Path(prepared['model_dir'])
-            present = bool((result.get('ok') or result.get('sealed_inputs_unchanged') is True) and (model / 'model.json').is_file())
+            intact = bool(result.get('ok') or result.get('sealed_inputs_unchanged') is True)
+            present = intact and (model / 'model.json').is_file()
             validation = self._check_tool(call_tool, run_dir.name, stage, 'model_validate',
                                           {'run_dir':str(workspace/'checks'),'model_dir':str(model)}) if present else {}
             return handed([str(model)] if present else [], [
@@ -2878,7 +2889,8 @@ class Controller:
                  **({'defects':validation['defects']} if validation.get('defects') else {}),
                  **({'reason':validation['error']} if validation.get('unfinished') else {}),
                  **({} if present else {'reason':'No model.json to validate'})}],
-                scope='Sealed-input integrity and executable model contract; meaning requires probe and independent ground evidence')
+                scope='Sealed-input integrity and executable model contract; meaning requires probe and independent ground evidence',
+                diff=absent_model() if intact and not present else None)
         report = report if isinstance(report, dict) else {}
         paths, dropped, named = [], [], []
         for artifact in report.get('artifacts') if isinstance(report.get('artifacts'), list) else []:

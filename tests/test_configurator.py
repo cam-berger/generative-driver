@@ -107,10 +107,20 @@ class OutcomeModelTests(unittest.TestCase):
                 self.assertEqual((outcome.kind, outcome.diff, outcome.category), ('revise', diff, None))
                 spent = self.decide(stage, checked={'device_diff': diff}, repairs=2, max_repairs=2)
                 self.assertEqual((spent.kind, spent.reason), ('advance', 'Repair budget exhausted; continuing with best revision'))
-        for stage in ('acquire', 'interpret', 'emit', 'reuse'):
+        for stage in ('acquire', 'emit', 'reuse'):
             with self.subTest(stage=stage):
                 outcome = self.decide(stage, checked={'device_diff': diff})
                 self.assertEqual((outcome.kind, outcome.reason), ('advance', None))
+
+    def test_06_A1_a_difference_at_interpret_revises_within_the_repair_budget_with_a_reason_of_its_own(self):
+        from generative_driver.configurator import absent_model
+        diff = absent_model()
+        outcome = self.decide('interpret', checked={'device_diff': diff}, repairs=1, max_repairs=2)
+        self.assertEqual((outcome.kind, outcome.reason, outcome.diff, outcome.category),
+                         ('revise', 'Interpretation left no model', diff, None))
+        spent = self.decide('interpret', checked={'device_diff': diff}, repairs=2, max_repairs=2)
+        self.assertEqual((spent.kind, spent.reason), ('advance', 'Repair budget exhausted; continuing with best revision'))
+        self.assertEqual(self.decide('interpret', checked={}).kind, 'advance')
 
     def test_outcome_is_frozen_and_inputs_are_untouched(self):
         import copy

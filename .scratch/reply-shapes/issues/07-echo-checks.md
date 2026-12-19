@@ -1,6 +1,6 @@
 # `echo` in fixtures and checks
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01, 06
 
 Seams: runtime (`qualify.validate_replies`, `qualify._script`, `behaviour._replies`), interpret (`interpret_tasks`).

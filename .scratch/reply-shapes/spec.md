@@ -1,6 +1,7 @@
 # Reply shapes: several frames, an echo, a prompt
 
-Status: ready-for-agent. The owner approved the specification on 2026-12-19 with each choice as recommended.
+Status: resolved (01 to 10), built on 2026-12-19 and in review. The owner approved the specification on 2026-12-19
+with each choice as recommended.
 
 Implements [ADR 0018](../../docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md). Seams: runtime
 (`engine`, `transports`, `checks`, `qualify`, `behaviour`, `evidence`, `faults`, `meanings`), interpret
@@ -51,7 +52,8 @@ Every addition needs `interface-model/9`. A model that names 8 or 7 and uses one
    prompt alone has no line.
 9. **`interface-replies/3`.** A reply may be `{"echo_hex": e, "lines": [...]}` or `{"echo_hex": e, "hex": h}`: the echo
    the worker predicts from the firmware, sent before the reply. A step that declares `echo` needs one. The last entry
-   of a line reply to a `prompt` step is sent with no line end. Behaviour rows take the same reply forms.
+   of a line reply to a `prompt` step is sent with no line end. Behaviour rows take the same reply forms. The
+   interpret assembly tags its replies 3 when one states an echo.
 10. **Qualifier.** A scripted device answers a step that sends nothing: its reply follows the reply of the step before
     it, unasked. For a `frames` step the cases are built from the frame that arrived (`corrupt_check`, `bad_length`
     where it has a length field, `bad_sync` to a byte that starts no frame) and one case `error:<i>` for each rejection
@@ -73,8 +75,8 @@ console that echoes (`tests/reply_shape_devices.py`).
 
 `tests/test_reply_shapes.py`:
 
-- T1. A model tagged 9 validates; one tagged 8 or 7 that uses `frames`, an integer `length`, `match` on `frames`,
-  `echo` or `prompt` is refused by that name; 8 and 7 are read as before.
+- T1. A model tagged 9 validates; one tagged 8 or 7 that uses `frames`, an integer `length`, `echo` or `prompt` is
+  refused by that name; 8 and 7 are read as before.
 - F1. A `frames` write reads its 8-byte acceptance and its 5-byte rejection. The rejection ends completed with
   `device_rejected` and `frame` 1, and nothing is sent after it.
 - F2. A reply that starts with no declared sync fails `framing` before the deadline.
@@ -94,17 +96,23 @@ console that echoes (`tests/reply_shape_devices.py`).
 
 `tests/test_reply_shapes_checks.py`:
 
-- F7. The qualifier passes a `frames` write with `match`, reads each rejection frame whole, and reports a rejection
-  frame the reader cannot read.
+- F7. The qualifier passes a `frames` write with `match` and fails it at `unrelated` without, reads each rejection
+  frame whole, and builds no `bad_length` case for a fixed length. A read that is data alone still shows the
+  `unrelated` gap.
 - F8. The behaviour check reports a rejection frame that no `rejects` row replies with.
 - E5. The qualifier sends the predicted `echo_hex`, fails a model whose `echo` differs from it, and rejects a changed
-  and a missing echo.
+  and a missing echo. A step that declares `echo` needs a reply that states one. A model that reads the echo as a
+  reply line shows both cases as guard gaps. The shell's rows are implemented, and a row that predicts another echo
+  is not. Assembled replies are tagged 3 when one states an echo (`tests/test_interpret_tasks.py`, 06-B8).
 - P3. The qualifier sends the prompt with no line end, under LF and CRLF, whole and in pieces, and reads a rejection
-  through its prompt.
+  through its prompt. A model that ends at the last line leaves the prompt unread and does not qualify.
+- M1. The manual states each addition under its tag, every exchange it shows validates in a model, and the replies it
+  shows for the shell qualify the steps it shows. "Unsupported" no longer lists the echo of a request.
 
 `tests/test_reply_shape_run.py`:
 
-- R1. One run through the service on each stand-in device hands off a model tagged 9 whose probe record replays.
+- R1. One run through the service on each stand-in device hands off a model tagged 9 whose probe record replays, on
+  the engine and through the served tools, and ends equivalent by the smoke's own conditions.
 
 Differences from the approved specification, each for the owner to confirm:
 
@@ -114,6 +122,10 @@ Differences from the approved specification, each for the owner to confirm:
 - An echo that arrived before a timeout is read as silence (interface 5).
 - "Prompt bytes inside a line do not end the read" is a test of the reader (P1), not a case the qualifier builds for
   each model.
+- A reply may state an echo for a step that declares none. The scripted device then sends it, and the model must
+  read it as reply bytes; `echo_changed` and `echo_missing` show whether it checks them (E5).
+- `echo_changed` changes the first byte of the echo. The specification did not say which.
+- A `silent` row replays as no byte at all. A row cannot state an echo that silence follows.
 
 ## Tickets
 

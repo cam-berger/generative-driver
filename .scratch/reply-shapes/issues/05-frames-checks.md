@@ -1,6 +1,6 @@
 # `frames` in the qualifier and the behaviour check
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01, 04
 
 Seams: runtime (`qualify.binary_fault`, `qualify.operation_suite`, `qualify.run_case`, `behaviour.behaviour_check`).

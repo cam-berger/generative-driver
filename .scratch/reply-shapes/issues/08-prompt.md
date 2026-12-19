@@ -1,6 +1,6 @@
 # `prompt` completion
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 03
 
 Seams: runtime (`engine._end`, `engine._response`, `engine._visible`, `transports._Stream._line_end`, `qualify`).

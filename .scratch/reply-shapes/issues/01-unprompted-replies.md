@@ -1,6 +1,6 @@
 # The scripted device answers a step that sends nothing
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: none
 
 Seams: runtime (`qualify.ScriptedSerial`, `qualify._script`, `qualify.run_case`, `behaviour._replay`).
@@ -17,4 +17,5 @@ stays as it is: it would read bytes no request of its own asked for.
 
 ## Behaviours to test first
 
-- Q1. An operation whose second step sends nothing qualifies when its replies are right, whole and in pieces, and its `accepts` and `rejects` rows are implemented. A fault on its first step still stops the run there.
+- Q1. An operation whose second step sends nothing qualifies when its replies are right, whole and in pieces, and its
+  `accepts` and `rejects` rows are implemented. A fault on its first step still stops the run there.

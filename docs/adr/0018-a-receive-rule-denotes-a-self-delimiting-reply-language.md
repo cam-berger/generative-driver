@@ -25,7 +25,8 @@ firmware and no physical device):
 | Console, `until` `> ` on a reply that holds `> ` | Returns the cut reply with `ok: true` | Not run |
 
 So a change to the manual alone would not have held: the kit's own check passed the driver that fails and failed the
-driver that works. The Modbus half was measured before, on 2026-12-10 ([ADR 0017](0017-a-standard-protocol-is-a-runtime-profile.md)).
+driver that works. The Modbus half was measured before, on 2026-12-10
+([ADR 0017](0017-a-standard-protocol-is-a-runtime-profile.md)).
 
 ## Decision
 
@@ -34,11 +35,11 @@ driver that works. The Modbus half was measured before, on 2026-12-10 ([ADR 0017
    reply ends, however they arrive, and a replay decides the same thing the live read decided. `exact`, `until`, `lines`
    and `frame` already are; `up_to` is not, and stays restricted as before. Every addition below keeps the property, and
    validation enforces the conditions it needs. No step branches, and no rule reads silence.
-2. **`frames`.** On UART and TCP a receive may list 1 to 8 frames. Each has the fields of `frame`, and `length` may be an
-   integer, the frame's whole length. No frame's `sync_hex` is the start of another's, so a reply belongs to one frame.
-   A reply that starts with none fails `framing` at the first byte that rules every frame out. `expect` still says what
-   a reply means: its positive `prefix_hex` or `equals_hex` pins exactly one frame, the accepted one, and every other
-   frame is named by a `reject_prefix_hex` entry. The transcript records which frame arrived.
+2. **`frames`.** On UART and TCP a receive may list 1 to 8 frames. Each has the fields of `frame`, and `length` may be
+   an integer, the frame's whole length. No frame's `sync_hex` is the start of another's, so a reply belongs to one
+   frame. A reply that starts with none fails `framing` at the first byte that rules every frame out. `expect` still
+   says what a reply means: its positive `prefix_hex` or `equals_hex` pins exactly one frame, the accepted one, and
+   every other frame is named by a `reject_prefix_hex` entry. The transcript records which frame arrived.
 3. **`match` on `frames`.** A `frames` exchange may compare ranges of its accepted frame with the request, as a USB
    `frame` exchange can. The build showed the need: a write whose acceptance repeats the request has no byte a literal
    can pin, and the qualifier rightly reports that reply as unguarded.
@@ -46,7 +47,8 @@ driver that works. The Modbus half was measured before, on 2026-12-10 ([ADR 0017
    own `tx` parts, then up to 8 literal bytes. The runtime reads exactly those bytes, compares them as they arrive and
    fails `echo_mismatch` at the first difference. The transcript keeps every byte and counts the echo; expectations,
    captures and decoders get the reply without it. An echo that matches ties a reply to its request. It is never an
-   acceptance: a console echoes before it parses.
+   acceptance: a console echoes before it parses. So an echo and then nothing before the deadline is the device's
+   silence.
 5. **`prompt`.** The `end` of a `lines` receive may be `{"prompt": text}`: whole lines, none starting with the prompt,
    then the prompt with no line end. Expectations and decoders get the lines without it.
 6. **The tag.** The additions are `interface-model/9`. The tool still reads 8 and 7 as the same language without the
@@ -54,9 +56,9 @@ driver that works. The Modbus half was measured before, on 2026-12-10 ([ADR 0017
    ([ADR 0010](0010-a-package-is-data-in-one-format.md), amended).
 7. **The checks follow.** The qualifier builds each declared rejection frame and requires it to be read whole as the
    device's rejection. It sends the echo the worker predicted in `replies.json` (`interface-replies/3`, `echo_hex`),
-   never one built from the model's own `echo`, so a declaration cannot confirm itself. The behaviour check reports a
-   rejection frame that no `rejects` row replies with. The scripted device answers a step that sends nothing with the
-   reply of the step before it, as a device does.
+   never one built from the model's own `echo`, so a declaration cannot confirm itself, and a changed and a missing
+   echo must both fail. The behaviour check reports a rejection frame that no `rejects` row replies with. The scripted
+   device sends the reply of a step that sends nothing after the reply before it, unasked, as a device does.
 
 ## Choices
 

@@ -5,9 +5,12 @@ The models and predicted replies are those of the invented dosing pump and bench
 `tests/reply_shape_devices.py`. Scripted evidence: no device answers here.
 """
 import copy
+import json
+import re
 import unittest
 
 from interface_runtime.behaviour import behaviour_check
+from interface_runtime.engine import validate_model
 from interface_runtime.qualify import QualifyError, qualify
 import reply_shape_devices as devices
 from reply_shape_devices import framed
@@ -202,6 +205,78 @@ class PromptCheckTests(unittest.TestCase):
         self.assertEqual(report['qualified'], [])
         positives = report['operations']['identify']['variants']['LF']['positives']
         self.assertEqual({(case['engine_ok'], case['consumed']) for case in positives}, {(True, False)})
+
+
+def shown_exchanges():
+    """Every whole exchange step the model document shows in a JSON block."""
+    from worker_texts import model_document
+    steps = []
+    for block in re.findall(r'```json\n(.*?)```', model_document().read_text(encoding='utf-8'), re.S):
+        try:
+            step = json.loads(block)
+        except ValueError:
+            continue
+        if isinstance(step, dict) and step.get('op') == 'exchange':
+            steps.append(step)
+    return steps
+
+
+class ManualTests(unittest.TestCase):
+    """The model document states each addition under its tag, and what it shows is what the tools accept."""
+
+    def test_09_M1_the_manual_states_each_addition_and_what_is_still_unsupported(self):
+        from generative_driver.toolkit import list_tools, resources_root
+        from worker_texts import model_document
+        text = model_document().read_text(encoding='utf-8')
+        for stated in ('`frames` *(9)*', '### One of several frames', '### An echo of the request',
+                       '### A reply that ends at a prompt', '`interface-replies/3`', '`echo_hex`', '`echo_mismatch`',
+                       '`echo_changed`', '`echo_missing`', '`echo_bytes`', '`over_parts`', '`then_hex`'):
+            self.assertIn(stated, text)
+        unsupported = ' '.join(text.split('## Unsupported')[1].split())
+        self.assertNotIn('the echo of a request are not told apart', unsupported)
+        for kept in ('Record unsupported behavior; do not approximate it.', 'line editing', 'only silence ends',
+                     'starts with the prompt'):
+            self.assertIn(kept, unsupported)
+        # What a worker reads beside the document names the reply form of an echo too.
+        root = resources_root()
+        for name in ('interpret_tasks/HANDLER.md', 'toolchain/skills/interpret-interface/SKILL.md'):
+            with self.subTest(name=name):
+                brief = (root / name).read_text(encoding='utf-8')
+                self.assertRegex(brief, r'`/3`|interface-replies/3')
+        described = {tool['name']: tool['description'] for tool in list_tools()}
+        self.assertIn('interface-replies/3', described['model_qualify'])
+
+    def test_09_M1_every_exchange_the_manual_shows_validates_in_a_model(self):
+        steps = shown_exchanges()
+        shown = {('frames' if step['rx']['mode'] == 'frames' else None, 'echo' if 'echo' in step else None,
+                  'prompt' if 'prompt' in step['rx'].get('end', {}) else None) for step in steps}
+        self.assertLessEqual({'frames', 'echo', 'prompt'}, {name for names in shown for name in names})
+        for index, step in enumerate(steps):
+            with self.subTest(step=index):
+                model = devices.shell_model(write=False)
+                parameters = {part['arg']: ({'type': 'bytes', 'min_length': 1, 'max_length': 8}
+                                            if part.get('format', '').startswith(('raw', 'length'))
+                                            else {'type': 'integer', 'minimum': 0, 'maximum': 999})
+                              for part in step['tx'] if 'arg' in part}
+                model['operations']['shown'] = {'effect': 'write', 'parameters': parameters, 'steps': [step],
+                                                'outputs': {}}
+                model['provenance'].append({'item': 'operations.shown', 'source': 'INTERFACE_MODEL.md'})
+                checked = validate_model(model)
+                self.assertTrue(checked['ok'], checked['defects'])
+
+    def test_09_M1_the_replies_the_manual_shows_qualify_the_shell_steps_it_shows(self):
+        from worker_texts import model_document
+        steps = {step['capture']: step for step in shown_exchanges() if 'echo' in step}
+        model = devices.shell_model()
+        model['operations']['identify']['steps'] = [steps['banner']]
+        model['operations']['set_level']['steps'] = [steps['done']]
+        del model['operations']['read_level']
+        model['provenance'] = [entry for entry in model['provenance'] if entry['item'] != 'operations.read_level']
+        text = model_document().read_text(encoding='utf-8')
+        [shown] = [json.loads(block) for block in re.findall(r'```json\n(.*?)```', text, re.S) if 'echo_hex' in block]
+        report = qualify(model, {'schema': 'interface-replies/3', 'operations': shown})
+        self.assertEqual(report['qualified'], ['identify', 'set_level'],
+                         {name: gaps(report, name) for name in report['not_qualified']})
 
 
 if __name__ == '__main__':

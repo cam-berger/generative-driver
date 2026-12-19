@@ -38,15 +38,15 @@ def execute(model: dict, operation: str, parameters=None, *, binding=None,
 |---|---|---|
 | I2C | `address_7bit`, `speed_hz` | `{"url":"ftdi://..."}`; `exact` |
 | SPI | `cs`, `clock_hz`, `mode`, `bit_order` (`msb_first` only) | FTDI URL; `exact` |
-| UART | `baudrate`; optional `bytesize`, `parity`, `stopbits` | `{"port":"..."}`; `exact`, `until`, `up_to`, `lines`, `frame` |
-| TCP | `type:"tcp"` | `{"host":"...","port":1234}`; `exact`, `until`, `up_to`, `lines`, `frame` |
+| UART | `baudrate`; optional `bytesize`, `parity`, `stopbits` | `{"port":"..."}`; `exact`, `until`, `up_to`, `lines`, `frame`, `frames` *(9)* |
+| TCP | `type:"tcp"` | `{"host":"...","port":1234}`; `exact`, `until`, `up_to`, `lines`, `frame`, `frames` *(9)* |
 | USB | `interface`, `in_endpoint`, `out_endpoint`, `transfer` (`bulk`/`interrupt`) | Integer vendor/product IDs, optional serial; `exact`, `up_to`, `frame` |
 
 USB endpoints must match descriptor types/directions; exactly one device must match the binding. No implicit configuration change/kernel-driver detach: explicit binding grants are required. USB-CDC uses UART and an OS serial binding. Only USB supports `control`.
 
-Results use `interface-result/1`: `ok`, operation, outputs, units, `identity_verified` and ordered transcript (operation/step, TX/RX hex, USB setup). Failure adds `error:{code,message}` and empty outputs/units. A decoded output outside the `value` its model states fails with `output_schema_violation`, and the reading is kept under `invalid_outputs`. `attempted` does not prove bytes reached the device; `completed` means response shape passed, not expectations/decoding. Replay cannot imply hardware verification. Model errors are `validation_error`, post-open expectation/decoder errors `execution_error`; transport errors retain their own codes.
+Results use `interface-result/1`: `ok`, operation, outputs, units, `identity_verified` and ordered transcript (operation/step, TX/RX hex, USB setup; `echo_bytes` and `frame` *(9)* where a step read an echo or one of several frames). Failure adds `error:{code,message}` and empty outputs/units. A decoded output outside the `value` its model states fails with `output_schema_violation`, and the reading is kept under `invalid_outputs`. `attempted` does not prove bytes reached the device; `completed` means response shape passed, not expectations/decoding. Replay cannot imply hardware verification. Model errors are `validation_error`, post-open expectation/decoder errors `execution_error`; transport errors retain their own codes.
 
-`validate_model` returns `ok`, `defects:[{where,what}]`, and `checks_run`, which names the format the model was read as. A model with a tag other than the two read is refused, and the defect names the tag. Unknown fields are rejected, not ignored.
+`validate_model` returns `ok`, `defects:[{where,what}]`, and `checks_run`, which names the format the model was read as. A model with a tag other than the three read is refused, and the defect names the tag. Unknown fields are rejected, not ignored.
 
 ## Operations and bounds
 
@@ -62,10 +62,12 @@ Each operation contains `effect`, `parameters`, `steps`, `outputs` and has prove
 | `exact` receive | `length` 0–65536; zero requests no response |
 | `until` / `up_to` | `max_bytes` 1–65536 |
 | `lines` | `max_bytes` 2–65536 |
+| `frames` *(9)* | 1–8 frames; `max_bytes` 1–65536 |
+| `echo` *(9)* | `then_hex` 0–8 bytes; echo and receive bound together ≤65536 bytes |
 
 Parameters are bounded finite `integer`/`number`, string enums without control characters, or bounded `bytes` (see "Byte payloads and decoders"). Arguments must match exactly; booleans are not numbers. No free command passthrough. TX parts are `{"hex":"..."}`, UTF-8 `{"text":"..."}`, or `{"arg":"name","format":"..."}`. Formats: `ascii`, `u8`, `u16le`, `u16be`, `u32le`, `u32be`, `i16le`, `i16be`, `i32le`, `i32be`, `f32le`, `f32be`. Bounds must fit the encoding; literal text may contain protocol delimiters.
 
-Steps are `exchange`, `usb_control`, or `{"op":"delay","ms":N}`. Control adds `setup:{request_type,request,value,index}` to TX/RX/capture/expect. First two fields are unsigned 8-bit, last two unsigned 16-bit; each is an integer or `{"arg":"integer_parameter"}`. Direction, data and receive lengths must agree. Control supports neither `until` nor `lines`.
+Steps are `exchange`, `usb_control`, or `{"op":"delay","ms":N}`. Control adds `setup:{request_type,request,value,index}` to TX/RX/capture/expect. First two fields are unsigned 8-bit, last two unsigned 16-bit; each is an integer or `{"arg":"integer_parameter"}`. Direction, data and receive lengths must agree. Control supports neither `until` nor `lines`. An `exchange` on a UART or TCP channel may state the `echo` of its request *(9)*; see "An echo of the request".
 
 ```json
 {"mode":"exact","length":2}
@@ -74,6 +76,29 @@ Steps are `exchange`, `usb_control`, or `{"op":"delay","ms":N}`. Control adds `s
 ```
 
 Streams handle partial reads/writes and retain bytes beyond delimiters. Short exact replies, excess data, expired deadlines and disconnects fail. `up_to` may return the first available fragment; it is not a multi-line completion rule.
+
+A receive rule states every reply the device can send for the request, and each reply ends where its own bytes say it does: at a count, a delimiter, a completion line, a prompt, or the length of the frame its first bytes name. No rule waits for silence to learn that a reply is over, and no step chooses its successor from what it read. A request whose replies differ in length is one exchange whose `rx` lists them all (see "One of several frames"). Two reads, of the shorter reply and then of the rest, verify no check that covers both.
+
+### An echo of the request
+
+*(9)* A console that echoes what it receives sends the request back before its reply. This invented bench shell answers `level 7<CR>` with `level 7<CR><LF>OK<CR><LF>> `. An `exchange` on a UART or TCP channel states that with `echo`:
+
+```json
+{"op":"exchange","tx":[{"text":"level "},{"arg":"level","format":"ascii"},{"text":"\r"}],
+ "echo":{"over_parts":[0,2],"then_hex":"0d0a"},
+ "rx":{"mode":"lines","max_bytes":256,"end":{"prompt":"> "},"max_lines":1},
+ "timeout_ms":2000,"capture":"done",
+ "expect":{"final_line_equals":"OK","reject_line_prefix":["ERR"]}}
+```
+
+| Field | Rule |
+|---|---|
+| `over_parts` | `[first,end)` of this step's `tx` parts, at least one, counted as a check part counts them. Their encoded bytes, arguments included, are the echo. |
+| Optional `then_hex` | 0–8 literal bytes the device sends after them: here the shell's own line end, in place of the carriage return it received. |
+
+The read takes exactly the echo's bytes first, within the step's deadline, and compares each with the request as it arrives. The first that differs fails `echo_mismatch` and names its position; the transcript keeps the bytes received. `rx`, `expect`, `match`, the capture and every decoder then see the reply without the echo, so `max_bytes` and `max_lines` bound the reply alone. The transcript's `rx_hex` holds the echo and then the reply, and `echo_bytes` says how many of its bytes are the echo. A probe record keeps the echo as `echo_hex`, and replay compares it with the request again. Like `timeout`, `echo_mismatch` is the model's fault once the identity verified in the same execution, and the host's before.
+
+The echo is verified, never skipped. State it only where the firmware's code sends the request's bytes back unchanged, and state every byte of it: an echo that the firmware edits is in "Unsupported". Without `echo`, the bytes of an echo are read as the first bytes of the reply. An echo and then nothing before the deadline is the device's silence, as no byte at all is, and a `silent` row predicts it.
 
 ## Expectations and decoding
 
@@ -115,9 +140,9 @@ UART/TCP only. Read through the first completion line, retaining later bytes for
 {"mode":"lines","max_bytes":256,"end":{"line_token":"ok"},"newline":"crlf","max_lines":8}
 ```
 
-`end` has exactly one nonempty printable ASCII form: `line_equals`, `line_token` (single first word), or `line_prefix`. `newline` is `auto` (default), `lf` or `crlf`; `max_lines` is 1–4096, default 4096. Split on LF and remove one trailing CR. Auto accepts LF/CRLF per line; mismatched explicit policy fails `framing`. Optional `skip_blank_lines` and `end_on_reject` *(8)* are booleans; see "Blank lines" and "A rejection that ends the reply".
+`end` has exactly one nonempty printable ASCII form: `line_equals`, `line_token` (single first word), `line_prefix`, or `prompt` *(9)* (see "A reply that ends at a prompt"). `newline` is `auto` (default), `lf` or `crlf`; `max_lines` is 1–4096, default 4096. Split on LF and remove one trailing CR. Auto accepts LF/CRLF per line; mismatched explicit policy fails `framing`. Optional `skip_blank_lines` and `end_on_reject` *(8)* are booleans; see "Blank lines" and "A rejection that ends the reply".
 
-The complete reply, including final newline, must fit byte/line bounds. Missing completion at a bound fails `limit`; expired deadline `timeout`; early TCP close `disconnect`. The engine repeats shape checks for replay/injected transports: final LF, bounds, newline policy, and last line being the first completion match, or a rejection line with no completion match; with `end_on_reject`, last line being the first completion or rejection line.
+The complete reply, including final newline, must fit byte/line bounds. Missing completion at a bound fails `limit`; expired deadline `timeout`; early TCP close `disconnect`. The engine repeats shape checks for replay/injected transports: final LF, bounds, newline policy, and last line being the first completion match, or a rejection line with no completion match; with `end_on_reject`, last line being the first completion or rejection line; with a `prompt`, whole lines of which none starts with the prompt, and then the prompt.
 
 Use completion-aware `lines`, never `up_to` or newline-only `until`, for multi-line replies: either can leave a tail that contaminates the next exchange. Pin acknowledgments with `final_line_equals`/`final_line_token` plus error prefixes; substring `ok` also matches `not ok` and `token`. Pin identity family/version/type separately, including token boundaries (trailing space or whole-line `contains_line`). Status must pin its own line shape.
 
@@ -126,6 +151,21 @@ A rejection line is a reply, with or without a completion line. `max_lines` is t
 ### A rejection that ends the reply
 
 *(8)* Where the accepted reply has several lines and the rejection is one line that nothing follows, `max_lines` cannot be 1, and the read above waits out its deadline before it returns the rejection. `"end_on_reject":true` on the `lines` receive says that the firmware sends nothing after its rejection line: the first line starting with a `reject_line_prefix` then ends the reply, as the completion line does, and the rejection returns at once. Set it only where the code shows that nothing follows; a completion line that does follow is left for the next request to read. Qualification sends such a step its rejection line alone, and a `rejects` row replies with it alone: the behaviour check reports a row whose `replies` continue after it as left unread.
+
+### A reply that ends at a prompt
+
+*(9)* An interactive console prints its prompt after every reply and ends no line after it. The bench shell answers `id<CR>` with its echo and then `bench-shell 2<CR><LF>OK<CR><LF>> `: the last bytes it sends are `> `, so a read that ends at the line `OK` leaves the prompt for the next exchange to read. `"end":{"prompt":"> "}` says that the reply is whole lines and then the prompt, 1–64 printable ASCII characters, with no line end:
+
+```json
+{"op":"exchange","tx":[{"text":"id"},{"text":"\r"}],"echo":{"over_parts":[0,1],"then_hex":"0d0a"},
+ "rx":{"mode":"lines","max_bytes":256,"end":{"prompt":"> "},"max_lines":2},
+ "timeout_ms":2000,"capture":"banner",
+ "expect":{"contains_line":"bench-shell 2","final_line_equals":"OK","reject_line_prefix":["ERR"]}}
+```
+
+The read ends at the first line start that the prompt's bytes follow, and takes the prompt with it, so nothing is left behind. The prompt's text inside a line ends nothing. Expectations and decoders get the lines without the prompt: `final_line_equals` meets the last line before it, and `max_lines` counts the lines, not the prompt. The prompt follows a rejection too. Once a line starting with a `reject_line_prefix` has arrived, the read ends at the prompt or at the deadline, never at `max_lines`, and `end_on_reject` is refused beside a `prompt`. A reply of more than `max_lines` lines fails `limit`.
+
+In `replies.json` and in a row's `replies`, the last entry of such a reply is the prompt, and it is sent with no line end: `["bench-shell 2","OK","> "]`. Two replies stay out of reach; see "Unsupported": a reply line that itself starts with the prompt's text ends the read there, and an accepted reply that is the prompt alone holds no line for a positive guard to meet.
 
 ### Blank lines
 
@@ -142,7 +182,7 @@ With the outputs `{"from":"csq","kind":"line_number","line_prefix":"+CSQ:","deli
 
 ## Binary frames and integrity
 
-Frames begin with known sync bytes and contain a byte-count length. They are read from a UART or TCP stream, and from USB (see "Framed USB replies").
+Frames begin with known sync bytes and contain a byte-count length, or have one fixed length *(9)*. They are read from a UART or TCP stream, and from USB (see "Framed USB replies").
 
 TX check part:
 
@@ -163,12 +203,39 @@ Algorithms: `crc8`, `crc8_maxim`, `crc16_ccitt_false`, `crc16_xmodem`, `crc16_ke
 | Field | Rule |
 |---|---|
 | `sync_hex` | 1–8 bytes at reply start; no searching past noise |
-| `length` | Field after sync; size 1/2/4, little/big endian; total = field + `add` (may be negative) |
+| `length` | Field after sync; size 1/2/4, little/big endian; total = field + `add` (may be negative). Or, on UART/TCP, an integer *(9)*: the whole frame's length in bytes, for a frame that holds no length field. It covers sync, check and end bytes and fits `max_bytes`. |
 | `max_bytes` | Total bound; excessive length fails `limit`, shorter than fixed parts fails `framing` |
 | Optional `check` | Algorithm value immediately before end bytes; covers `from` through byte before check; mismatch fails `integrity` |
 | Optional `end_hex` | Required final 1–8 bytes |
 
 Read only through declared frame end once known; buffer later bytes. The engine repeats sync/length/end/integrity checks for every transport, including replay. `expect.equals_hex` or `prefix_hex` must start with sync and pin beyond it. Pin the response code, not merely sync/length. `reject_prefix_hex` lists 1–16 distinct nonempty error prefixes, including applicable length bytes; any match fails. Line forms cannot guard frames. Decoder offsets start at the first sync byte.
+
+### One of several frames
+
+*(9)* Firmware often answers one request with a frame of one of several shapes: its acceptance, or a shorter refusal. This invented dosing pump repeats an accepted write, 8 bytes, and refuses one with 5 bytes, `c1 a0`, a reason and the check. No single length reads both: `exact` 8 waits out its deadline on the refusal and reports `timeout`, where the device answered. A `frames` receive (UART/TCP) lists every frame the request can be answered with:
+
+```json
+{"op":"exchange","timeout_ms":1000,
+ "tx":[{"hex":"c1200010"},{"arg":"level","format":"u16be"},{"check":"crc16_ccitt_false","over_parts":[0,2],"byteorder":"big"}],
+ "rx":{"mode":"frames","max_bytes":8,"frames":[
+   {"sync_hex":"c120","length":8,"check":{"algorithm":"crc16_ccitt_false","from":0,"byteorder":"big"}},
+   {"sync_hex":"c1a0","length":5,"check":{"algorithm":"crc16_ccitt_false","from":0,"byteorder":"big"}}]},
+ "expect":{"prefix_hex":"c120","reject_prefix_hex":["c1a0"]},
+ "match":[{"tx_offset":2,"rx_offset":2,"size":4}]}
+```
+
+| Field | Rule |
+|---|---|
+| `frames` | 1–8 frames. Each has `sync_hex` and `length`, an integer or a length field, and optional `check` and `end_hex`, as a `frame` receive has them. `max_bytes` bounds every one. |
+| `sync_hex` | No frame's sync bytes may start another's, nor equal them. The reply's first bytes then name at most one frame, the order of the list means nothing, and the read never waits for a byte the device will not send. Where two replies differ in one bit of a code byte, as a function code and the same code with its top bit set, that byte belongs in each `sync_hex`. |
+| `expect` | Says which frame is the accepted one: `equals_hex` or `prefix_hex` starts with the sync bytes of exactly one frame, and with one frame alone pins a byte beyond them. Every other frame is a rejection: a `reject_prefix_hex` entry starts with its sync bytes, and every entry starts with the sync bytes of some frame. |
+| Optional `match` | Ranges of the accepted frame that must equal ranges of the request, as in "Framed USB replies". They lie before the check of a frame of fixed length, or within the header of one with a length field. A rejection frame is not compared. |
+
+A reply that starts with the sync bytes of no listed frame fails `framing`, a wrong check `integrity`, a length field beyond `max_bytes` `limit`. A rejection frame is read whole and checked like any other; the operation then fails `execution_error` with `device_rejected`, and nothing of it is left for the next exchange. The transcript entry's `frame` is the index of the frame that arrived. Decoders read the accepted frame, from its first sync byte.
+
+Where the acceptance repeats the request, as here, only `match` tells the reply to this request from the reply to another, and qualification's `unrelated` case fails without it. List each rejection frame from the code that sends it: the behaviour check asks for a `rejects` row that replies with it (see "Behaviour table"), and a frame no code sends is a defect there.
+
+A `frame` step whose `reject_prefix_hex` entry does not start with its `sync_hex` can never read that rejection: the reply fails `framing` before the entry is looked at. `validate.py` says so under `advice`; write the step as `frames`.
 
 ## Byte payloads and decoders
 
@@ -327,8 +394,8 @@ An answer is `accepts`, `rejects` (a reply the step's `reject_line_prefix` or `r
 
 `python3 behaviour_check.py .` checks the table against the model, without a device:
 
-- **Listed.** The table is valid and every operation has a row.
-- **Implemented.** Each row's replies, run through the model's own engine over the scripted device that qualification uses, give the row's answer, and the driver reads every reply whole. A reply given as lines is sent with the newline its step declares. A `rejects` row needs its reply among the step's rejections and a read that completes on it (see "Complete line replies"). A `rejects` or `silent` row whose parameters the model does not take is reported as not implemented, without a defect: the driver refuses that call before the device is contacted.
+- **Listed.** The table is valid and every operation has a row. Every rejection frame of a `frames` receive *(9)* is the reply of a `rejects` row that ends at that step; one that no row replies with is a defect that names the frame.
+- **Implemented.** Each row's replies, run through the model's own engine over the scripted device that qualification uses, give the row's answer, and the driver reads every reply whole. A reply given as lines is sent with the newline its step declares, after the echo its entry states, and a prompt with no line end (see "Qualification"). A `rejects` row needs its reply among the step's rejections and a read that completes on it (see "Complete line replies"). A `rejects` or `silent` row whose parameters the model does not take is reported as not implemented, without a defect: the driver refuses that call before the device is contacted.
 - **No other task's command.** An exchange before an operation's last must not send a request that another operation's last exchange can send. The check tries the ends of the arguments' ranges; an exchange with more combinations than it tries is listed under `inconclusive`.
 
 The configurator runs the same check on what interpretation hands on, and a defect returns to interpretation once. Probe and ground test rows on the device by their `id`. A rejection or silence that a row predicts is the device's answer, not a difference from the model. A row with a condition the device cannot show, an `unobservable` text or a state read that fails, is tested only when the device is in that state. A result whose `row` holds `unobserved` did not count: the device cannot show the condition it names, and did what the rows in `predicted_by` say. It is no difference and starts no repair; the ledger records `condition_not_observed`. Bring the device into that state by a known sequence of the model's operations and name the row again.
@@ -435,11 +502,20 @@ What the example says of meaning: every operation, parameter and output has a de
 
 Run configured Python 3.11+ (full interpreter path on Windows): `python3 validate.py .`, then `python3 qualify.py . replies.json`. Fix defects; submit only when every operation with replies qualifies. Beside `ok` and `defects`, `validate.py` prints `advice` and writes it to `validation/result.json`: each operation, parameter and output without a `description`, and each number with neither a `unit` nor a `unit_not_stated` uncertainty. Advice is no defect and changes neither `ok` nor the exit status; answer each line from the evidence, or with an uncertainty. The result is `qualification/result.json`, exit 0 on success. List uncovered operations in notes.
 
-`interface-replies/1` supplies one array of reply lines per exchange, including completion and blank lines (`""`), excluding delays; include `parameters` when required. Derive replies from supplied evidence, not from model guards.
+`interface-replies/1` supplies one array of reply lines per exchange, including completion and blank lines (`""`), excluding delays; include `parameters` when required. Derive replies from supplied evidence, not from model guards. The last entry of a reply to a step that ends at a `prompt` *(9)* is the prompt, sent with no line end.
 
 The real engine/stream adapter receives complete replies and 1, 2, 7, 16, 32, 64-byte fragments under LF/CRLF. Faults cover unrelated replies, changed identity anchors, truncation, missing completion, declared errors, malformed lines, timeout and disconnect. Trailing bytes are a diagnostic. Qualification tests predicted replies and guards, not whether the device behaves that way; probe/ground establish behavior later.
 
-Frame models use `interface-replies/2`; each frame step needs `{"hex":"whole frame including check"}`. Line replies remain allowed on suitable non-USB steps. Compute checks from independent firmware analysis; an invalid predicted check is refused. Binary qualification uses complete/fragmented delivery under `BINARY`, then unrelated payloads with recomputed checks, truncation, bad checks/sync/length, declared errors, changed guarded prefixes with recomputed checks, timeout/disconnect and trailing-byte diagnostics.
+Frame models use `interface-replies/2`; each `frame` or `frames` step needs `{"hex":"whole frame including check"}`. Line replies remain allowed on suitable non-USB steps. Compute checks from independent firmware analysis; an invalid predicted check is refused. Binary qualification uses complete/fragmented delivery under `BINARY`, then unrelated payloads with recomputed checks, truncation, bad checks/sync/length, declared errors, changed guarded prefixes with recomputed checks, timeout/disconnect and trailing-byte diagnostics. For a `frames` step *(9)* the faults are built from the frame the reply is, a bad sync is a byte that starts no listed frame, and each rejection frame is one declared error (`error:<index>`) that must be read whole as the device's rejection. A reply follows the reply before it unasked where its step sends nothing.
+
+`interface-replies/3` *(9)* adds the echo. A step that declares `echo` needs a reply that states the echo the firmware sends, read from its code and not from the model: `{"echo_hex":"...","lines":[...]}` or `{"echo_hex":"...","hex":"..."}`. The bench shell's replies:
+
+```json
+{"identify":{"steps":[{"echo_hex":"69640d0a","lines":["bench-shell 2","OK","> "]}]},
+ "set_level":{"steps":[{"echo_hex":"6c6576656c20370d0a","lines":["OK","> "]}],"parameters":{"level":7}}}
+```
+
+The scripted device sends `echo_hex` and then the reply, never an echo built from the model's `echo`, so a wrong declaration fails its positive cases with `echo_mismatch`. Two more faults follow: `echo_changed` changes the echo's first byte and `echo_missing` sends the reply alone, and both must fail. A row's `replies` take the same forms.
 
 Predicted replies for the example:
 
@@ -456,4 +532,4 @@ Predicted replies for the example:
 
 ## Unsupported
 
-CAN, GPIO, 1-Wire, USB isochronous, automatic reconnect/retry, custom conversion code, SPI full-duplex and custom dummy fill are unsupported. Also unsupported: byte stuffing/escaping (SLIP, COBS, HDLC), non-byte-count lengths and searching noise for sync. Also excluded: nonzero USB alternate settings, data-dependent multi-frame aggregation, host-appended ZLP, UTF-16 text and sign extension of narrow bit fields. A line protocol's unsolicited lines, sent between a request and its reply, and the echo of a request are not told apart from the reply: turn them off on the device where it has a command for that. Record unsupported behavior; do not approximate it.
+CAN, GPIO, 1-Wire, USB isochronous, automatic reconnect/retry, custom conversion code, SPI full-duplex and custom dummy fill are unsupported. Also unsupported: byte stuffing/escaping (SLIP, COBS, HDLC), non-byte-count lengths and searching noise for sync. Also excluded: nonzero USB alternate settings, data-dependent multi-frame aggregation, host-appended ZLP, UTF-16 text and sign extension of narrow bit fields. A line protocol's unsolicited lines, sent between a request and its reply, are not told apart from the reply: turn them off on the device where it has a command for that. An echo is read only where it is the request's bytes unchanged and then a fixed ending (see "An echo of the request"): an echo with line editing, where the firmware answers a backspace or a tab with other bytes or echoes nothing for some input, is unsupported. So are a reply that only silence ends, with no count, delimiter, completion line, prompt or frame length to end it; a reply line that itself starts with the prompt's text; an accepted console reply that is the prompt alone; and a frame whose sync bytes depend on an argument. Record unsupported behavior; do not approximate it.

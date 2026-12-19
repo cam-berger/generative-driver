@@ -1,6 +1,6 @@
 # One run per addition through the service
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 09
 
 Seams: CLI and configurator with a scripted worker (`tests/test_line_reply_run.py` is the pattern).

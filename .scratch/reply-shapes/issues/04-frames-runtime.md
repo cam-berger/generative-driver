@@ -1,6 +1,6 @@
 # `frames` in the engine and the stream reader
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 03
 
 Seams: runtime (`checks.frames_spec`, `checks.select_frame`, `transports._Stream`, `engine`, `meanings.advice`).

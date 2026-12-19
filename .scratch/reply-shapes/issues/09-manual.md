@@ -1,6 +1,6 @@
 # Manual and interpret briefs
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 04, 05, 06, 07, 08
 
 Seams: packaged resources (`INTERFACE_MODEL.md`, the interpret skills, `HANDLER.md`, `tools.json`), `docs/`.

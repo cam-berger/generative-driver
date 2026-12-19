@@ -52,6 +52,31 @@ def changed(model, operation, **fields):
     return candidate
 
 
+def quiet():
+    """The bench shell with its echo left off: what it sends for each command, and its model without `echo`. The
+    prompt is then the one addition a test of these reads."""
+    said = lambda *lines: b''.join(line.encode('ascii') + b'\r\n' for line in lines) + b'> '
+    replies = {b'id': said('bench-shell 2', 'OK'), b'level': said('level=40', 'OK'), b'level 7': said('OK'),
+               b'level 101': said('ERR range'), b'help': said('usage: level [n] > sets the level', 'OK')}
+    model = devices.shell_model()
+    for operation in model['operations'].values():
+        del operation['steps'][0]['echo']
+    return replies, model
+
+
+def with_help(model):
+    """`model` of the bench shell with a read of its usage line, which holds the prompt's bytes."""
+    candidate = copy.deepcopy(model)
+    step = devices.command([{'text': 'help'}], 'help', 2, first_line_prefix='usage:')
+    if 'echo' not in model['operations']['identify']['steps'][0]:
+        del step['echo']
+    candidate['operations']['read_help'] = {
+        'effect': 'read', 'parameters': {}, 'steps': [step],
+        'outputs': {'usage': {'from': 'help', 'kind': 'line_text', 'line': 0}}}
+    candidate['provenance'].append({'item': 'operations.read_help', 'source': 'invented for this test'})
+    return candidate
+
+
 SET_7 = framed('c12000100007')
 SET_1001 = framed('c120001003e9')
 READ_LEVEL = framed('c1100010')
@@ -175,11 +200,13 @@ class FramesTests(unittest.TestCase):
                          (False, 'frame check value does not match its contents'))
 
     def test_04_F4_a_reply_delivered_one_byte_at_a_time_gives_the_same_result(self):
-        cases = (('set_level', {'level': 7}), ('set_level', {'level': 1001}), ('read_level', None), ('identify', None))
-        for operation, parameters in cases:
+        cases = (('set_level', {'level': 7}, 'accepts'), ('set_level', {'level': 1001}, 'rejects'),
+                 ('read_level', None, 'accepts'), ('identify', None, 'accepts'))
+        for operation, parameters, answer in cases:
             with self.subTest(operation=operation, parameters=parameters):
                 whole, _ = call(devices.pump_model(), operation, parameters, device=devices.pump())
                 pieces, _ = call(devices.pump_model(), operation, parameters, device=devices.pump(), piece=1)
+                self.assertEqual(answer_of(whole), answer, whole)
                 self.assertEqual(pieces, whole)
 
     def test_04_F5_validation_refuses_frames_that_do_not_tell_replies_apart(self):
@@ -280,6 +307,235 @@ class FramesTests(unittest.TestCase):
                           'bytes c110, so the frame read fails framing and that rejection is never read; state it '
                           'as a frame of a frames receive'])
         self.assertEqual([line for line in advice(devices.pump_model()) if 'reject_prefix_hex' in line], [])
+
+
+class PromptTests(unittest.TestCase):
+    """A line reply that ends at a prompt with no line end (ADR 0018, decision 5)."""
+
+    def test_08_P1_a_reply_ends_at_its_prompt_and_nothing_is_left_for_the_next_exchange(self):
+        replies, model = quiet()
+        self.assertIsNone(defect(model))
+        # Identity and the read run on one connection: a prompt left unread would start the second reply.
+        result, _ = call(model, 'read_level', device=devices.shell(replies=replies))
+        self.assertEqual((result['ok'], result['outputs']), (True, {'level': 40}), result)
+        self.assertEqual([bytes.fromhex(entry['rx_hex']) for entry in result['transcript']],
+                         [replies[b'id'], replies[b'level']])
+
+    def test_08_P1_the_prompts_bytes_inside_a_line_do_not_end_the_reply(self):
+        replies, model = quiet()
+        result, _ = call(with_help(model), 'read_help', device=devices.shell(replies=replies))
+        self.assertEqual(result['outputs'], {'usage': 'usage: level [n] > sets the level'}, result)
+        # A line that starts as the prompt does and goes on otherwise is a line of the reply.
+        replies[b'help'] = b'usage: level\r\n>x\r\nOK\r\n> '
+        candidate = with_help(model)
+        candidate['operations']['read_help']['steps'][0]['rx']['max_lines'] = 3
+        result, _ = call(candidate, 'read_help', device=devices.shell(replies=replies))
+        self.assertEqual((result['ok'], result['outputs']), (True, {'usage': 'usage: level'}), result)
+
+    def test_08_P1_a_reply_delivered_one_byte_at_a_time_gives_the_same_result(self):
+        replies, model = quiet()
+        cases = (('read_level', None, 'accepts'), ('set_level', {'level': 7}, 'accepts'),
+                 ('set_level', {'level': 101}, 'rejects'))
+        for operation, parameters, answer in cases:
+            with self.subTest(operation=operation, parameters=parameters):
+                whole, _ = call(model, operation, parameters, device=devices.shell(replies=replies))
+                pieces, _ = call(model, operation, parameters, device=devices.shell(replies=replies), piece=1)
+                self.assertEqual(answer_of(whole), answer, whole)
+                self.assertEqual(pieces, whole)
+
+    def test_08_P1_a_rejection_is_read_through_its_prompt(self):
+        replies, model = quiet()
+        refused, took = call(model, 'set_level', {'level': 101}, device=devices.shell(replies=replies))
+        self.assertEqual((refused['ok'], refused['error']['message']), (False, 'response expectation mismatch'))
+        self.assertEqual(last(refused, 'rx_hex', 'status', 'device_rejected'),
+                         (b'ERR range\r\n> '.hex(), 'completed', True))
+        self.assertEqual(answer_of(refused), 'rejects')
+        self.assertLess(took, 1.5)
+
+    def test_08_P1_a_reply_with_no_prompt_or_with_too_many_lines_fails(self):
+        replies, model = quiet()
+        model['operations']['read_level']['steps'][0]['timeout_ms'] = 300
+        for reply, code in ((b'level=40\r\nOK\r\n', 'timeout'), (b'level=40\r\nmore\r\nOK\r\n> ', 'limit')):
+            with self.subTest(reply=reply):
+                replies[b'level'] = reply
+                result, _ = call(model, 'read_level', device=devices.shell(replies=replies))
+                self.assertEqual(failure(result), (False, code, 'model'), result)
+
+    def test_08_P2_expectations_and_decoders_read_the_lines_without_the_prompt(self):
+        replies, model = quiet()
+        model['operations']['read_level']['outputs'] = {
+            'all': {'from': 'level', 'kind': 'utf8'}, 'lines': {'from': 'level', 'kind': 'hex'}}
+        result, _ = call(model, 'read_level', device=devices.shell(replies=replies))
+        # `final_line_equals` met `OK`, the last whole line; the capture holds the lines alone.
+        self.assertEqual(result['outputs'], {'all': 'level=40\r\nOK\r\n', 'lines': b'level=40\r\nOK\r\n'.hex()}, result)
+        # A reply of the prompt alone has no line, so no line expectation holds for it.
+        replies[b'level'] = b'> '
+        alone, _ = call(model, 'read_level', device=devices.shell(replies=replies))
+        self.assertEqual((alone['error']['message'], last(alone, 'status', 'rx_hex')),
+                         ('response expectation mismatch', ('completed', b'> '.hex())))
+
+    def test_08_P2_blank_lines_before_a_prompt_are_skipped_when_the_step_says_so(self):
+        replies, model = quiet()
+        replies[b'level'] = b'\r\nlevel=40\r\n\r\nOK\r\n> '
+        model['operations']['read_level']['steps'][0]['rx']['skip_blank_lines'] = True
+        result, _ = call(model, 'read_level', device=devices.shell(replies=replies))
+        self.assertEqual((result['ok'], result['outputs']), (True, {'level': 40}), result)
+
+    def test_08_P1_validation_refuses_a_prompt_it_cannot_read(self):
+        _, model = quiet()
+        where = 'operations.read_level.steps.0.rx: '
+        def rx(**fields):
+            candidate = copy.deepcopy(model)
+            candidate['operations']['read_level']['steps'][0]['rx'].update(fields)
+            return candidate
+        self.assertEqual(defect(rx(end_on_reject=True)), where + 'end_on_reject does not apply to a prompt '
+                         'completion: the prompt follows a rejection too')
+        for prompt in ('', 'x' * 65, '>\t', 7):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(defect(rx(end={'prompt': prompt})),
+                                 where + 'prompt must be 1-64 characters of printable ASCII text')
+        self.assertEqual(defect(rx(end={'prompt': '> ', 'line_equals': 'OK'})),
+                         where + 'exactly one completion-line form required')
+        for tag in ('interface-model/8', 'interface-model/7'):
+            with self.subTest(tag=tag):
+                candidate = dict(model, schema=tag)
+                candidate['operations'] = {'identify': copy.deepcopy(model['operations']['identify'])}
+                candidate['operations']['identify']['outputs'] = {'banner': {'from': 'banner', 'kind': 'utf8'}}
+                candidate['provenance'] = candidate['provenance'][:1]
+                self.assertEqual(defect(candidate), 'operations.identify.steps.0.rx: a prompt completion needs '
+                                                    'interface-model/9; this model names ' + tag)
+
+
+class EchoTests(unittest.TestCase):
+    """An exchange that reads the echo of its request before its reply (ADR 0018, decision 4)."""
+
+    def test_06_E1_an_echo_that_follows_an_argument_is_read_at_every_width(self):
+        self.assertIsNone(defect(devices.shell_model()))
+        for level in (7, 42, 100):
+            with self.subTest(level=level):
+                state = {'level': 40}
+                result, _ = call(devices.shell_model(), 'set_level', {'level': level}, device=devices.shell(state))
+                self.assertTrue(result['ok'], result)
+                self.assertEqual(state, {'level': level})
+                echo = ('level %d\r\n' % level).encode()
+                self.assertEqual(last(result, 'rx_hex', 'echo_bytes'), ((echo + b'OK\r\n> ').hex(), len(echo)))
+
+    def test_06_E2_one_changed_echo_byte_fails_at_that_step_and_keeps_the_bytes(self):
+        seen = []
+        wrong = b'level 8\r\nOK\r\n> '
+        result, took = call(devices.shell_model(), 'set_level', {'level': 7}, seen=seen,
+                            device=devices.shell(replies={b'level 7': wrong}))
+        self.assertEqual(failure(result), (False, 'echo_mismatch', 'model'), result)
+        self.assertEqual(result['error']['message'], 'echo differs from the request at byte 6')
+        status, kept, echoed = last(result, 'status', 'rx_hex', 'echo_bytes')
+        self.assertEqual((status, echoed), ('attempted', None))
+        # No byte past the echo's length is read before the comparison.
+        self.assertTrue(wrong.startswith(bytes.fromhex(kept)) and 14 < len(kept) <= 18, kept)
+        self.assertIsNone(answer_of(result))
+        self.assertEqual(seen, [b'id\r', b'level 7\r'])
+        self.assertLess(took, 1.5)
+        # One byte at a time, the read stops at the byte that differs.
+        pieces, _ = call(devices.shell_model(), 'set_level', {'level': 7}, piece=1,
+                         device=devices.shell(replies={b'level 7': wrong}))
+        self.assertEqual(failure(pieces), (False, 'echo_mismatch', 'model'))
+        kept = last(pieces, 'rx_hex')[0]
+        self.assertTrue(wrong.startswith(bytes.fromhex(kept)) and 14 <= len(kept) <= 18, kept)
+
+    def test_06_E2_a_reply_with_no_echo_fails_and_before_the_identity_the_fault_is_the_hosts(self):
+        missing, _ = call(devices.shell_model(), 'set_level', {'level': 7},
+                          device=devices.shell(replies={b'level 7': b'OK\r\n> '}))
+        self.assertEqual(failure(missing), (False, 'echo_mismatch', 'model'), missing)
+        self.assertEqual(missing['error']['message'], 'echo differs from the request at byte 0')
+        early, _ = call(devices.shell_model(), 'read_level',
+                        device=devices.shell(replies={b'id': b'ix\r\nbench-shell 2\r\nOK\r\n> '}))
+        self.assertEqual(failure(early), (False, 'echo_mismatch', 'host'), early)
+        self.assertIs(early['identity_verified'], False)
+
+    def test_06_E2_an_echo_and_then_silence_is_read_as_silence(self):
+        model = devices.shell_model()
+        model['operations']['read_level']['steps'][0]['timeout_ms'] = 300
+        silent, _ = call(model, 'read_level', device=devices.shell(replies={b'level': b'level\r\n'}))
+        self.assertEqual(failure(silent), (False, 'timeout', 'model'), silent)
+        self.assertEqual(last(silent, 'status', 'rx_hex', 'echo_bytes'), ('attempted', b'level\r\n'.hex(), 7))
+        self.assertEqual(answer_of(silent), 'silent')
+        # A reply that began is no silence, and neither is an echo that stopped short.
+        for reply in (b'level\r\nlevel=4', b'lev'):
+            with self.subTest(reply=reply):
+                partial, _ = call(model, 'read_level', device=devices.shell(replies={b'level': reply}))
+                self.assertEqual(failure(partial), (False, 'timeout', 'model'), partial)
+                self.assertEqual(last(partial, 'rx_hex'), (reply.hex(),))
+                self.assertIsNone(answer_of(partial))
+
+    def test_06_E3_a_recorded_exchange_with_an_echo_replays_and_a_changed_echo_does_not(self):
+        with devices.serving(devices.shell()) as binding:
+            live = run_samples(devices.shell_model(), 'read_level', binding=binding)
+        self.assertTrue(live['ok'], live)
+        self.assertEqual([entry.get('echo_hex') for entry in live['transactions']],
+                         [b'id\r\n'.hex(), b'level\r\n'.hex()])
+        self.assertEqual(live['transactions'][1]['rx_hex'], b'level\r\nlevel=40\r\nOK\r\n> '.hex())
+        replay = lambda transactions, model=devices.shell_model(): run_samples(model, 'read_level', replay={
+            'schema': 'interface-replay/1', 'transactions': transactions})
+        again = replay(live['transactions'])
+        self.assertEqual((again['ok'], again['results']), (True, live['results']))
+        # The bytes of the echo are part of the record: one changed byte is no reply to this request.
+        spoiled = copy.deepcopy(live['transactions'])
+        spoiled[1]['rx_hex'] = b'lexel\r\nlevel=40\r\nOK\r\n> '.hex()
+        refused = replay(spoiled)['results'][0]
+        self.assertEqual(failure(refused), (False, 'echo_mismatch', 'model'), refused)
+        # A model that asks for another echo does not replay a record made with this one.
+        other = devices.shell_model()
+        other['operations']['read_level']['steps'][0]['echo'] = {'over_parts': [0, 1]}
+        refused = replay(live['transactions'], other)['results'][0]
+        self.assertEqual((refused['ok'], refused['error']['code']), (False, 'replay_mismatch'), refused)
+
+    def test_06_E4_expectations_and_decoders_get_the_reply_without_the_echo(self):
+        model = devices.shell_model()
+        model['operations']['read_level']['outputs']['all'] = {'from': 'level', 'kind': 'utf8'}
+        result, _ = call(model, 'read_level', device=devices.shell())
+        # `first_line_prefix` is `level=`: with the echo left in, the first line would be the command.
+        self.assertEqual(result['outputs'], {'level': 40, 'all': 'level=40\r\nOK\r\n'}, result)
+        self.assertEqual([(bytes.fromhex(entry['rx_hex']), entry['echo_bytes']) for entry in result['transcript']],
+                         [(b'id\r\nbench-shell 2\r\nOK\r\n> ', 4), (b'level\r\nlevel=40\r\nOK\r\n> ', 7)])
+        usage, _ = call(with_help(devices.shell_model()), 'read_help', device=devices.shell())
+        self.assertEqual(usage['outputs'], {'usage': 'usage: level [n] > sets the level'}, usage)
+
+    def test_06_E4_a_reply_delivered_one_byte_at_a_time_gives_the_same_result(self):
+        cases = (('read_level', None, 'accepts'), ('set_level', {'level': 42}, 'accepts'),
+                 ('set_level', {'level': 101}, 'rejects'))
+        for operation, parameters, answer in cases:
+            with self.subTest(operation=operation, parameters=parameters):
+                whole, _ = call(devices.shell_model(), operation, parameters, device=devices.shell())
+                pieces, _ = call(devices.shell_model(), operation, parameters, device=devices.shell(), piece=1)
+                self.assertEqual(answer_of(whole), answer, whole)
+                self.assertEqual(pieces, whole)
+
+    def test_06_E1_validation_refuses_an_echo_it_cannot_compute(self):
+        where = 'operations.set_level.steps.0'
+        cases = {
+            'a range beyond the request': ({'over_parts': [0, 4], 'then_hex': '0d0a'},
+                                           where + ".echo: over_parts must be [first, end) of this step's tx parts"),
+            'an empty range': ({'over_parts': [1, 1]},
+                               where + ".echo: over_parts must be [first, end) of this step's tx parts"),
+            'a long literal': ({'over_parts': [0, 2], 'then_hex': '0d' * 9}, where + '.echo: then_hex must be 0 to 8 bytes'),
+            'an unknown field': ({'over_parts': [0, 2], 'strip': True}, where + '.echo: unknown fields'),
+        }
+        for name, (echo, refused) in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(defect(changed(devices.shell_model(), 'set_level', echo=echo)), refused)
+        self.assertIsNone(defect(changed(devices.shell_model(), 'set_level', echo={'over_parts': [0, 2]})))
+        large = changed(devices.shell_model(), 'set_level', echo={'over_parts': [0, 2], 'then_hex': '0d0a'})
+        large['operations']['set_level']['steps'][0]['rx']['max_bytes'] = 65536
+        self.assertEqual(defect(large), where + '.echo: echo and receive bound exceed 65536 bytes')
+        usb = dict(devices.shell_model(), channel={'type': 'usb', 'in_endpoint': 0x81, 'out_endpoint': 0x01})
+        usb['operations']['identify']['steps'][0]['rx'] = {'mode': 'up_to', 'max_bytes': 64}
+        usb['operations']['identify']['steps'][0]['expect'] = {'contains_text': 'bench-shell'}
+        self.assertEqual(defect(usb), 'operations.identify.steps.0: echo applies to an exchange on a UART or TCP '
+                                      'channel')
+        for tag in ('interface-model/8', 'interface-model/7'):
+            with self.subTest(tag=tag):
+                candidate = dict(devices.shell_model(), schema=tag)
+                self.assertEqual(defect(candidate), 'operations.identify.steps.0: echo needs interface-model/9; '
+                                                    'this model names ' + tag)
 
 
 if __name__ == '__main__':

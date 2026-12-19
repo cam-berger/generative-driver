@@ -165,8 +165,9 @@ def _parameter(spec, where):
         raise ModelError(where, "unsupported parameter type")
 
 
-def _tx_bound(parts, parameters, where):
-    """Validate a tx list and return its largest encoded length."""
+def _tx_bound(parts, parameters, where, sizes=None):
+    """Validate a tx list and return its largest encoded length. The largest length of each part is appended to
+    `sizes` when given."""
     _require(type(parts) is list, where, "tx must be a list")
     total = 0
     check_input = 0
@@ -227,7 +228,24 @@ def _tx_bound(parts, parameters, where):
         total += part_size
     _require(total <= 65536, where, "encoded tx exceeds 65536 bytes")
     _require(check_input <= 65536, where, "tx checksum input exceeds 65536 bytes")
+    if sizes is not None:
+        sizes.extend(part_sizes)
     return total
+
+
+def _echo_bound(step, parameters, where, rx_bound=0):
+    """Validate the `echo` of an exchange step and return its largest length: the encoded `tx` parts of `over_parts`
+    and then the bytes of `then_hex`, which the device sends back before its reply (ADR 0018, decision 4)."""
+    echo, sizes = step["echo"], []
+    _tx_bound(step["tx"], parameters, where, sizes)
+    _fields(echo, ("over_parts",), ("then_hex",), where)
+    span = echo["over_parts"]
+    _require(type(span) is list and len(span) == 2 and all(type(v) is int for v in span)
+             and 0 <= span[0] < span[1] <= len(sizes), where, "over_parts must be [first, end) of this step's tx parts")
+    _require(len(_hex(echo.get("then_hex", ""), where)) <= 8, where, "then_hex must be 0 to 8 bytes")
+    bound = sum(sizes[span[0]:span[1]]) + len(echo.get("then_hex", "")) // 2
+    _require(bound + rx_bound <= 65536, where, "echo and receive bound exceed 65536 bytes")
+    return bound
 
 
 def _text(value, where, what="must be nonempty printable ASCII text"):
@@ -236,10 +254,16 @@ def _text(value, where, what="must be nonempty printable ASCII text"):
     return value
 
 
-def _end(end, where):
-    _fields(end, (), ("line_equals", "line_token", "line_prefix"), where)
+def _end(end, where, tag=SCHEMA):
+    _fields(end, (), ("line_equals", "line_token", "line_prefix", "prompt"), where)
     _require(len(end) == 1, where, "exactly one completion-line form required")
     key, value = next(iter(end.items()))
+    if key == "prompt":
+        # Text the device sends at a line start with no line end, after its last line (ADR 0018, decision 5).
+        _newer(tag, where, "a prompt completion")
+        _require(len(_text(value, where, "prompt must be 1-64 characters of printable ASCII text")) <= 64, where,
+                 "prompt must be 1-64 characters of printable ASCII text")
+        return
     _text(value, where)
     if key == "line_token":
         _require(value.split() == [value], where, "line_token must be a single token")
@@ -292,7 +316,9 @@ def _rx(rx, channel_type, control, where, tag=SCHEMA):
         _fields(rx, ("mode", "max_bytes", "end"), ("newline", "max_lines") + _LINE_OPTIONS, where)
         _line_options(rx, where, tag)
         _integer(rx["max_bytes"], 2, 65536, where)
-        _end(rx["end"], where)
+        _end(rx["end"], where, tag)
+        _require("prompt" not in rx["end"] or not rx.get("end_on_reject"), where,
+                 "end_on_reject does not apply to a prompt completion: the prompt follows a rejection too")
         _require(rx.get("newline", "auto") in ("auto", "lf", "crlf"), where, "newline must be auto, lf or crlf")
         _integer(rx.get("max_lines", 4096), 1, 4096, where)
         return rx["max_bytes"]
@@ -590,7 +616,8 @@ def _validate(model):
         _require(type(steps) is list and 1 <= len(steps) <= 128, loc, "requires 1–128 steps")
         for i, step in enumerate(steps):
             sloc = loc + f".steps.{i}"
-            _fields(step, ("op",), ("ms", "tx", "rx", "timeout_ms", "capture", "expect", "setup", "match"), sloc)
+            _fields(step, ("op",), ("ms", "tx", "rx", "timeout_ms", "capture", "expect", "setup", "match", "echo"),
+                    sloc)
             if step["op"] == "delay":
                 _fields(step, ("op", "ms"), (), sloc)
                 _integer(step["ms"], 0, 1000, sloc)
@@ -598,12 +625,19 @@ def _validate(model):
                 continue
             _require(step["op"] in ("exchange", "usb_control"), sloc, "unknown step")
             control = step["op"] == "usb_control"
-            _fields(step, ("op", "tx", "rx", "timeout_ms") + (("setup",) if control else ()), ("capture", "expect", "match"), sloc)
+            _fields(step, ("op", "tx", "rx", "timeout_ms") + (("setup",) if control else ()),
+                    ("capture", "expect", "match", "echo"), sloc)
             _require(not control or model["channel"]["type"] == "usb", sloc, "control requires USB channel")
             _integer(step["timeout_ms"], 1, 60000, sloc)
             duration += step["timeout_ms"]
+            if "echo" in step:
+                _newer(model["schema"], sloc, "echo")
             tx_bound = _tx_bound(step["tx"], parameters, sloc + ".tx")
             rx_bound = _rx(step["rx"], model["channel"]["type"], control, sloc + ".rx", model["schema"])
+            if "echo" in step:
+                _require(not control and model["channel"]["type"] in ("uart", "tcp"), sloc,
+                         "echo applies to an exchange on a UART or TCP channel")
+                _echo_bound(step, parameters, sloc + ".echo", rx_bound)
             if "match" in step:
                 usb_frame = model["channel"]["type"] == "usb" and step["rx"]["mode"] == "frame"
                 _require(not control and (usb_frame or step["rx"]["mode"] == "frames"), sloc,
@@ -700,6 +734,22 @@ def _arguments(specs, parameters):
 
 
 def _encode(parts, parameters):
+    encoded = b"".join(_encoded_parts(parts, parameters))
+    _require(len(encoded) <= 65536, "tx", "encoded tx exceeds limit")
+    return encoded
+
+
+def _echo(step, chunks):
+    """The bytes a device sends back before its reply to a step that declares `echo`, from the encoded parts `chunks`
+    of the step's request; None for a step that declares none."""
+    if "echo" not in step:
+        return None
+    first, end = step["echo"]["over_parts"]
+    return b"".join(chunks[first:end]) + bytes.fromhex(step["echo"].get("then_hex", ""))
+
+
+def _encoded_parts(parts, parameters):
+    """The bytes of each part of a tx list, in order."""
     chunks = []
     for part in parts:
         if "check" in part:
@@ -717,9 +767,7 @@ def _encode(parts, parameters):
                 chunks.append(struct.pack(_LENGTH_FORMATS[fmt][0], len(value) // 2))
             else:
                 chunks.append(str(value).encode("ascii") if fmt == "ascii" else struct.pack(_FORMATS[fmt][0], value))
-    encoded = b"".join(chunks)
-    _require(len(encoded) <= 65536, "tx", "encoded tx exceeds limit")
-    return encoded
+    return chunks
 
 
 def _lines(data):
@@ -737,17 +785,30 @@ def _token(line):
     return words[0] if words else ""
 
 
-def _keep_received(entry, exc):
-    """Record in `entry` the bytes a timed-out exchange had received. The entry stays `attempted`: the reply is
-    incomplete."""
+def _keep_received(entry, exc, echo=None):
+    """Record in `entry` the bytes an exchange had received when it timed out or its echo differed. The entry stays
+    `attempted`: the reply is incomplete. When the whole `echo` of the step arrived before a timeout, the entry
+    counts it in `echo_bytes`: an echo alone is no answer (`behaviour.answer_of`)."""
     received = getattr(exc, "received", b"")
-    if getattr(exc, "code", None) == "timeout" and type(received) is bytes and received:
+    code = getattr(exc, "code", None)
+    if code in ("timeout", "echo_mismatch") and type(received) is bytes and received:
         entry["rx_hex"] = received.hex()
+        if code == "timeout" and echo is not None and received.startswith(echo):
+            entry["echo_bytes"] = len(echo)
+
+
+def _prompt(rx):
+    """The bytes of the prompt that ends the replies of a `lines` receive, None for one that ends at a line."""
+    end = rx.get("end") if rx.get("mode") == "lines" else None
+    return end["prompt"].encode("ascii") if end and "prompt" in end else None
 
 
 def _visible(data, rx):
-    """The reply as expectations and decoders read it: `data` itself, or, for a step that skips blank lines, `data`
-    without them. The transcript keeps every byte read."""
+    """The reply as expectations and decoders read it: `data` itself, without the prompt that ended it and, for a
+    step that skips blank lines, without them. The transcript keeps every byte read."""
+    prompt = _prompt(rx)
+    if prompt and data.endswith(prompt):
+        data = data[:-len(prompt)]
     if not rx.get("skip_blank_lines"):
         return data
     *whole, tail = data.split(b"\n")
@@ -778,17 +839,30 @@ def _response(data, rx, rejects=()):
             raise ModelError("rx", str(exc)) from exc
         return
     if rx["mode"] == "lines":
-        _require(data.endswith(b"\n") and len(data) <= rx["max_bytes"], "rx", "line reply must end at a newline within bound")
+        prompt = _prompt(rx)
+        prompted = bool(prompt) and data.endswith(prompt)
+        whole = data[:-len(prompt)] if prompted else data
+        if prompted:
+            _require((not whole or whole.endswith(b"\n")) and len(data) <= rx["max_bytes"], "rx",
+                     "line reply must end at its prompt, at a line start, within bound")
+        else:
+            _require(data.endswith(b"\n") and len(data) <= rx["max_bytes"], "rx", "line reply must end at a newline within bound")
         newline = rx.get("newline", "auto")
-        raw = data.split(b"\n")[:-1]
+        raw = whole.split(b"\n")[:-1]
         if newline == "crlf":
             _require(all(part.endswith(b"\r") for part in raw), "rx", "reply lines must end with CRLF")
         if newline == "lf":
             _require(not any(part.endswith(b"\r") for part in raw), "rx", "reply lines must end with LF only")
         lines = _lines(_visible(data, rx))
-        _require(1 <= len(lines) <= rx.get("max_lines", 4096), "rx", "line count exceeds max_lines")
-        matches = [_end_matches(line, rx["end"]) for line in lines]
+        _require((1 if prompt is None else 0) <= len(lines) <= rx.get("max_lines", 4096), "rx", "line count exceeds max_lines")
         rejections = [any(line.startswith(prefix) for prefix in rejects) for line in lines]
+        if prompt is not None:
+            # The language of a prompt reply: lines, none starting with the prompt, then the prompt. A reply that
+            # holds a rejection may end without it, when the deadline passed first.
+            _require(not any(part.startswith(prompt) for part in raw) and (prompted or any(rejections)), "rx",
+                     "reply must end at its first prompt")
+            return
+        matches = [_end_matches(line, rx["end"]) for line in lines]
         if rx.get("end_on_reject"):
             ends = [match or rejected for match, rejected in zip(matches, rejections)]
             _require(not any(ends[:-1]) and ends[-1], "rx",
@@ -1078,6 +1152,7 @@ class Session:
                         continue
                     entry["dispatched"] = False
                     tx = _encode(step["tx"], arguments)
+                    echo = _echo(step, _encoded_parts(step["tx"], arguments))
                     entry["tx_hex"] = tx.hex()
                     for rule in step.get("match", ()):
                         _require(len(tx) >= rule["tx_offset"] + rule["size"], "match",
@@ -1094,14 +1169,23 @@ class Session:
                             raise
                     else:
                         entry["dispatched"] = True
+                        # A transport is told of rejections and of an echo only by a step that declares them.
+                        options = {**({"rejects": rejects} if rejects else {}),
+                                   **({} if echo is None else {"echo": echo})}
                         try:
-                            data = (transport.exchange(tx, step["rx"], step["timeout_ms"], rejects=rejects) if rejects
-                                    else transport.exchange(tx, step["rx"], step["timeout_ms"]))
+                            data = transport.exchange(tx, step["rx"], step["timeout_ms"], **options)
                         except Exception as exc:
-                            _keep_received(entry, exc)
+                            _keep_received(entry, exc, echo)
                             raise
                     if type(data) is bytes:
                         entry["rx_hex"] = data.hex()
+                    if echo is not None:
+                        # The stream reader compared the echo as it arrived; a replayed record is compared here.
+                        if type(data) is not bytes or not data.startswith(echo):
+                            from .transports import TransportError
+                            raise TransportError("echo_mismatch", "reply does not begin with the echo of the request")
+                        entry["echo_bytes"] = len(echo)
+                        data = data[len(echo):]
                     _response(data, step["rx"], rejects)
                     entry["status"] = "completed"
                     framed = step["rx"]["mode"] in ("frame", "frames")

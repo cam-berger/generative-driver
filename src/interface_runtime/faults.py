@@ -21,8 +21,10 @@ MODEL_CODES = frozenset({'channel', 'invalid', 'unsupported', 'framing', 'length
 def classify_failure(result):
     """Return operator, host, model, or None for success, including historical runtime results.
 
-    A timeout belongs to the model only after identity succeeded in this execution. Explicit ownership
-    resolves codes such as binding or validation_error whose original spelling alone was ambiguous.
+    A timeout belongs to the model only after identity succeeded in this execution, and so does an echo that
+    differs from its request (`echo_mismatch`): before the identity verified, either may be another device or a
+    link that is not ready. Explicit ownership resolves codes such as binding or validation_error whose original
+    spelling alone was ambiguous.
     """
     if result.get('ok') is True:
         return None
@@ -31,7 +33,7 @@ def classify_failure(result):
     if declared in tuple(f.value for f in Fault):
         return declared
     code = error.get('code')
-    if code == 'timeout':
+    if code in ('timeout', 'echo_mismatch'):
         return Fault.MODEL.value if result.get('identity_verified') is True else Fault.HOST.value
     if code == 'validation_error' and error.get('message') in (
             'operation requires explicit effect grant', 'invalid effect grants', 'binding must be object',

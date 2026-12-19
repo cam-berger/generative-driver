@@ -71,7 +71,11 @@ def serving(device, piece=None, seen=None):
                         seen.append(buffer[:count])
                     buffer = buffer[count:]
                     if reply is not None:
-                        send(connection, reply)
+                        try:
+                            send(connection, reply)
+                        except OSError:
+                            # The reader stopped at the byte that failed its read and hung up.
+                            return
 
     def serve():
         while not stop.is_set():

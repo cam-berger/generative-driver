@@ -54,7 +54,9 @@ def _number(value):
 def answer_of(result):
     """`accepts`, `rejects` or `silent` as one execution result (`interface-result/1`) shows the device answered the
     requested operation, else None. A rejection is that operation's last exchange, completed, with a reply the model
-    declares as an error. Silence is that exchange timing out with nothing received, after the identity verified."""
+    declares as an error. Silence is that exchange timing out with nothing received, after the identity verified.
+    The echo of the request is not an answer: an exchange that received its whole echo and nothing more was silent
+    (docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md, decision 4)."""
     if result.get('ok') is True:
         return 'accepts'
     transcript = result.get('transcript')
@@ -64,7 +66,9 @@ def answer_of(result):
     if last.get('status') == 'completed' and last.get('device_rejected') is True:
         return 'rejects'
     error = result.get('error') if type(result.get('error')) is dict else {}
-    silent = error.get('code') == 'timeout' and last.get('status') == 'attempted' and last.get('rx_hex') == ''
+    received, echoed = last.get('rx_hex'), last.get('echo_bytes')
+    nothing = received == '' or (type(echoed) is int and type(received) is str and len(received) == 2 * echoed)
+    silent = error.get('code') == 'timeout' and last.get('status') == 'attempted' and nothing
     return 'silent' if silent and result.get('identity_verified') is True else None
 
 

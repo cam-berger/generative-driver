@@ -232,6 +232,21 @@ class AssemblyTests(TaskCase):
         self.assertEqual(interpretation(result)['mode'], 'tasks')
         self.assertNotIn('single', [record['task'] for record in seen(folder)])
 
+    def test_06_B8_the_assembled_replies_name_the_format_their_reply_forms_need(self):
+        # An echo before a reply is interface-replies/3 (.scratch/reply-shapes/spec.md, interface 9).
+        forms = {'interface-replies/2': {'hex': '543a32312e350a'},
+                 'interface-replies/3': {'echo_hex': '540a', 'lines': ['T:21.5']}}
+        for index, (tag, reply) in enumerate(forms.items()):
+            with self.subTest(tag=tag):
+                root = self.root / str(index)
+                fragments = {**FRAGMENTS, 'measure': fragment('measure', MEASURE, reply)}
+                controller, run, _, folder = self.tasks_run({'inventory': INVENTORY, 'fragments': fragments,
+                                                             'single': SINGLE_MODEL}, root=root, home=root / 'home')
+                result = stopped(controller, run)
+                self.assertEqual(result['status'], 'completed', result)
+                self.assertEqual(handed_off(result)['replies.json'], {'schema': tag, 'operations': {
+                    'identify': {'steps': [['DEMO-42']]}, 'measure': {'steps': [reply]}}})
+
     def test_06_B8_a_fragment_that_does_not_validate_on_its_own_or_whose_name_is_taken_is_left_out_with_a_note(self):
         inventory = {**INVENTORY, 'commands': INVENTORY['commands'] + [
             {'name': 'status', 'handlers': ['08000500'], 'evidence': ['menu case 0x1 at 08000530']}]}

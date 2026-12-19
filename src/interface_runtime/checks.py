@@ -160,7 +160,8 @@ def _frame(fields, maximum):
     if fixed:
         offset, size, byteorder, add, body_mask, padding = len(sync), 0, "big", length, 0, None
     else:
-        if not isinstance(length, dict) or not set(LENGTH_FIELDS) <= set(length) or set(length) - set(LENGTH_FIELDS) - {"body_mask", "padding"}:
+        if (not isinstance(length, dict) or not set(LENGTH_FIELDS) <= set(length)
+                or set(length) - set(LENGTH_FIELDS) - {"body_mask", "padding"}):
             raise CheckError("length needs offset, size, byteorder and add, with optional body_mask and padding")
         offset, size, byteorder, add = length["offset"], length["size"], length["byteorder"], length["add"]
         if type(offset) is not int or not len(sync) <= offset <= 64:
@@ -234,7 +235,8 @@ def frames_spec(rx):
             raise CheckError(f"frame {index}: {exc}") from None
     for first, one in enumerate(specs):
         for second, other in enumerate(specs):
-            if first != second and other["sync"].startswith(one["sync"]) and (first < second or one["sync"] != other["sync"]):
+            starts = first != second and other["sync"].startswith(one["sync"])
+            if starts and (first < second or one["sync"] != other["sync"]):
                 raise CheckError(f"no frame's sync_hex may start another's: {one['sync'].hex()} of frame {first} "
                                  f"starts {other['sync'].hex()} of frame {second}")
     return specs

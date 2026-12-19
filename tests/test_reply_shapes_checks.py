@@ -8,7 +8,7 @@ import copy
 import unittest
 
 from interface_runtime.behaviour import behaviour_check
-from interface_runtime.qualify import qualify
+from interface_runtime.qualify import QualifyError, qualify
 import reply_shape_devices as devices
 from reply_shape_devices import framed
 
@@ -75,6 +75,133 @@ class FramesCheckTests(unittest.TestCase):
         other['operations']['read_level']['rows'][0]['replies']['steps'] = [{'hex': framed('c110020000').hex()}]
         wheres = [found['where'] for found in behaviour_check(devices.pump_model(), other)['defects']]
         self.assertIn('operations.read_level.steps.0.rx.frames.1', wheres)
+
+
+def refusal(model, replies):
+    with unittest.TestCase().assertRaises(QualifyError) as raised:
+        qualify(model, replies)
+    return str(raised.exception)
+
+
+class EchoCheckTests(unittest.TestCase):
+    """The qualifier and the behaviour check send the echo that the replies predict, never the model's own."""
+
+    def test_07_E5_the_shell_qualifies_on_the_echo_its_replies_predict(self):
+        report = qualify(devices.shell_model(), devices.shell_replies())
+        self.assertEqual(report['qualified'], ['identify', 'read_level', 'set_level'],
+                         {name: gaps(report, name) for name in report['not_qualified']})
+        for framing in ('LF', 'CRLF'):
+            for phase, operation in (('identity', 'identify'), ('operation', 'set_level')):
+                with self.subTest(framing=framing, phase=phase):
+                    found = cases(report, operation, framing, phase)
+                    self.assertEqual({fault: (found[fault]['negative_pass'], found[fault]['error']['code'])
+                                      for fault in ('echo_changed', 'echo_missing')},
+                                     {'echo_changed': (True, 'echo_mismatch'), 'echo_missing': (True, 'echo_mismatch')})
+
+    def test_07_E5_a_model_whose_echo_differs_from_the_predicted_one_does_not_qualify(self):
+        model = devices.shell_model()
+        for operation in model['operations'].values():
+            operation['steps'][0]['echo']['then_hex'] = '0a'
+        report = qualify(model, devices.shell_replies())
+        self.assertEqual(report['qualified'], [])
+        positives = report['operations']['identify']['variants']['LF']['positives']
+        self.assertEqual({(case['positive_pass'], case['error']['code']) for case in positives},
+                         {(False, 'echo_mismatch')})
+
+    def test_07_E5_an_echo_that_is_read_as_a_reply_line_is_a_guard_gap(self):
+        model = devices.shell_model()
+        for operation in model['operations'].values():
+            step = operation['steps'][0]
+            del step['echo']
+            step['rx']['max_lines'] += 1
+            step['expect'].pop('first_line_prefix', None)
+        report = qualify(model, devices.shell_replies())
+        self.assertEqual(report['qualified'], [])
+        self.assertEqual(gaps(report, 'identify'), {framing: ['identity:echo_changed', 'identity:echo_missing']
+                                                    for framing in ('LF', 'CRLF')})
+
+    def test_07_E5_a_step_that_declares_an_echo_needs_a_predicted_one(self):
+        plain = devices.shell_replies()
+        plain['operations']['identify']['steps'] = [['bench-shell 2', 'OK', '> ']]
+        self.assertEqual(refusal(devices.shell_model(), plain),
+                         'the reply to \'identify\' step 0 needs the echo its step declares: '
+                         '{"echo_hex": "<the echo>", "lines": [...]} or {"echo_hex": "<the echo>", "hex": "..."}')
+        earlier = {**devices.shell_replies(), 'schema': 'interface-replies/2'}
+        self.assertEqual(refusal(devices.shell_model(), earlier), 'a reply with echo_hex requires interface-replies/3')
+        for name, reply in (('no echo', {'echo_hex': '', 'lines': ['OK', '> ']}),
+                            ('both forms', {'echo_hex': '69640d0a', 'lines': ['OK', '> '], 'hex': '00'}),
+                            ('neither form', {'echo_hex': '69640d0a'}),
+                            ('not hexadecimal', {'echo_hex': 'id', 'lines': ['OK', '> ']})):
+            with self.subTest(name):
+                wrong = devices.shell_replies()
+                wrong['operations']['identify']['steps'] = [reply]
+                self.assertEqual(refusal(devices.shell_model(), wrong),
+                                 'a reply after an echo is {"echo_hex": "<nonempty hexadecimal bytes>"} with either '
+                                 '"lines" or "hex"')
+
+    def test_07_E5_a_binary_reply_after_an_echo_qualifies(self):
+        model = devices.pump_model(write=False)
+        step = model['operations']['identify']['steps'][0]
+        step['echo'] = {'over_parts': [0, len(step['tx'])]}
+        replies = devices.pump_replies(write=False)
+        request = framed('c1100000')
+        replies['operations']['identify']['steps'] = [
+            {'echo_hex': request.hex(), **replies['operations']['identify']['steps'][0]}]
+        replies['schema'] = 'interface-replies/3'
+        report = qualify(model, replies)
+        self.assertIn('identify', report['qualified'], gaps(report, 'identify'))
+        found = cases(report, 'identify', 'BINARY', 'identity')
+        self.assertEqual({fault: found[fault]['negative_pass'] for fault in ('echo_changed', 'echo_missing')},
+                         {'echo_changed': True, 'echo_missing': True})
+
+    def test_07_E5_every_row_of_the_shell_is_implemented(self):
+        checked = behaviour_check(devices.shell_model(), devices.shell_behaviour())
+        self.assertEqual(checked['defects'], [])
+        self.assertEqual([(entry['id'], entry['implemented']) for entry in checked['rows']],
+                         [('identify.ok', True), ('read_level.ok', True), ('set_level.range', True),
+                          ('set_level.ok', True)])
+
+    def test_07_E5_a_row_that_predicts_another_echo_is_not_implemented(self):
+        table = devices.shell_behaviour()
+        table['operations']['read_level']['rows'][0]['replies']['steps'] = [devices.said('levle', 'level=40', 'OK')]
+        checked = behaviour_check(devices.shell_model(), table)
+        rows = {entry['id']: entry['implemented'] for entry in checked['rows']}
+        self.assertEqual((rows['read_level.ok'], rows['identify.ok']), (False, True), checked)
+
+
+class PromptCheckTests(unittest.TestCase):
+    """The scripted device sends the prompt as a shell does: last, with no line end."""
+
+    def test_08_P3_the_prompt_is_sent_with_no_line_end_whole_and_in_pieces(self):
+        report = qualify(devices.shell_model(), devices.shell_replies())
+        sent = {'LF': len(b'id\r\nbench-shell 2\nOK\n> '), 'CRLF': len(b'id\r\nbench-shell 2\r\nOK\r\n> ')}
+        for framing, count in sent.items():
+            with self.subTest(framing=framing):
+                positives = report['operations']['identify']['variants'][framing]['positives']
+                self.assertEqual([(case['chunk_bytes'], case['positive_pass'], case['state']['response_bytes'])
+                                  for case in positives],
+                                 [(size, True, count) for size in (0, 1, 2, 7, 16, 32, 64)])
+                self.assertEqual(positives[0]['outputs'], {'banner': 'bench-shell 2'})
+
+    def test_08_P3_a_rejection_is_read_through_its_prompt(self):
+        report = qualify(devices.shell_model(), devices.shell_replies())
+        for framing in ('LF', 'CRLF'):
+            with self.subTest(framing=framing):
+                found = cases(report, 'set_level', framing)
+                self.assertEqual((found['error']['negative_pass'], found['error']['error']['code']),
+                                 (True, 'execution_error'))
+                # A reply whose prompt never comes is no reply.
+                self.assertEqual((found['missing_completion']['negative_pass'],
+                                  found['missing_completion']['error']['code']), (True, 'timeout'))
+
+    def test_08_P3_a_model_that_ends_at_the_last_line_leaves_the_prompt_unread(self):
+        model = devices.shell_model()
+        for operation in model['operations'].values():
+            operation['steps'][0]['rx']['end'] = {'line_equals': 'OK'}
+        report = qualify(model, devices.shell_replies())
+        self.assertEqual(report['qualified'], [])
+        positives = report['operations']['identify']['variants']['LF']['positives']
+        self.assertEqual({(case['engine_ok'], case['consumed']) for case in positives}, {(True, False)})
 
 
 if __name__ == '__main__':

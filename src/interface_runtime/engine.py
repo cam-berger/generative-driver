@@ -846,7 +846,8 @@ def _response(data, rx, rejects=()):
             _require((not whole or whole.endswith(b"\n")) and len(data) <= rx["max_bytes"], "rx",
                      "line reply must end at its prompt, at a line start, within bound")
         else:
-            _require(data.endswith(b"\n") and len(data) <= rx["max_bytes"], "rx", "line reply must end at a newline within bound")
+            _require(data.endswith(b"\n") and len(data) <= rx["max_bytes"], "rx",
+                     "line reply must end at a newline within bound")
         newline = rx.get("newline", "auto")
         raw = whole.split(b"\n")[:-1]
         if newline == "crlf":
@@ -854,7 +855,8 @@ def _response(data, rx, rejects=()):
         if newline == "lf":
             _require(not any(part.endswith(b"\r") for part in raw), "rx", "reply lines must end with LF only")
         lines = _lines(_visible(data, rx))
-        _require((1 if prompt is None else 0) <= len(lines) <= rx.get("max_lines", 4096), "rx", "line count exceeds max_lines")
+        _require((1 if prompt is None else 0) <= len(lines) <= rx.get("max_lines", 4096), "rx",
+                 "line count exceeds max_lines")
         rejections = [any(line.startswith(prefix) for prefix in rejects) for line in lines]
         if prompt is not None:
             # The language of a prompt reply: lines, none starting with the prompt, then the prompt. A reply that

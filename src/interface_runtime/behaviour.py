@@ -19,7 +19,8 @@ import struct
 
 from . import checks, meanings
 from .engine import ModelError, _FORMATS, _LENGTH_FORMATS, _accepted_frames, _arguments, _encode, validate_model
-from .qualify import ScriptedStream, _exchange_steps, _execute, _receive_bound, _script, default_parameters
+from .qualify import (ScriptedStream, _echoed, _exchange_steps, _execute, _is_hex, _receive_bound, _script,
+                      default_parameters)
 
 SCHEMA = 'interface-behaviour/1'
 ANSWERS = ('accepts', 'rejects', 'silent')
@@ -355,9 +356,18 @@ def _replies(model, operation, row, where, tested):
     usb = model['channel']['type'] == 'usb'
     for index, (step, reply) in enumerate(zip(exchanges, replies['steps'])):
         loc = where + '.steps.' + str(index)
+        if type(reply) is dict and 'echo_hex' in reply:
+            # The echo the device sends back before the reply, as an entry of interface-replies/3 states it.
+            _need(not usb and set(reply) in ({'echo_hex', 'lines'}, {'echo_hex', 'hex'})
+                  and _is_hex(reply['echo_hex']) and reply['echo_hex'], loc,
+                  'a reply after an echo is {"echo_hex": "<nonempty hexadecimal bytes>"} with either "lines" or "hex"')
+            reply = _echoed(reply)[1]
+        else:
+            _need('echo' not in step, loc,
+                  'this step declares an echo, so its reply states the echo the device sends: '
+                  '{"echo_hex": "<the echo>", "lines": [...]} or {"echo_hex": "<the echo>", "hex": "..."}')
         if type(reply) is dict:
-            _need(set(reply) == {'hex'} and type(reply['hex']) is str and len(reply['hex']) % 2 == 0
-                  and all(c in '0123456789abcdefABCDEF' for c in reply['hex'])
+            _need(set(reply) == {'hex'} and _is_hex(reply['hex'])
                   and (bool(reply['hex']) == (_receive_bound(step['rx']) > 0) if usb else bool(reply['hex'])), loc,
                   'a binary reply is {"hex": "<hexadecimal bytes>"}')
         else:
@@ -644,9 +654,10 @@ def _unlisted_rejections(model, listed):
             replied = set(_accepted_frames(specs, step['expect']))
             for row in rows:
                 steps = row['replies']['steps']
-                if row['answer'] == 'rejects' and len(steps) == exchange + 1 and type(steps[-1]) is dict:
+                last = _echoed(steps[-1])[1] if steps else None
+                if row['answer'] == 'rejects' and len(steps) == exchange + 1 and type(last) is dict:
                     try:
-                        replied.add(checks.select_frame(bytes.fromhex(steps[-1]['hex']), specs)[0])
+                        replied.add(checks.select_frame(bytes.fromhex(last['hex']), specs)[0])
                     except checks.FrameError:
                         pass
             defects += [{'where': f'operations.{name}.steps.{index}.rx.frames.{frame}',

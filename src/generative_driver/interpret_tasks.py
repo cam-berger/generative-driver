@@ -621,11 +621,13 @@ def _replies_problem(path):
 
 
 def _replies_schema(replies):
-    """`replies` under interface-replies/2 when any reply is whole-frame bytes, else /1."""
-    binary = any(isinstance(reply, dict) for entry in (replies.get('operations') or {}).values()
-                 if isinstance(entry, dict) and isinstance(entry.get('steps'), list)
-                 for reply in entry['steps'])
-    return {**replies, 'schema': 'interface-replies/2' if binary else 'interface-replies/1'}
+    """`replies` under interface-replies/3 when any reply states the echo before it, else /2 when any reply is
+    whole-frame bytes, else /1."""
+    objects = [reply for entry in (replies.get('operations') or {}).values()
+               if isinstance(entry, dict) and isinstance(entry.get('steps'), list)
+               for reply in entry['steps'] if isinstance(reply, dict)]
+    tag = 3 if any('echo_hex' in reply for reply in objects) else 2 if objects else 1
+    return {**replies, 'schema': 'interface-replies/' + str(tag)}
 
 
 def _validation(model):

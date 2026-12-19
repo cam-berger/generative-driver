@@ -516,7 +516,8 @@ class EchoTests(unittest.TestCase):
                                            where + ".echo: over_parts must be [first, end) of this step's tx parts"),
             'an empty range': ({'over_parts': [1, 1]},
                                where + ".echo: over_parts must be [first, end) of this step's tx parts"),
-            'a long literal': ({'over_parts': [0, 2], 'then_hex': '0d' * 9}, where + '.echo: then_hex must be 0 to 8 bytes'),
+            'a long literal': ({'over_parts': [0, 2], 'then_hex': '0d' * 9},
+                               where + '.echo: then_hex must be 0 to 8 bytes'),
             'an unknown field': ({'over_parts': [0, 2], 'strip': True}, where + '.echo: unknown fields'),
         }
         for name, (echo, refused) in cases.items():

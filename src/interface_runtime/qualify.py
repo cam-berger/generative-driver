@@ -486,7 +486,9 @@ class ScriptedUSBTransport(_USB):
 
 
 class ScriptedSerial:
-    """A pyserial-like source: each write releases the next scripted reply, chunk by chunk."""
+    """A pyserial-like source: each write releases the next scripted reply, chunk by chunk, and with it the reply of
+    each following step that sends nothing. A device sends those without being asked again, and a stream writes
+    nothing for an empty request (.scratch/reply-shapes/spec.md, ticket 01)."""
 
     def __init__(self, owner):
         self.owner = owner
@@ -514,17 +516,20 @@ class ScriptedSerial:
             raise TransportError('unconsumed_reply', 'new request before the prior reply was consumed')
         if owner.cursor >= len(owner.script):
             raise TransportError('unscripted_request', 'request beyond the scripted replies')
-        raw, fault = owner.script[owner.cursor]
-        owner.cursor += 1
-        if fault in ('timeout', 'disconnect'):
-            owner.fault_applied = True
-            self.disconnect = fault == 'disconnect'
-            return len(tx)
-        if fault is not None:
-            owner.fault_applied = True
-        owner.response_bytes += len(raw)
-        size = owner.chunk_bytes or max(1, len(raw))
-        self.queue.extend(raw[i:i + size] for i in range(0, len(raw), size))
+        prompted = True
+        while prompted or (owner.cursor < len(owner.script) and owner.script[owner.cursor][2]):
+            raw, fault, _ = owner.script[owner.cursor]
+            owner.cursor += 1
+            prompted = False
+            if fault in ('timeout', 'disconnect'):
+                owner.fault_applied = True
+                self.disconnect = fault == 'disconnect'
+                break
+            if fault is not None:
+                owner.fault_applied = True
+            owner.response_bytes += len(raw)
+            size = owner.chunk_bytes or max(1, len(raw))
+            self.queue.extend(raw[i:i + size] for i in range(0, len(raw), size))
         return len(tx)
 
     def read(self, size):
@@ -587,10 +592,12 @@ class ScriptedStream:
 
 
 def _script(model, replies, operation, parameters, newline, fault=None, fault_phase=None, declared=False):
-    """(raw bytes, fault) per exchange, identity first; the fault lands on the phase's first exchange. Lines end with
-    `newline`, or with CRLF at a step that declares it when `declared` is set.
-    On a usb channel each entry also says whether the step receives, and a `padded` diagnostic pads every
-    up_to reply to its bound."""
+    """`(script, expected_tx)`: (raw bytes, fault, unprompted) per exchange, identity first, and the requests a run
+    writes. The fault lands on the phase's first exchange. Lines end with `newline`, or with CRLF at a step that
+    declares it when `declared` is set. A reply is `unprompted` when its step sends nothing and is not its
+    operation's first exchange: it follows the reply before it unasked, and no request is expected for it.
+    On a usb channel each entry is (raw bytes, fault, receives, framed) instead, and a `padded` diagnostic pads
+    every up_to reply to its bound."""
     identity = model['identity']['operation']
     usb = model['channel']['type'] == 'usb'
     phases = [('identity', identity, {})]
@@ -619,14 +626,17 @@ def _script(model, replies, operation, parameters, newline, fault=None, fault_ph
                         return None, expected_tx
                 script.append((raw, applied, receives, step['rx']['mode'] == 'frame'))
                 continue
-            expected_tx.append(_encode(step['tx'], arguments).hex())
+            tx = _encode(step['tx'], arguments)
+            unprompted = index > 0 and not tx
+            if tx:
+                expected_tx.append(tx.hex())
             if type(lines) is dict:
                 raw = bytes.fromhex(lines['hex'])
                 if applied is not None:
                     raw, applicable, _ = binary_fault(raw, applied, step)
                     if not applicable:
                         return None, expected_tx
-                script.append((raw, applied))
+                script.append((raw, applied, unprompted))
                 continue
             if applied is not None:
                 lines, applicable, _ = fault_reply(lines, applied, step, op['outputs'], step.get('capture'), newline)
@@ -634,7 +644,7 @@ def _script(model, replies, operation, parameters, newline, fault=None, fault_ph
                     return None, expected_tx
             end = b'\r\n' if declared and step['rx'].get('newline') == 'crlf' else newline
             raw = b'' if applied in ('timeout', 'disconnect') else end.join(s.encode('ascii') for s in lines) + end
-            script.append((raw, applied))
+            script.append((raw, applied, unprompted))
     return script, expected_tx
 
 
@@ -656,7 +666,8 @@ def run_case(model, replies, operation, parameters, framing, chunk_bytes, fault=
     result = _execute(model, operation, parameters, source)
     state = source.state()
     identity = model['identity']['operation']
-    identity_count = len(_script(model, replies, identity, {}, newline)[1])
+    identity_script, identity_tx = _script(model, replies, identity, {}, newline)
+    identity_count = len(identity_tx)
     consumed = all(state[k] for k in ('script_exhausted', 'serial_exhausted', 'stream_buffer_empty', 'no_tx_while_pending'))
     sequence_ok = state['attempted_tx'] == expected_tx
     outputs = result['outputs']
@@ -685,7 +696,7 @@ def run_case(model, replies, operation, parameters, framing, chunk_bytes, fault=
                 # A declared device rejection must be received whole, as the device's reply.
                 # Hitting a receive limit rejects bytes too, but does not handle the error reply.
                 entry = result['transcript'][-1] if result['transcript'] else {}
-                supplied = script[0 if fault_phase == 'identity' else identity_count][0]
+                supplied = script[0 if fault_phase == 'identity' else len(identity_script)][0]
                 case['negative_pass'] = bool(case['negative_pass'] and entry.get('status') == 'completed'
                     and entry.get('device_rejected') is True and entry.get('rx_hex') == supplied.hex())
     return case

@@ -489,9 +489,12 @@ def _replay(model, name, row, identity):
     script, _ = _script(model, replies, name, row['replies']['parameters'], b'\n', declared=True)
     declared = len(script)
     if row['answer'] == 'silent' or len(row['replies']['steps']) < len(_exchange_steps(model['operations'][name])):
-        step = _exchange_steps(model['operations'][name])[len(row['replies']['steps'])]
+        index = len(row['replies']['steps'])
+        step = _exchange_steps(model['operations'][name])[index]
+        # On a stream, the silence of a step that sends nothing follows the reply before it, as its reply would.
         script.append((b'', 'timeout', _receive_bound(step['rx']) > 0, step['rx']['mode'] == 'frame')
-                      if model['channel']['type'] == 'usb' else (b'', 'timeout'))
+                      if model['channel']['type'] == 'usb' else
+                      (b'', 'timeout', index > 0 and not _encode(step['tx'], row['replies']['parameters'])))
     device = ScriptedStream(script, 0)
     result = _execute(model, name, row['replies']['parameters'], device)
     state = device.state()

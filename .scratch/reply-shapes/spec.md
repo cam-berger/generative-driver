@@ -58,10 +58,11 @@ Every addition needs `interface-model/9`. A model that names 8 or 7 and uses one
 10. **Qualifier.** A scripted device answers a step that sends nothing: its reply follows the reply of the step before
     it, unasked. For a `frames` step the cases are built from the frame that arrived (`corrupt_check`, `bad_length`
     where it has a length field, `bad_sync` to a byte that starts no frame) and one case `error:<i>` for each frame
-    `i` that a `reject_prefix_hex` entry names: the shortest well-formed frame that starts with the first such entry
-    must be read whole, completed and `device_rejected`, and the case fails where no well-formed frame starts with
-    it. A content change recomputes the check and leaves the other bytes as changed. For a reply with an echo the
-    cases `echo_changed` and `echo_missing` must fail.
+    `i` that a `reject_prefix_hex` entry names: a well-formed frame that starts with the first such entry, its other
+    bytes zero, must be read whole, completed and `device_rejected`, and the case fails where no well-formed frame
+    starts with it (`checks.frame_starting` decides which, from the reader's own length rules). A content change
+    recomputes the check and leaves the other bytes as changed. For a reply with an echo the cases `echo_changed`
+    and `echo_missing` must fail.
 11. **Behaviour check.** Listed gains a rule: every rejection frame of a `frames` receive is the reply of a `rejects`
     row that ends at that step. A rejection frame no row replies with is a defect that names the frame.
 12. **Advice.** `meanings.advice` says of a `frame` step whose `reject_prefix_hex` entry does not start with its
@@ -103,7 +104,8 @@ console that echoes (`tests/reply_shape_devices.py`).
 - F7. The qualifier passes a `frames` write with `match` and fails it at `unrelated` without, reads each rejection
   frame whole, and builds no `bad_length` case for a fixed length. A read that is data alone still shows the
   `unrelated` gap. A reject prefix keeps its case when it states a whole frame, bytes before a length field, or the
-  accepted frame's sync, and a prefix that no well-formed frame starts with fails its case.
+  accepted frame's sync, and a prefix that no well-formed frame starts with fails its case. On eight small
+  declarations the frame found for a prefix agrees with trying every body and padding length in turn.
 - F8. The behaviour check reports a rejection frame that no `rejects` row replies with.
 - E5. The qualifier sends the predicted `echo_hex`, fails a model whose `echo` differs from it, and rejects a changed
   and a missing echo. A step that declares `echo` needs a reply that states one. A model that reads the echo as a

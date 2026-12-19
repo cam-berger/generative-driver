@@ -6,6 +6,7 @@ shorthand for their parameter sets, each pinned below by the catalogue's own che
 ASCII bytes "123456789". Sums and XORs are the other forms firmware commonly uses. Nothing here knows
 any device; a model names the algorithm its firmware evidence supports.
 """
+import bisect
 
 CHECK_INPUT = b"123456789"
 
@@ -314,30 +315,64 @@ def frame_data_end(frame, spec):
     return (field & spec["body_mask"]) + spec["add"] - spec["check_size"] - len(spec["end"])
 
 
-def frame_header(spec, body_bytes, padding_bytes=0, gap=b""):
-    """The bytes before the body of a frame whose body and padding have these lengths: the sync bytes, the bytes up
-    to the length field, which are `gap` and then zero, and the length field. Raises CheckError for lengths the
-    declaration admits no frame of."""
-    if padding_bytes and (not spec["padding"] or padding_bytes > spec["padding"]["max_bytes"]):
-        raise CheckError("padding exceeds the frame declaration")
-    total = spec["header"] + body_bytes + padding_bytes + spec["check_size"] + len(spec["end"])
-    body_count = total - spec["add"] - padding_bytes
-    if body_count & ~spec["body_mask"]:
-        raise CheckError("body length exceeds the frame field")
-    field = body_count | ((padding_bytes << spec["padding"]["shift"]) if spec["padding"] else 0)
-    if field < 0 or field >= 1 << (8 * spec["size"]):
-        raise CheckError("body does not fit the length field")
-    between = spec["offset"] - len(spec["sync"])
-    return spec["sync"] + (bytes(gap) + bytes(between))[:between] + field.to_bytes(spec["size"], spec["byteorder"])
-
-
 def build_frame(spec, body, padding=b"", gap=b""):
     """Wrap `body` (the bytes after the length field, before the check) as a valid frame: used by the
     qualifier to construct synthetic well-formed replies, never by the executor. `gap` gives the bytes between the
     sync bytes and the length field, which are zero where it gives none."""
+    header_gap = spec["offset"] - len(spec["sync"])
+    prefix = spec["sync"] + (bytes(gap) + bytes(header_gap))[:header_gap]
     padding = bytes(padding)
-    frame = bytearray(frame_header(spec, len(body), len(padding), gap) + body + padding)
+    if padding and (not spec["padding"] or len(padding) > spec["padding"]["max_bytes"]):
+        raise CheckError("padding exceeds the frame declaration")
+    total = spec["header"] + len(body) + len(padding) + spec["check_size"] + len(spec["end"])
+    body_count = total - spec["add"] - len(padding)
+    if body_count & ~spec["body_mask"]:
+        raise CheckError("body length exceeds the frame field")
+    field = body_count | ((len(padding) << spec["padding"]["shift"]) if spec["padding"] else 0)
+    if field < 0 or field >= 1 << (8 * spec["size"]):
+        raise CheckError("body does not fit the length field")
+    frame = bytearray(prefix + field.to_bytes(spec["size"], spec["byteorder"]) + body + padding)
     if spec["check"]:
         frame += encode(spec["check"]["algorithm"], frame[spec["check"]["from"]:], spec["check"]["byteorder"])
     frame += spec["end"]
     return bytes(frame)
+
+
+def frame_starting(spec, prefix):
+    """A frame of `spec` that `verify_frame` accepts and that starts with `prefix`, every byte the prefix leaves open
+    zero, or None when no frame of the spec starts with it: used by the qualifier, never by the executor.
+
+    A frame's length field holds its body count and its padding count in separate bits, and what `frame_total` asks
+    of the two is bounds on each and on their sum. So the body lengths and the padding lengths that agree with the
+    length-field bytes the prefix states are listed apart, each list no longer than `max_bytes`, and the first pair
+    whose sum is admitted is the frame: a header stated whole leaves one pair, and no pair is tried twice."""
+    prefix = bytes(prefix)
+    sync, offset, header = spec["sync"], spec["offset"], spec["header"]
+    if prefix[:len(sync)] != sync[:len(prefix)]:
+        return None
+    stated = prefix[offset:header]
+    open_bits = 8 * (spec["size"] - len(stated))
+    if spec["byteorder"] == "big":
+        known, value = ((1 << 8 * len(stated)) - 1) << open_bits, int.from_bytes(stated, "big") << open_bits
+    else:
+        known, value = (1 << 8 * len(stated)) - 1, int.from_bytes(stated, "little")
+    padding, body_mask, add = spec["padding"], spec["body_mask"], spec["add"]
+    shift, pad_bits = (padding["shift"], padding["mask"] << padding["shift"]) if padding else (0, 0)
+    if value & ~(body_mask | pad_bits):
+        return None
+    # A frame is `least` bytes of fixed parts, a body of (body count + add - least) bytes, and its padding.
+    least = header + spec["check_size"] + len(spec["end"])
+    need, room = spec["minimum"] - least, spec["max"] - least
+    sizes = [count + add - least for count in range(max(0, least - add), min(body_mask, spec["max"] - add) + 1)
+             if count & known == value & body_mask]
+    pads = [count for count in range(min(padding["max_bytes"], room) + 1 if padding else 1)
+            if (count << shift) & known == value & pad_bits]
+    content = prefix[header:]
+    for size in sizes:
+        at = bisect.bisect_left(pads, need - size)
+        if at < len(pads) and size + pads[at] <= room:
+            body, tail = (content + bytes(size))[:size], (content[size:] + bytes(pads[at]))[:pads[at]]
+            frame = build_frame(spec, body, tail, prefix[len(sync):offset])
+            # A prefix that reaches past the header states both counts, so this pair is the only one there is.
+            return frame if frame.startswith(prefix) else None
+    return None

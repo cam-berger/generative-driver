@@ -280,26 +280,6 @@ class _Unbuildable(Exception):
     """A fault whose reply cannot be built and whose case may not be left out: the case fails, for this reason."""
 
 
-def _frame_with_prefix(spec, prefix):
-    """The shortest well-formed frame of `spec` that starts with `prefix`, every byte the prefix leaves open zero, or
-    None when no frame of the spec starts with it. A frame's header settles the lengths of its body and padding, and
-    the bytes before its check settle the check, so one try for each pair of lengths finds a frame where one exists."""
-    gap, stated = prefix[len(spec['sync']):spec['offset']], prefix[spec['header']:]
-    least = spec['header'] + spec['check_size'] + len(spec['end'])
-    for pad in range((spec['padding']['max_bytes'] if spec['padding'] else 0) + 1):
-        for size in range(spec['max'] - least - pad + 1):
-            try:
-                header = checks.frame_header(spec, size, pad, gap)
-            except checks.CheckError:
-                continue
-            if header[:len(prefix)] != prefix[:len(header)]:
-                continue
-            frame = checks.build_frame(spec, (stated + bytes(size))[:size], (stated[size:] + bytes(pad))[:pad], gap)
-            if frame.startswith(prefix):
-                return frame
-    return None
-
-
 def _reframe(raw, step):
     """Recompute a frame's check after a content change, so only a content guard can notice it. A `frame` reply is
     built again from its body. A `frames` reply keeps every byte as changed and takes a new check alone, so a changed
@@ -378,7 +358,7 @@ def binary_fault(raw, fault, step):
             index = int(fault[len('error:'):])
             spec = checks.frames_spec(rx)[index]
             rejects = [prefix for prefix in rejects if prefix.startswith(spec['sync'])]
-        frame = _frame_with_prefix(spec, rejects[0])
+        frame = checks.frame_starting(spec, rejects[0])
         if frame is None and fault != 'error':
             # Each rejection frame must be read as the device's rejection: one the reader could never read fails.
             raise _Unbuildable(f'no well-formed frame {index} starts with the reject prefix {rejects[0].hex()}')

@@ -9,6 +9,7 @@ import json
 import re
 import unittest
 
+from interface_runtime import checks
 from interface_runtime.behaviour import behaviour_check
 from interface_runtime.engine import validate_model
 from interface_runtime.qualify import QualifyError, qualify, summary
@@ -59,6 +60,32 @@ class FramesCheckTests(unittest.TestCase):
         self.assertTrue(validate_model(model)['ok'])
         case = cases(qualify(model, devices.pump_replies()), 'read_level', 'BINARY')['error:1']
         self.assertEqual((case['negative_pass'], case['error']['code']), (True, 'execution_error'))
+
+    def test_05_F7_a_rejection_frame_whose_check_starts_beyond_its_length_field_keeps_its_case(self):
+        # The least frame of this shape has four bytes: with three, the check has no place after the byte it starts at.
+        model = devices.pump_model()
+        step = model['operations']['read_level']['steps'][0]
+        step['rx']['frames'][1] = {'sync_hex': 'bb', 'length': {'offset': 1, 'size': 1, 'byteorder': 'big', 'add': 0},
+                                   'check': {'algorithm': 'sum8', 'from': 3, 'byteorder': 'big'}}
+        step['expect']['reject_prefix_hex'] = ['bb']
+        self.assertTrue(validate_model(model)['ok'])
+        case = cases(qualify(model, devices.pump_replies()), 'read_level', 'BINARY')['error:1']
+        self.assertEqual((case['negative_pass'], case['error']['code']), (True, 'execution_error'))
+
+    def test_05_F7_a_reject_prefix_whose_length_field_exceeds_the_bound_fails_its_case(self):
+        # The header says 65540 bytes where 65536 are allowed. The lengths the declaration admits are billions of
+        # pairs of a body and a padding length; none is tried for a header that already settles both.
+        model = devices.pump_model()
+        step = model['operations']['read_level']['steps'][0]
+        step['rx']['max_bytes'] = 65536
+        step['rx']['frames'][1] = {'sync_hex': 'bb', 'length': {
+            'offset': 1, 'size': 4, 'byteorder': 'big', 'add': 5, 'body_mask': 65535,
+            'padding': {'shift': 16, 'mask': 65535, 'max_bytes': 65535}}}
+        step['expect']['reject_prefix_hex'] = ['bb0000ffff']
+        self.assertTrue(validate_model(model)['ok'])
+        case = cases(qualify(model, devices.pump_replies()), 'read_level', 'BINARY')['error:1']
+        self.assertEqual((case['negative_pass'], case['note']),
+                         (False, 'no well-formed frame 1 starts with the reject prefix bb0000ffff'))
 
     def test_05_F7_a_reject_prefix_that_no_frame_starts_with_fails_its_case(self):
         # Five bytes of a five-byte frame whose check is wrong: the reader could never take it for a rejection.
@@ -124,6 +151,77 @@ class FramesCheckTests(unittest.TestCase):
         other['operations']['read_level']['rows'][0]['replies']['steps'] = [{'hex': framed('c110020000').hex()}]
         wheres = [found['where'] for found in behaviour_check(devices.pump_model(), other)['defects']]
         self.assertIn('operations.read_level.steps.0.rx.frames.1', wheres)
+
+
+def tried(spec, prefix):
+    """Whether some body length and padding length give a frame that the reader accepts and that starts with
+    `prefix`: every pair in turn, the bytes that the prefix leaves open zero."""
+    gap, content = prefix[len(spec['sync']):spec['offset']], prefix[spec['header']:]
+    for pad in range(spec['max'] + 1):
+        for size in range(spec['max'] + 1):
+            try:
+                frame = checks.build_frame(spec, (content + bytes(size))[:size], (content[size:] + bytes(pad))[:pad],
+                                           gap=gap)
+                checks.verify_frame(frame, spec)
+            except (checks.CheckError, checks.FrameError):
+                continue
+            if frame.startswith(prefix):
+                return True
+    return False
+
+
+class FrameStartingTests(unittest.TestCase):
+    """The frame that the qualifier sends for a reject prefix (`checks.frame_starting`), on declarations small enough
+    to try every length: a fixed length, a length field after other bytes, end bytes, a check that starts beyond the
+    header, a masked field with padding in each byte order, and a field that counts one byte more than the frame."""
+
+    SUM = {'algorithm': 'sum8', 'from': 3, 'byteorder': 'big'}
+    DECLARATIONS = (
+        (8, {'sync_hex': 'c1a0', 'length': 5, 'check': devices.CHECK}),
+        (9, {'sync_hex': 'c110', 'length': {'offset': 2, 'size': 1, 'byteorder': 'big', 'add': 5},
+             'check': devices.CHECK}),
+        (8, {'sync_hex': 'aa', 'length': {'offset': 2, 'size': 1, 'byteorder': 'big', 'add': 4}, 'end_hex': '0d'}),
+        (6, {'sync_hex': 'bb', 'length': {'offset': 1, 'size': 1, 'byteorder': 'big', 'add': 0}, 'check': SUM}),
+        (9, {'sync_hex': 'bb', 'length': {'offset': 1, 'size': 2, 'byteorder': 'big', 'add': 0},
+             'check': {**SUM, 'from': 5}}),
+        (10, {'sync_hex': 'bb', 'length': {'offset': 1, 'size': 2, 'byteorder': 'little', 'add': 3, 'body_mask': 15,
+                                           'padding': {'shift': 4, 'mask': 3, 'max_bytes': 2}}}),
+        (10, {'sync_hex': 'd0', 'length': {'offset': 1, 'size': 2, 'byteorder': 'big', 'add': 4, 'body_mask': 255,
+                                           'padding': {'shift': 8, 'mask': 7, 'max_bytes': 3}},
+              'check': {'algorithm': 'xor8', 'from': 0, 'byteorder': 'big'}}),
+        (7, {'sync_hex': 'c3', 'length': {'offset': 1, 'size': 1, 'byteorder': 'big', 'add': -1}}))
+
+    def frames(self, spec):
+        """Frames of `spec` that the reader accepts, of every length it admits, their open bytes zero or `a5`."""
+        found = set()
+        for fill in (b'\x00', b'\xa5'):
+            for pad in range(spec['max'] + 1):
+                for size in range(spec['max'] + 1):
+                    try:
+                        frame = checks.build_frame(spec, fill * size, fill * pad, gap=fill * 8)
+                        found.add(checks.verify_frame(frame, spec))
+                    except (checks.CheckError, checks.FrameError):
+                        continue
+        return found
+
+    def test_05_F7_a_frame_starts_with_a_prefix_exactly_when_trying_every_length_finds_one(self):
+        for maximum, fields in self.DECLARATIONS:
+            spec = checks.frames_spec({'mode': 'frames', 'max_bytes': maximum, 'frames': [fields]})[0]
+            frames = self.frames(spec)
+            self.assertGreater(len(frames), 1, fields)
+            starts = {frame[:cut] for frame in frames for cut in range(len(frame) + 1)}
+            # Each start of a frame, the same with its last byte changed in three ways, and with one byte more.
+            others = ({start[:-1] + bytes([start[-1] ^ flip]) for start in starts if start for flip in (1, 0x20, 0x41)}
+                      | {start + b'\x07' for start in starts})
+            for prefix in sorted(starts | others):
+                with self.subTest(fields=fields, prefix=prefix.hex()):
+                    found = checks.frame_starting(spec, prefix)
+                    if prefix in starts:
+                        self.assertIsNotNone(found)
+                    self.assertEqual(found is not None, tried(spec, prefix))
+                    if found is not None:
+                        self.assertTrue(found.startswith(prefix), found.hex())
+                        self.assertEqual(checks.verify_frame(found, spec), found)
 
 
 def refusal(model, replies):

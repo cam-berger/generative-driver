@@ -314,22 +314,29 @@ def frame_data_end(frame, spec):
     return (field & spec["body_mask"]) + spec["add"] - spec["check_size"] - len(spec["end"])
 
 
-def build_frame(spec, body, padding=b""):
-    """Wrap `body` (the bytes after the length field, before the check) as a valid frame: used by the
-    qualifier to construct synthetic well-formed replies, never by the executor."""
-    header_gap = spec["offset"] - len(spec["sync"])
-    prefix = spec["sync"] + bytes(header_gap)
-    padding = bytes(padding)
-    if padding and (not spec["padding"] or len(padding) > spec["padding"]["max_bytes"]):
+def frame_header(spec, body_bytes, padding_bytes=0, gap=b""):
+    """The bytes before the body of a frame whose body and padding have these lengths: the sync bytes, the bytes up
+    to the length field, which are `gap` and then zero, and the length field. Raises CheckError for lengths the
+    declaration admits no frame of."""
+    if padding_bytes and (not spec["padding"] or padding_bytes > spec["padding"]["max_bytes"]):
         raise CheckError("padding exceeds the frame declaration")
-    total = spec["header"] + len(body) + len(padding) + spec["check_size"] + len(spec["end"])
-    body_count = total - spec["add"] - len(padding)
+    total = spec["header"] + body_bytes + padding_bytes + spec["check_size"] + len(spec["end"])
+    body_count = total - spec["add"] - padding_bytes
     if body_count & ~spec["body_mask"]:
         raise CheckError("body length exceeds the frame field")
-    field = body_count | ((len(padding) << spec["padding"]["shift"]) if spec["padding"] else 0)
+    field = body_count | ((padding_bytes << spec["padding"]["shift"]) if spec["padding"] else 0)
     if field < 0 or field >= 1 << (8 * spec["size"]):
         raise CheckError("body does not fit the length field")
-    frame = bytearray(prefix + field.to_bytes(spec["size"], spec["byteorder"]) + body + padding)
+    between = spec["offset"] - len(spec["sync"])
+    return spec["sync"] + (bytes(gap) + bytes(between))[:between] + field.to_bytes(spec["size"], spec["byteorder"])
+
+
+def build_frame(spec, body, padding=b"", gap=b""):
+    """Wrap `body` (the bytes after the length field, before the check) as a valid frame: used by the
+    qualifier to construct synthetic well-formed replies, never by the executor. `gap` gives the bytes between the
+    sync bytes and the length field, which are zero where it gives none."""
+    padding = bytes(padding)
+    frame = bytearray(frame_header(spec, len(body), len(padding), gap) + body + padding)
     if spec["check"]:
         frame += encode(spec["check"]["algorithm"], frame[spec["check"]["from"]:], spec["check"]["byteorder"])
     frame += spec["end"]

@@ -1195,8 +1195,12 @@ class Session:
                     matched = step.get("match", ())
                     if frame is not None:
                         entry["frame"] = frame
-                        # A request is compared with its acceptance; a rejection frame holds other fields.
-                        if matched and [frame] != _accepted_frames(checks.frames_spec(step["rx"]), step["expect"]):
+                        # A request is compared with its acceptance. A declared rejection holds other fields: a
+                        # rejection frame, or a reply with the accepted frame's sync and a `reject_prefix_hex` start.
+                        expect = step["expect"]
+                        if matched and ([frame] != _accepted_frames(checks.frames_spec(step["rx"]), expect)
+                                        or any(data.startswith(bytes.fromhex(prefix))
+                                               for prefix in expect.get("reject_prefix_hex", ()))):
                             matched = ()
                     # What the transcript holds is every byte read; expectations and decoders read the reply
                     # without the blank lines its step skips.

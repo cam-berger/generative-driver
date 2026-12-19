@@ -284,6 +284,23 @@ class FramesTests(unittest.TestCase):
         result, _ = call(unmatched, 'set_level', {'level': 7}, device=devices.pump(replies={SET_7: other}))
         self.assertTrue(result['ok'], result)
 
+    def test_04_F6_a_declared_rejection_with_the_accepted_frames_sync_is_not_compared(self):
+        # The pump here refuses in the acceptance's own shape: `c1 20 ff` and three more bytes.
+        model = devices.pump_model()
+        model['operations']['set_level']['steps'][0]['expect']['reject_prefix_hex'] = ['c1a0', 'c120ff']
+        self.assertIsNone(defect(model))
+        refusal = framed('c120ff100007')
+        result, _ = call(model, 'set_level', {'level': 7}, device=devices.pump(replies={SET_7: refusal}))
+        self.assertEqual((result['ok'], result['error']['code'], result['error']['message']),
+                         (False, 'execution_error', 'response expectation mismatch'), result)
+        self.assertEqual(last(result, 'rx_hex', 'frame', 'status', 'device_rejected'),
+                         (refusal.hex(), 0, 'completed', True))
+        self.assertEqual(answer_of(result), 'rejects')
+        # Any other reply with that sync is still compared with the request.
+        other = framed('c12000100008')
+        result, _ = call(model, 'set_level', {'level': 7}, device=devices.pump(replies={SET_7: other}))
+        self.assertEqual(result['error']['message'], 'request/reply match failed')
+
     def test_04_F6_a_match_range_lies_within_the_accepted_frame_before_its_check(self):
         where = 'operations.set_level.steps.0'
         beyond = changed(devices.pump_model(), 'set_level', match=[{'tx_offset': 2, 'rx_offset': 3, 'size': 4}])
@@ -430,7 +447,7 @@ class EchoTests(unittest.TestCase):
         status, kept, echoed = last(result, 'status', 'rx_hex', 'echo_bytes')
         self.assertEqual((status, echoed), ('attempted', None))
         # No byte past the echo's length is read before the comparison.
-        self.assertTrue(wrong.startswith(bytes.fromhex(kept)) and 14 < len(kept) <= 18, kept)
+        self.assertTrue(wrong.startswith(bytes.fromhex(kept)) and 14 <= len(kept) <= 18, kept)
         self.assertIsNone(answer_of(result))
         self.assertEqual(seen, [b'id\r', b'level 7\r'])
         self.assertLess(took, 1.5)

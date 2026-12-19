@@ -25,7 +25,7 @@ from collections import deque
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from .engine import execute, validate_model, _accepted_frames, _encode, _lines
+from .engine import execute, validate_model, _encode, _lines
 from . import checks
 from .transports import TransportError, _Stream, _USB
 from . import transports as transport_module
@@ -276,18 +276,27 @@ def _frame_of(raw, rx):
         return None
 
 
+class _Unbuildable(Exception):
+    """A fault whose reply cannot be built and whose case may not be left out: the case fails, for this reason."""
+
+
 def _frame_with_prefix(spec, prefix):
-    """A well-formed frame of `spec` that starts with `prefix`, the rest of its content zero, or None when the
-    frame's shape admits none."""
-    content = prefix[spec['header']:]
-    fixed = spec['add'] - spec['header'] - spec['check_size'] - len(spec['end'])
-    for size in ((fixed,) if spec['size'] == 0 else range(0, spec['max'])):
-        try:
-            frame = checks.build_frame(spec, content + bytes(max(0, size - len(content))))
-        except checks.CheckError:
-            continue
-        if frame.startswith(prefix) and len(frame) <= spec['max']:
-            return frame
+    """The shortest well-formed frame of `spec` that starts with `prefix`, every byte the prefix leaves open zero, or
+    None when no frame of the spec starts with it. A frame's header settles the lengths of its body and padding, and
+    the bytes before its check settle the check, so one try for each pair of lengths finds a frame where one exists."""
+    gap, stated = prefix[len(spec['sync']):spec['offset']], prefix[spec['header']:]
+    least = spec['header'] + spec['check_size'] + len(spec['end'])
+    for pad in range((spec['padding']['max_bytes'] if spec['padding'] else 0) + 1):
+        for size in range(spec['max'] - least - pad + 1):
+            try:
+                header = checks.frame_header(spec, size, pad, gap)
+            except checks.CheckError:
+                continue
+            if header[:len(prefix)] != prefix[:len(header)]:
+                continue
+            frame = checks.build_frame(spec, (stated + bytes(size))[:size], (stated[size:] + bytes(pad))[:pad], gap)
+            if frame.startswith(prefix):
+                return frame
     return None
 
 
@@ -366,9 +375,13 @@ def binary_fault(raw, fault, step):
             return raw, False, 'a frames step has one error case for each rejection frame, and only it has'
         if fault != 'error':
             # The rejection frame of this index, started by the first entry that names it.
-            spec = checks.frames_spec(rx)[int(fault[len('error:'):])]
+            index = int(fault[len('error:'):])
+            spec = checks.frames_spec(rx)[index]
             rejects = [prefix for prefix in rejects if prefix.startswith(spec['sync'])]
         frame = _frame_with_prefix(spec, rejects[0])
+        if frame is None and fault != 'error':
+            # Each rejection frame must be read as the device's rejection: one the reader could never read fails.
+            raise _Unbuildable(f'no well-formed frame {index} starts with the reject prefix {rejects[0].hex()}')
         if frame is None:
             return raw, False, 'no well-formed frame carries the declared reject prefix'
         return frame, True, 'well-formed frame starting with the model\'s own reject prefix'
@@ -748,10 +761,13 @@ def _execute(model, operation, parameters, factory):
 
 def run_case(model, replies, operation, parameters, framing, chunk_bytes, fault=None, fault_phase=None):
     newline = FRAMINGS.get(framing, BINARY.get(framing))
-    script, expected_tx = _script(model, replies, operation, parameters, newline, fault, fault_phase)
+    case = {'framing': framing, 'chunk_bytes': chunk_bytes, 'fault': fault, 'fault_phase': fault_phase}
+    try:
+        script, expected_tx = _script(model, replies, operation, parameters, newline, fault, fault_phase)
+    except _Unbuildable as exc:
+        return {**case, 'applicable': True, 'negative_pass': False, 'note': str(exc)}
     if script is None:
-        return {'framing': framing, 'chunk_bytes': chunk_bytes, 'fault': fault, 'fault_phase': fault_phase,
-                'applicable': False, 'note': 'fault not applicable to this reply'}
+        return {**case, 'applicable': False, 'note': 'fault not applicable to this reply'}
     source = ScriptedStream(script, chunk_bytes)
     result = _execute(model, operation, parameters, source)
     state = source.state()
@@ -762,8 +778,7 @@ def run_case(model, replies, operation, parameters, framing, chunk_bytes, fault=
     sequence_ok = state['attempted_tx'] == expected_tx
     outputs = result['outputs']
     nonempty = (bool(outputs) and any(v not in ('', None) for v in outputs.values())) if model['operations'][operation]['effect'] == 'read' else True
-    case = {'framing': framing, 'chunk_bytes': chunk_bytes, 'fault': fault, 'fault_phase': fault_phase,
-            'applicable': True, 'engine_ok': result['ok'], 'sequence_ok': sequence_ok, 'consumed': consumed,
+    case = {**case, 'applicable': True, 'engine_ok': result['ok'], 'sequence_ok': sequence_ok, 'consumed': consumed,
             'nonempty_output': nonempty, 'outputs': outputs, 'error': result.get('error'), 'state': state}
     if fault is None:
         case['positive_pass'] = bool(result['ok'] and sequence_ok and consumed and nonempty)
@@ -804,13 +819,14 @@ def _echo_faults(replies, name):
 
 def _binary_faults(model, name):
     """The faults for a binary reply to the first exchange of operation `name`: `BINARY_FAULTS`, with `error`
-    replaced, for a `frames` step, by one case `error:<index>` for each of its rejection frames."""
+    replaced, for a `frames` step, by one case `error:<index>` for each frame that a `reject_prefix_hex` entry
+    names: every rejection frame, and the accepted frame where an entry starts with its sync bytes too."""
     steps = _exchange_steps(model['operations'][name])
     if not steps or steps[0]['rx']['mode'] != 'frames':
         return list(BINARY_FAULTS)
-    specs = checks.frames_spec(steps[0]['rx'])
-    accepted = _accepted_frames(specs, steps[0]['expect'])
-    rejections = ['error:' + str(index) for index in range(len(specs)) if index not in accepted]
+    rejects = [bytes.fromhex(entry) for entry in steps[0]['expect'].get('reject_prefix_hex', ())]
+    rejections = ['error:' + str(index) for index, spec in enumerate(checks.frames_spec(steps[0]['rx']))
+                  if any(prefix.startswith(spec['sync']) for prefix in rejects)]
     return [fault for listed in BINARY_FAULTS for fault in (rejections if listed == 'error' else [listed])]
 
 
@@ -936,7 +952,8 @@ def summary(report):
             passed = sum(c['positive_pass'] for c in variant['positives'])
             applicable = [c for c in variant['negatives'] if c['applicable']]
             rejected = sum(c['negative_pass'] for c in applicable)
-            gaps = ', '.join(variant['guard_gaps']) or 'none'
+            gaps = ', '.join(f"{c['fault_phase']}:{c['fault']}" + (f" ({c['note']})" if 'note' in c else '')
+                             for c in applicable if not c['negative_pass']) or 'none'
             lines.append(f"{name} [{framing}]: {'QUALIFIES' if variant['qualifies'] else 'FAILS'}; positives {passed}/{len(variant['positives'])}, "
                          f"faults rejected {rejected}/{len(applicable)}, stable outputs {variant['outputs_stable_across_chunks']}, guard gaps: {gaps}")
     lines.append('all supplied operations qualify: ' + str(report['all_supplied_qualify']))

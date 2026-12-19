@@ -11,7 +11,7 @@ import unittest
 
 from interface_runtime.behaviour import behaviour_check
 from interface_runtime.engine import validate_model
-from interface_runtime.qualify import QualifyError, qualify
+from interface_runtime.qualify import QualifyError, qualify, summary
 import reply_shape_devices as devices
 from reply_shape_devices import framed
 
@@ -40,6 +40,52 @@ class FramesCheckTests(unittest.TestCase):
         positives = report['operations']['set_level']['variants']['BINARY']['positives']
         self.assertEqual([(case['chunk_bytes'], case['positive_pass']) for case in positives],
                          [(size, True) for size in (0, 1, 2, 7, 16, 32, 64)])
+
+    def test_05_F7_a_reject_prefix_that_states_a_whole_rejection_frame_keeps_its_case(self):
+        model = devices.pump_model()
+        model['operations']['set_level']['steps'][0]['expect']['reject_prefix_hex'] = [framed('c1a003').hex()]
+        report = qualify(model, devices.pump_replies())
+        self.assertEqual(report['qualified'], ['identify', 'set_level'], gaps(report, 'set_level'))
+        case = cases(report, 'set_level', 'BINARY')['error:1']
+        self.assertEqual((case['negative_pass'], case['error']['code']), (True, 'execution_error'))
+
+    def test_05_F7_a_reject_prefix_that_states_bytes_before_a_length_field_keeps_its_case(self):
+        # The refusal here is `c2`, a code, a length and a check, and the entry names the code before the length.
+        model = devices.pump_model()
+        step = model['operations']['read_level']['steps'][0]
+        step['rx']['frames'][1] = {'sync_hex': 'c2', 'check': devices.CHECK,
+                                   'length': {'offset': 2, 'size': 1, 'byteorder': 'big', 'add': 5}}
+        step['expect']['reject_prefix_hex'] = ['c290']
+        self.assertTrue(validate_model(model)['ok'])
+        case = cases(qualify(model, devices.pump_replies()), 'read_level', 'BINARY')['error:1']
+        self.assertEqual((case['negative_pass'], case['error']['code']), (True, 'execution_error'))
+
+    def test_05_F7_a_reject_prefix_that_no_frame_starts_with_fails_its_case(self):
+        # Five bytes of a five-byte frame whose check is wrong: the reader could never take it for a rejection.
+        model = devices.pump_model()
+        model['operations']['set_level']['steps'][0]['expect']['reject_prefix_hex'] = ['c1a0030000']
+        report = qualify(model, devices.pump_replies())
+        self.assertEqual(report['not_qualified'], ['read_level', 'set_level'])
+        self.assertEqual(gaps(report, 'set_level'), {'BINARY': ['operation:error:1']})
+        case = cases(report, 'set_level', 'BINARY')['error:1']
+        self.assertEqual((case['negative_pass'], case['note']),
+                         (False, 'no well-formed frame 1 starts with the reject prefix c1a0030000'))
+        self.assertIn('guard gaps: operation:error:1 (no well-formed frame 1 starts with the reject prefix '
+                      'c1a0030000)', summary(report))
+
+    def test_05_F7_a_rejection_with_the_accepted_frames_sync_has_its_case_too(self):
+        model = devices.pump_model()
+        model['operations']['set_level']['steps'][0]['expect']['reject_prefix_hex'] = ['c1a0', 'c120ff']
+        report = qualify(model, devices.pump_replies())
+        self.assertEqual(report['qualified'], ['identify', 'set_level'], gaps(report, 'set_level'))
+        write = cases(report, 'set_level', 'BINARY')
+        self.assertEqual({fault: (write[fault]['negative_pass'], write[fault]['error']['message'])
+                          for fault in ('error:0', 'error:1')},
+                         {'error:0': (True, 'response expectation mismatch'),
+                          'error:1': (True, 'response expectation mismatch')})
+        # A frame that no entry names is no declared rejection: the accepted frame of the read has no such case.
+        self.assertEqual([fault for fault in cases(report, 'read_level', 'BINARY') if fault.startswith('error')],
+                         ['error:1'])
 
     def test_05_F7_without_the_match_a_write_whose_acceptance_repeats_the_request_is_unguarded(self):
         unmatched = devices.pump_model()

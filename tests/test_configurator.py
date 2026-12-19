@@ -1550,7 +1550,7 @@ class DeviceRepairTests(unittest.TestCase):
                 self.assertEqual(returned, [])
                 self.assertEqual([(name, tag) for name, tag, _ in refusals], expected)
                 for name, tag, reason in refusals:
-                    self.assertIn('it reads interface-model/8 and interface-model/7', reason)
+                    self.assertIn('it reads interface-model/9, interface-model/8 and interface-model/7', reason)
                     self.assertTrue(reason.endswith('nothing was dispatched: ' + repr(tag)), reason)
                 self.assertEqual((calls, opened), ([], []))
                 self.assertFalse(any(e['kind'] in ('tool.started', 'tool.finished') for e in events))

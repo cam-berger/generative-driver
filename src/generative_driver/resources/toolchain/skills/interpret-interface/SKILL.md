@@ -1,11 +1,11 @@
 ---
 name: interpret-interface
-description: Derive a bounded executable interface model (interface-model/8) with the meaning of each operation from supplied firmware or protocol evidence, using only provided tools and inputs, and qualify it offline against its own predicted replies before finishing.
+description: Derive a bounded executable interface model (interface-model/9) with the meaning of each operation from supplied firmware or protocol evidence, using only provided tools and inputs, and qualify it offline against its own predicted replies before finishing.
 ---
 
 # Interpret an executable interface
 
-Read `INTERFACE_MODEL.md`. Deliver `model.json` (`interface-model/8`), `replies.json`, `behaviour.json` (`interface-behaviour/1`) and `NOTES.md`; no target-specific runtime. Use only supplied evidence/tools, no internet. Installed analysis executables/libraries may run outside the workspace; outputs, projects, caches and logs stay here. Input seals establish integrity, not filesystem/network isolation.
+Read `INTERFACE_MODEL.md`. Deliver `model.json` (`interface-model/9`), `replies.json`, `behaviour.json` (`interface-behaviour/1`) and `NOTES.md`; no target-specific runtime. Use only supplied evidence/tools, no internet. Installed analysis executables/libraries may run outside the workspace; outputs, projects, caches and logs stay here. Input seals establish integrity, not filesystem/network isolation.
 
 ## Inputs and analysis
 

@@ -1,6 +1,6 @@
 # Executable interface model
 
-One model, `model.json`, states one driver: how the bytes travel on one channel of one device, and what each operation, parameter and output means. Its tag is `interface-model/8`. The tools still read `interface-model/7`, the same language without the parts this document marks *(8)*: a model that names 7 and uses one of them is refused by that part's name. A model with any other tag is refused. Write both parts from supplied evidence. The host supplies physical bindings. Validation checks structure, not firmware fidelity or physical safety.
+One model, `model.json`, states one driver: how the bytes travel on one channel of one device, and what each operation, parameter and output means. Its tag is `interface-model/9`. The tools still read `interface-model/8` and `interface-model/7`, the same language without the parts this document marks with a later tag, *(9)* or *(8)*: a model that names an earlier tag and uses one of them is refused by that part's name. A model with any other tag is refused. Write both parts from supplied evidence. The host supplies physical bindings. Validation checks structure, not firmware fidelity or physical safety.
 
 A model is a JSON object with exactly `schema`, `device`, `channel`, `identity`, `operations` and `provenance`. The sections on the wire come first. "Meanings" says what a model states beside its wire steps, and the worked example shows both.
 
@@ -339,7 +339,7 @@ Invented protocol; these values describe no real product. Replace every illustra
 
 ```json
 {
-  "schema":"interface-model/8",
+  "schema":"interface-model/9",
   "device":{"name":"FROSTLINE TL-9 thermal logger (name from the firmware's name reply)"},
   "channel":{"type":"usb","interface":0,"in_endpoint":130,"out_endpoint":1,"transfer":"bulk"},
   "identity":{"operation":"identify"},

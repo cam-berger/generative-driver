@@ -19,7 +19,7 @@ class SmokeFormatTests(SmokeCase):
         # The stand-in model is of the one format and describes `measure` and its temperature. The stand-in device's
         # `T:21.5` states no unit, so the model has none and an uncertainty that says so.
         stand_in = json.loads((resources_root() / 'smoke/model.json').read_text(encoding='utf-8'))
-        self.assertEqual(stand_in['schema'], 'interface-model/8')
+        self.assertEqual(stand_in['schema'], 'interface-model/9')
         measure = stand_in['operations']['measure']
         temperature = measure['outputs']['temperature']
         self.assertTrue(measure['description'].strip() and temperature['description'].strip())

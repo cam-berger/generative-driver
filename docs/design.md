@@ -100,7 +100,7 @@ flowchart LR
 | `README.md` | The documentation. |
 | `manifest.json` | The format, the name, the version, the drivers and a hash of each other file. |
 | `mcp.json` | The MCP side: the tools an agent is served, and an entry for an MCP client. |
-| `drivers/<driver>.json` | The driver of one controller: an interface model, `interface-model/8` or the `interface-model/7` before it. |
+| `drivers/<driver>.json` | The driver of one controller: an interface model, `interface-model/9` or the `interface-model/8` or `interface-model/7` before it. |
 | `evidence/<driver>.probe.json` | The probe record that driver wrote. |
 
 A driver is named after its device, a tool is `<driver>_<operation>`, and the server has the driver's name. The hash of `manifest.json` is the package's pin. The layout can hold one driver for each controller of a device; a run writes one. The tool renders `README.md` and `mcp.json` from the driver and the evidence, and the emit stage accepts a package only when both equal what the tool renders, so a worker cannot edit them. A package of an earlier format is refused, and the refusal names the format.

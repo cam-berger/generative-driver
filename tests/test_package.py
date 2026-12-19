@@ -596,9 +596,9 @@ def retagged_package(root, tag):
 
 
 class EarlierFormatTests(unittest.TestCase):
-    """Two driver formats are read, `interface-model/8` and the `interface-model/7` before it. A model that names an
-    earlier tag is refused by that name, and so is a package that holds one
-    (docs/adr/0010-a-package-is-data-in-one-format.md, decision 3 and its amendment)."""
+    """Three driver formats are read, `interface-model/9` and the `interface-model/8` and `interface-model/7` before
+    it. A model that names an earlier tag is refused by that name, and so is a package that holds one
+    (docs/adr/0010-a-package-is-data-in-one-format.md, decision 3 and its amendments)."""
 
     def test_02_B2_each_tool_refuses_a_model_of_an_earlier_tag_by_name(self):
         from generative_driver.toolkit import call_tool
@@ -625,7 +625,7 @@ class EarlierFormatTests(unittest.TestCase):
                         refused = call_tool(tool, {"run_dir": str(run), "model_dir": str(model), **arguments})
                         self.assertEqual((refused.get("ok"), refused["_exit"]), (False, 1), refused)
                         self.assertIn(repr(tag), said(refused), refused)
-                        self.assertIn("interface-model/8", said(refused), refused)
+                        self.assertIn("interface-model/9", said(refused), refused)
                         if tool in ("interface_execute", "probe_run"):
                             self.assertIs(refused.get("transport_open_attempted"), False, refused)
                         # Nothing was written: no file beside the model, no record, report or package folder.
@@ -656,7 +656,7 @@ class EarlierFormatTests(unittest.TestCase):
                     refused = call_tool(tool, {"run_dir": str(run), "package_dir": str(package), **arguments})
                     self.assertEqual((refused.get("ok"), refused["_exit"]), (False, 1), (tool, refused))
                     self.assertIn(repr(tag), said(refused), (tool, refused))
-                    self.assertIn("interface-model/8", said(refused), (tool, refused))
+                    self.assertIn("interface-model/9", said(refused), (tool, refused))
                     if tool == "emit_test_live":
                         self.assertIs(refused.get("transport_open_attempted"), False, refused)
                     # No live record was written.
@@ -664,7 +664,7 @@ class EarlierFormatTests(unittest.TestCase):
                 with self.assertRaises(ValueError) as managed:
                     ManagedDriver.open(package, binding={"port": "/dev/null"}, home=root / "home")
                 self.assertIn(repr(tag), str(managed.exception))
-                self.assertIn("interface-model/8", str(managed.exception))
+                self.assertIn("interface-model/9", str(managed.exception))
                 self.assertEqual(contents(package), supplied)
         self.assertEqual(opened, [])
 
@@ -680,7 +680,7 @@ class EarlierFormatTests(unittest.TestCase):
             checked = verify_package(package)
             self.assertFalse(checked["ok"])
             self.assertIn("'interface-model/5'", said(checked), checked)
-            self.assertIn("interface-model/8", said(checked), checked)
+            self.assertIn("interface-model/9", said(checked), checked)
             self.assertNotIn("hash", said(checked), checked)
 
 
@@ -721,7 +721,7 @@ class WorkerDocumentTests(unittest.TestCase):
         from worker_texts import earlier_names, model_document
         self.assertTrue(model_document().is_file(), "the tool has no one model document")
         text = model_document().read_text(encoding="utf-8")
-        self.assertIn("interface-model/8", text)
+        self.assertIn("interface-model/9", text)
         self.assertEqual(earlier_names({"INTERFACE_MODEL.md": text}), [])
         # Every field of the format, and the two codes the tool gives a meaning.
         for field in ("description", "uncertainties", "code", "message", "evidence_refs", "unit", "value", "type",

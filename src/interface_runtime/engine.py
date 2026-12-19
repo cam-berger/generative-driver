@@ -1,9 +1,10 @@
 """Bounded declarative validation and transaction execution of the interface model.
 
-A driver is stated once, as an interface model tagged `interface-model/8`. The earlier tag, `interface-model/7`, is
-still read: it is the same language without the additions of 8 (`_newer`), and a model that names it and uses one
-is refused by the addition's name. A model that names any other tag is refused by that name
-(docs/adr/0010-a-package-is-data-in-one-format.md, decision 3).
+A driver is stated once, as an interface model tagged `interface-model/9`. The earlier tags, `interface-model/8` and
+`interface-model/7`, are still read: each is the same language without the additions of the tags after it
+(`_newer`), and a model that names one and uses a later addition is refused by the addition's name. A model that
+names any other tag is refused by that name (docs/adr/0010-a-package-is-data-in-one-format.md, decision 3).
+The additions of 9 are the reply shapes of docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md.
 Only the trusted binding selects a host resource. Effects are caller grants to
 model declarations, not a proof that a byte sequence is physically harmless.
 """
@@ -76,12 +77,14 @@ def _json_model(model):
     return raw
 
 
-SCHEMA = "interface-model/8"
-# The earlier tag, still read: the language of `SCHEMA` without its additions (`_newer`).
-EARLIER = "interface-model/7"
-FORMATS = (SCHEMA, EARLIER)
+SCHEMA = "interface-model/9"
+# The tag that added the line-reply decoders and options, still read.
+LINE_REPLIES = "interface-model/8"
+# Every format this runtime reads, newest first: each is the language of the one before it without that one's
+# additions (`_newer`).
+FORMATS = (SCHEMA, LINE_REPLIES, "interface-model/7")
 # The formats this runtime reads, as a refusal names them.
-READS = " and ".join(FORMATS)
+READS = ", ".join(FORMATS[:-1]) + " and " + FORMATS[-1]
 GRANTS = ("read", "write", "actuate", "reset")
 
 _FORMATS = {
@@ -105,10 +108,12 @@ def format_refusal(model):
         "model format is not one this kit knows: " + repr(found)[:120] + "; it reads " + READS)
 
 
-def _newer(tag, where, addition):
-    """Refuse `addition`, a part of the language that `SCHEMA` added, in a model that names the earlier tag: the tag
-    says which language a model is written in, so a runtime that reads only the earlier one refuses it by its tag."""
-    _require(tag == SCHEMA, where, addition + " needs " + SCHEMA + "; this model names " + str(tag))
+def _newer(tag, where, addition, since=SCHEMA):
+    """Refuse `addition`, a part of the language that the tag `since` added, in a model that names a tag before it:
+    the tag says which language a model is written in, so a runtime that reads only an earlier one refuses it by its
+    tag."""
+    _require(FORMATS.index(tag) <= FORMATS.index(since), where,
+             addition + " needs " + since + "; this model names " + str(tag))
 
 
 # What an operation, a parameter and an output may say of their meaning; a parameter may also state its unit.
@@ -240,7 +245,7 @@ def _end(end, where):
         _require(value.split() == [value], where, "line_token must be a single token")
 
 
-# Receive options that `SCHEMA` added, for line replies: `skip_blank_lines` (`lines`, `until`) reads blank lines
+# Receive options that `LINE_REPLIES` added, for line replies: `skip_blank_lines` (`lines`, `until`) reads blank lines
 # without counting or showing them, and `end_on_reject` (`lines`) ends the reply at a rejection line.
 _LINE_OPTIONS = ("skip_blank_lines", "end_on_reject")
 
@@ -248,7 +253,7 @@ _LINE_OPTIONS = ("skip_blank_lines", "end_on_reject")
 def _line_options(rx, where, tag):
     for option in _LINE_OPTIONS:
         if option in rx:
-            _newer(tag, where, option)
+            _newer(tag, where, option, LINE_REPLIES)
             _require(type(rx[option]) is bool, where, option + " must be boolean")
 
 
@@ -378,7 +383,7 @@ def _setup(setup, parameters, tx_bound, rx_bound, where, effect="read"):
 _TEXT_FIELD_DECODERS = ("kv_number", "kv_text", "line_text", "line_number")
 # What names one field of a delimited list in the value such a decoder found.
 _LIST_FIELD = ("delimiter", "index", "quote")
-# What `SCHEMA` added to those decoders, in the order a refusal names them.
+# What `LINE_REPLIES` added to those decoders, in the order a refusal names them.
 _DECODER_ADDITIONS = ("skip_blank",) + _LIST_FIELD + ("line",)
 
 
@@ -400,10 +405,10 @@ def _decoder(decoder, captures, where, tag=SCHEMA):
                "cstring": ("max_length", "encoding"), "lpstring": ("encoding",)}
     _require(type(kind) is str and kind in options, where, "unknown decoder")
     if kind == "line_number":
-        _newer(tag, where, "decoder line_number")
+        _newer(tag, where, "decoder line_number", LINE_REPLIES)
     for addition in _DECODER_ADDITIONS:
         if addition in decoder and addition in options[kind]:
-            _newer(tag, where, addition)
+            _newer(tag, where, addition, LINE_REPLIES)
     required = {"integer": ("offset", "size", "byteorder", "signed"), "float32": ("offset", "byteorder"),
                 "kv_number": ("key",), "kv_text": ("key",), "cstring": ("offset",),
                 "lpstring": ("length_offset", "length_size", "byteorder", "offset", "includes_terminator")}.get(kind, ())

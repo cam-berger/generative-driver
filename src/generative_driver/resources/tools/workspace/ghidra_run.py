@@ -53,6 +53,7 @@ truncation. A truncated table verifies and is reported in exports.truncated.
 """
 import argparse
 import datetime
+import glob
 import json
 import os
 import re
@@ -385,6 +386,35 @@ def preflight(workspace, image, ghidra_path, java_home, export_dir, script_path,
     return problems
 
 
+def installed_languages(ghidra_path):
+    """The language ids the `.ldefs` files of the Ghidra at `ghidra_path` list, for its processors and its
+    extensions, sorted; none when it holds no such file that can be read."""
+    ids = set()
+    for kind in ("Processors", "Extensions"):
+        pattern = os.path.join(glob.escape(ghidra_path), "Ghidra", kind, "*", "data", "languages", "*.ldefs")
+        for path in glob.glob(pattern):
+            try:
+                with open(path, encoding="utf-8", errors="replace") as handle:
+                    ids.update(re.findall(r'<language\b[^>]*?\bid="([^"]+)"', handle.read()))
+            except OSError:
+                continue
+    return sorted(ids)
+
+
+def unknown_language(ghidra_path, processor):
+    """Why the Ghidra at `ghidra_path` cannot import with `processor`, or None: the id is not among those its
+    `.ldefs` files list, in exact case. A folder with no such file is not checked; `preflight` says when it is no
+    Ghidra."""
+    installed = installed_languages(ghidra_path)
+    if not installed or processor in installed:
+        return None
+    name = str(processor).split(":", 1)[0]
+    same = [language for language in installed if language.split(":", 1)[0] == name]
+    return f"processor is not a language id of this Ghidra: {processor}. " + (
+        f"Its ids for {name}: " + ", ".join(same) if same else
+        f"It has no {name} language; its processors: " + ", ".join(sorted({i.split(":", 1)[0] for i in installed})))
+
+
 def run(workspace, image, base_address, processor, ghidra_path, java_home, export_dir,
         loader="BinaryLoader", prescripts=None, script_path=None, timeout_s=1800, noanalysis=False,
         project_name=PROJECT_NAME, navigation_max_bytes=None):
@@ -407,6 +437,9 @@ def run(workspace, image, base_address, processor, ghidra_path, java_home, expor
     result["base_address"] = "0x%08x" % base
     problems = preflight(workspace, image, ghidra_path, java_home, export_dir, script_path, prescripts, timeout_s,
                          navigation_max_bytes)
+    unknown = unknown_language(ghidra_path, processor)
+    if unknown:
+        problems.append(unknown)
     if problems:
         result["reasons"] = problems
         return result
@@ -523,7 +556,9 @@ def main(argv=None):
     ap.add_argument("--workspace", required=True, help="absolute, whitespace-free directory the run may write")
     ap.add_argument("--image", required=True, help="raw image to import")
     ap.add_argument("--base-address", required=True, help="hexadecimal load address, with or without 0x")
-    ap.add_argument("--processor", required=True, help="Ghidra language id, for example ARM:LE:32:Cortex")
+    ap.add_argument("--processor", required=True,
+                    help="Ghidra language id that the .ldefs files of --ghidra-path list, for example "
+                         "ARM:LE:32:Cortex")
     ap.add_argument("--ghidra-path", required=True, help="Ghidra installation directory")
     ap.add_argument("--java-home", required=True, help="JDK directory whose bin/java runs Ghidra")
     ap.add_argument("--export-dir", required=True, help="absent or empty directory for the exporter")

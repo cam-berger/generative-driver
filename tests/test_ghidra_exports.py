@@ -90,6 +90,47 @@ class GhidraExportVerificationTests(unittest.TestCase):
             "export_dir": str(root / "exports"), "timeout_s": 60, **arguments})
         return result, root
 
+    LDEFS = ('<language_definitions>\n'
+             '  <language processor="INV" endian="little" size="32" variant="default"\n'
+             '            version="1.0" slafile="inv.sla" id="INV:LE:32:default">\n'
+             '    <description>Invented</description>\n  </language>\n'
+             '  <language processor="INV" endian="little" size="32" variant="small" id="INV:LE:32:small"/>\n'
+             '</language_definitions>\n')
+
+    def analyze_as(self, processor, ldefs=True):
+        """Run ghidra_run for `processor` against a scripted Ghidra whose `.ldefs` files list two INV languages and
+        one OTHER language, or none with `ldefs` false; return the result and whether the analyzer was launched."""
+        from generative_driver.toolkit import call_tool
+        root = self.scripted_ghidra(export())
+        if ldefs:
+            for name, text in (("Invented", self.LDEFS), ("Other", '<language id="OTHER:BE:16:default"/>')):
+                folder = root / "ghidra/Ghidra/Processors" / name / "data/languages"
+                folder.mkdir(parents=True)
+                (folder / (name.lower() + ".ldefs")).write_text(text, encoding="utf-8")
+        result = call_tool("ghidra_run", {"run_dir": str(root / "run"), "workspace": str(root / "analysis"),
+            "image": str(root / "image.bin"), "base_address": "08000000", "processor": processor,
+            "ghidra_path": str(root / "ghidra"), "java_home": str(root / "jdk"),
+            "export_dir": str(root / "exports"), "timeout_s": 60})
+        return result, (root / "argv.json").exists()
+
+    def test_03_L1_a_language_id_no_ldefs_file_lists_is_refused_before_ghidra_is_launched(self):
+        result, launched = self.analyze_as("INV:LE:32:IMAC")
+        self.assertEqual((result["ok"], launched), (False, False), result)
+        self.assertEqual(result["reasons"], ["processor is not a language id of this Ghidra: INV:LE:32:IMAC. "
+                                             "Its ids for INV: INV:LE:32:default, INV:LE:32:small"])
+        result, launched = self.analyze_as("NONE:LE:32:default")
+        self.assertEqual((result["ok"], launched), (False, False), result)
+        self.assertEqual(result["reasons"], ["processor is not a language id of this Ghidra: NONE:LE:32:default. "
+                                             "It has no NONE language; its processors: INV, OTHER"])
+
+    def test_03_L2_a_listed_language_id_is_launched_as_before(self):
+        result, launched = self.analyze_as("INV:LE:32:small")
+        self.assertEqual((result["ok"], launched), (True, True), result.get("reasons"))
+
+    def test_03_L3_a_folder_with_no_ldefs_file_is_not_checked(self):
+        result, launched = self.analyze_as("INV:LE:32:IMAC", ldefs=False)
+        self.assertEqual((result["ok"], launched), (True, True), result.get("reasons"))
+
     def test_a_truncated_reference_table_verifies_is_reported_and_is_hashed(self):
         files = export(navigation=manifest(references_tsv={"rows": 1, "rows_found": 3, "truncated": True}))
         result, root = self.analyze(files)

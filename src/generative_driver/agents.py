@@ -36,6 +36,7 @@ REPORT_SCHEMA = {
 OUTPUT_LIMIT_BYTES = 32 * 1024 * 1024
 _CHUNK_BYTES = 64 * 1024
 _QUEUE_MAX = 128
+_RUNTIME_ERROR_MAX = 500
 
 STAGE_BOUNDARY = ('Use only the assigned workspace, supplied inputs, and assigned tool gateway. '
     'Supplied device observations, instrument readings, repair feedback and sealed previous candidates from this '
@@ -283,7 +284,10 @@ def execute(request, config, cancel_event=None, on_event=None):
     session's lifetime; the session reaches it by URL. Raises RuntimeError if it does not start.
 
     A result that is not completed names its `cause`: runtime_unavailable, run_budget, cancelled,
-    exit_error, output_limit, no_report or invalid_report."""
+    exit_error, output_limit, no_report or invalid_report.
+
+    `runtime_error` is the message of the runtime's last `error` or `turn.failed` event, as one line of at most
+    500 characters, or None. An exit with an error gives it as the reason. Nothing is decided from its words."""
     gateway = request.gateway
     if gateway and gateway.get('transport') == 'streamable-http':
         from .device_mcp import HttpGateway, TOKEN_VARIABLE
@@ -311,7 +315,8 @@ def execute(request, config, cancel_event=None, on_event=None):
     result = {'runtime': runtime, 'runtime_version':config.get('version'),
               'provider': config.get('provider') or ('openai' if runtime=='codex' else None), 'model': config.get('model'),
               'settings': {k: config[k] for k in ('reasoning_effort', 'max_turns') if k in config},
-              'report': None, 'usage': None, 'transcript': str(transcript), 'stderr': str(stderr_path),
+              'report': None, 'usage': None, 'runtime_error': None, 'transcript': str(transcript),
+              'stderr': str(stderr_path),
               'boundary': 'fresh session; explicit workspace and configured tools; filesystem read and direct-device isolation unverified'}
     if runtime == 'replay':
         result.update(candidate_sha256=config['candidate_sha256'], boundary='replay of a saved candidate through the '
@@ -371,6 +376,10 @@ def execute(request, config, cancel_event=None, on_event=None):
         if event.get('type') == 'turn.completed' and isinstance(event.get('usage'), dict):
             usage = event['usage']
             result['usage'] = {key: usage.get(key) for key in ('input_tokens', 'cached_input_tokens', 'output_tokens', 'reasoning_output_tokens')}
+        kind = event.get('type')
+        said = event if kind == 'error' else event.get('error') if kind == 'turn.failed' else None
+        if isinstance(said, dict) and isinstance(said.get('message'), str):
+            result['runtime_error'] = ' '.join(said['message'].split())[:_RUNTIME_ERROR_MAX] or result['runtime_error']
         item = event.get('item')
         if (isinstance(item, dict) and item.get('type') == 'agent_message'
                 and event.get('type') == 'item.completed' and isinstance(item.get('text'), str)):
@@ -467,7 +476,9 @@ def execute(request, config, cancel_event=None, on_event=None):
             pass
     result['final_text'] = text_parts[-1] if text_parts else ''
     if result['exit_code']:
-        return {**result, 'status': 'failed', 'cause': 'exit_error', 'reason': 'Configured runtime exited with an error; inspect retained stderr'}
+        said = result['runtime_error']
+        return {**result, 'status': 'failed', 'cause': 'exit_error', 'reason': 'Configured runtime exited with an error'
+                + (': ' + said if said else '; inspect retained stderr')}
     if request.report_required and result['report'] is None:
         return {**result, 'status': 'failed', 'cause': 'no_report', 'reason': 'Runtime did not produce a structured stage report'}
     if request.report_required and not validate_report(result['report']):

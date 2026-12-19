@@ -86,6 +86,57 @@ sys.exit(1)
             self.assertEqual((silent['status'], silent['cause']), ('failed', 'no_report'))
             self.assertIn('Configured runtime exited', failed['reason'])
 
+    def exited(self, events, code=3):
+        """The result of a scripted runtime that prints `events`, one a line, and exits with `code`."""
+        from generative_driver.agents import StageRequest, execute
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='runtime reason ')))
+        runtime = root / 'runtime.py'
+        runtime.write_text('import json,sys\nsys.stdin.read()\nfor event in ' + repr(events) + ':\n'
+                           '    print(json.dumps(event), flush=True)\nsys.exit(' + str(code) + ')\n', encoding='utf-8')
+        return execute(StageRequest(stage='acquire', workspace=root / 'work', prompt='fixture'),
+                       {'runtime': 'codex', 'command': [sys.executable, str(runtime)]})
+
+    def test_04_R1_an_error_event_before_an_exit_with_an_error_is_the_reason(self):
+        failed = self.exited([{'type': 'thread.started', 'thread_id': 't'},
+                              {'type': 'error', 'message': 'The account has reached its limit'}])
+        self.assertEqual((failed['status'], failed['cause'], failed['exit_code']), ('failed', 'exit_error', 3), failed)
+        self.assertEqual(failed['runtime_error'], 'The account has reached its limit')
+        self.assertEqual(failed['reason'],
+                         'Configured runtime exited with an error: The account has reached its limit')
+
+    def test_04_R2_a_failed_turn_is_the_reason_and_the_last_such_event_is_kept(self):
+        failed = self.exited([{'type': 'error', 'message': 'first'},
+                              {'type': 'turn.failed', 'error': {'message': 'the turn failed last'}}])
+        self.assertEqual(failed['runtime_error'], 'the turn failed last')
+        self.assertEqual(failed['reason'], 'Configured runtime exited with an error: the turn failed last')
+        failed = self.exited([{'type': 'turn.failed', 'error': {'message': 'the turn failed first'}},
+                              {'type': 'error', 'message': 'then the session'}])
+        self.assertEqual(failed['runtime_error'], 'then the session')
+
+    def test_04_R3_a_long_message_with_line_breaks_arrives_as_one_bounded_line(self):
+        failed = self.exited([{'type': 'error', 'message': 'limit  reached\r\n\tretry later\n' + 'x' * 10000}])
+        self.assertEqual(failed['runtime_error'], ('limit reached retry later ' + 'x' * 10000)[:500])
+        self.assertNotIn('\n', failed['reason'])
+
+    def test_04_R4_an_exit_with_an_error_and_no_such_event_keeps_the_reason_as_it_was(self):
+        for events in ([], [{'type': 'error'}, {'type': 'error', 'message': 7}, {'type': 'turn.failed', 'error': 'x'},
+                            {'type': ['error'], 'message': 'a type that is no name'}, {'type': 'error', 'message': ' \n'},
+                            {'type': 'item.completed', 'item': {'type': 'error', 'message': 'an item, no event'}}]):
+            with self.subTest(events=len(events)):
+                failed = self.exited(events)
+                self.assertIsNone(failed['runtime_error'])
+                self.assertEqual(failed['reason'], 'Configured runtime exited with an error; inspect retained stderr')
+
+    def test_04_R5_the_run_stops_for_the_host_with_the_runtimes_reason(self):
+        from generative_driver.configurator import _outcome
+        failed = self.exited([{'type': 'error', 'message': 'limit reached'}])
+        outcome = _outcome('probe', failed, {}, uncertain=False, repairs=0, max_repairs=2)
+        self.assertEqual((outcome.kind, outcome.category, outcome.reason),
+                         ('stop', 'host', 'Configured runtime exited with an error: limit reached'))
+        # A runtime that states an error and exits cleanly did not exit with an error: nothing is decided from it.
+        stated = self.exited([{'type': 'error', 'message': 'limit reached'}], code=0)
+        self.assertEqual((stated['cause'], stated['runtime_error']), ('no_report', 'limit reached'), stated)
+
     def test_codex_scoped_approval_is_explicit_and_only_for_assigned_tools(self):
         from generative_driver.agents import StageRequest, execute
         with tempfile.TemporaryDirectory() as root:

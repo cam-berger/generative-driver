@@ -1,6 +1,6 @@
 # The runtime's own reason
 
-Status: ready-for-agent
+Status: resolved
 
 Seams: agents (`execute`).
 
@@ -17,3 +17,12 @@ runtime was at hand.
 - R3. A long message with line breaks arrives as one line of at most 500 characters.
 - R4. An exit with an error and no such event keeps the reason as it was.
 - R5. The run stops with that reason and category `host`.
+
+## Done
+
+`agents.execute` keeps `runtime_error` (in `handle_stdout_line`) and gives it as the reason of an exit with an error;
+`tests/test_agents.py`. The run's stop carries the reason unchanged (`configurator._runtime_stop`), and the worker's
+record under `reports` keeps `runtime_error` beside `cause`.
+
+Left: the two event shapes are not confirmed against a real runtime's event file. An event of another shape changes
+nothing: the reason is then the one from before.

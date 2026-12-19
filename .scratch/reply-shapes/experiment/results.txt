@@ -1,0 +1,73 @@
+### Reproduction of the two gaps, generative-driver main 2e149be, 2026-12-19T14:17Z
+### Scripted simulation only: the kit's own engine, stream adapter, qualifier and behaviour check over simulated devices (sim.py).
+### No model run, no emulated firmware, no physical device. The drivers are my reconstruction of what the run report describes.
+
+## 1. MB-1 shape: write and read of one register, accepted and refused (mb1.py)
+validate: {'ok': True, 'defects': [], 'checks_run': ['interface-model/8']}
+write_fixed  {"address": 2, "value": 42}      ok=True  answer=accepts  err=None             last_rx=01060002002aa9d5   outputs={}
+write_fixed  {"address": 20, "value": 42}     ok=False answer=None     err=timeout          last_rx=018602c3a1         outputs={}
+write_split  {"address": 2, "value": 42}      ok=True  answer=accepts  err=None             last_rx=2aa9d5             outputs={}
+write_split  {"address": 20, "value": 42}     ok=False answer=rejects  err=execution_error  last_rx=018602c3a1         outputs={}
+read_frame   {"address": 1}                   ok=True  answer=accepts  err=None             last_rx=01030201023815     outputs={'value': 258}
+read_frame   {"address": 20}                  ok=False answer=None     err=framing          last_rx=                   outputs={}
+read_split   {"address": 1}                   ok=True  answer=accepts  err=None             last_rx=3815               outputs={'value': 258}
+read_split   {"address": 20}                  ok=False answer=rejects  err=execution_error  last_rx=018302c0f1         outputs={}
+-- fragmented 1 byte at a time --
+write_split  {"address": 2, "value": 42}      ok=True  answer=accepts  err=None             last_rx=2aa9d5             outputs={}
+write_split  {"address": 20, "value": 42}     ok=False answer=rejects  err=execution_error  last_rx=018602c3a1         outputs={}
+
+## 2. The kit's offline gates on those drivers (mb1_gates.py)
+identify {'status': 'evaluated', 'qualifies': True}
+write_fixed {'status': 'evaluated', 'qualifies': True}
+write_split {'status': 'evaluated', 'qualifies': False}
+read_frame {'status': 'evaluated', 'qualifies': False}
+read_split {'status': 'evaluated', 'qualifies': False}
+"identify [BINARY]: QUALIFIES; positives 7/7, faults rejected 4/4, stable outputs True, guard gaps: none\nwrite_fixed [BINARY]: QUALIFIES; positives 7/7, faults rejected 8/8, stable outputs True, guard gaps: none\nwrite_split [BINARY]: FAILS; positives 0/7, faults rejected 8/8, stable outputs True, 
+behaviour ok: False
+ defect: wf.bad | the row says the firmware rejects, but with the row's replies the driver fails otherwise (timeout: serial response deadline expired). A rejection is a reply the step's reject_line_prefix or reject_prefix_hex names; silence is no r
+ defect: ws.ok | the row says the firmware accepts, but with the row's replies the driver reports silence. A rejection is a reply the step's reject_line_prefix or reject_prefix_hex names; silence is no reply before the deadline
+ defect: rf.bad | the row says the firmware rejects, but with the row's replies the driver fails otherwise (framing: reply does not begin with the declared sync bytes). A rejection is a reply the step's reject_line_prefix or reject_prefix_hex names
+ defect: rs.ok | the row says the firmware accepts, but with the row's replies the driver reports silence. A rejection is a reply the step's reject_line_prefix or reject_prefix_hex names; silence is no reply before the deadline
+ row identify.ok implemented: True
+ row wf.bad implemented: False
+ row wf.ok implemented: True
+ row ws.bad implemented: True
+ row ws.ok implemented: False
+ row rf.bad implemented: False
+ row rf.ok implemented: True
+ row rs.bad implemented: True
+ row rs.ok implemented: False
+
+## 3. SH-1 shape: a console that echoes and ends at a prompt with no line end (sh1.py)
+validate: {'ok': True, 'defects': [], 'checks_run': ['interface-model/8']}
+identify         {}             ok=True  answer=accepts  err=None             msg=                                             last_rx=b'SH1 console v2\r\n> '                                      out={'banner': 'SH1 console v2'}
+stat_lines       {}             ok=False answer=None     err=timeout          msg=serial response deadline expired             last_rx=b'stat\r\nlevel=40\r\n> '                                    out={}
+stat_until       {}             ok=False answer=None     err=execution_error  msg=response expectation mismatch                last_rx=b'stat\r\nlevel=40\r\n> '                                    out={}
+stat_split       {}             ok=True  answer=accepts  err=None             msg=                                             last_rx=b'level=40\r\n> '                                            out={'level': 40.0}
+set_level_split  {"level": 7}   ok=True  answer=accepts  err=None             msg=                                             last_rx=b'OK\r\n> '                                                  out={}
+set_level_split  {"level": 42}  ok=False answer=None     err=execution_error  msg=response expectation mismatch                last_rx=b'\nOK\r\n> '                                                out={}
+set_level_split  {"level": 100} ok=False answer=None     err=execution_error  msg=response expectation mismatch                last_rx=b'\r\nOK\r\n> '                                              out={}
+quote_split      {}             ok=True  answer=accepts  err=None             msg=                                             last_rx=b'usage: quote <text> '                                      out={'text': 'usage: quote <text> '}
+
+-- the kit's qualifier on the workaround --
+identify [BINARY]: FAILS; positives 0/7, faults rejected 4/4, stable outputs True, guard gaps: none
+stat_lines: uncovered (no replies supplied for this operation or its identity)
+stat_until: uncovered (no replies supplied for this operation or its identity)
+stat_split [BINARY]: FAILS; positives 0/7, faults rejected 4/8, stable outputs True, guard gaps: operation:unrelated, operation:truncated, operation:timeout, operation:disconnect
+set_level_split: uncovered (no replies supplied for this operation or its identity)
+quote_split: uncovered (no replies supplied for this operation or its identity)
+all supplied operations qualify: False
+-- same, with the whole reply given to the step that transmits --
+identify [BINARY]: FAILS; positives 0/7, faults rejected 4/4, stable outputs True, guard gaps: none
+stat_lines: uncovered (no replies supplied for this operation or its identity)
+stat_until: uncovered (no replies supplied for this operation or its identity)
+stat_split [BINARY]: FAILS; positives 0/7, faults rejected 4/8, stable outputs True, guard gaps: operation:unrelated, operation:truncated, operation:timeout, operation:disconnect
+set_level_split: uncovered (no replies supplied for this operation or its identity)
+quote_split: uncovered (no replies supplied for this operation or its identity)
+all supplied operations qualify: False
+-- prompt given as a reply line (interface-replies/1 ends every line with a newline) --
+{'engine_ok': False, 'consumed': False, 'error': {'code': 'timeout', 'message': 'serial response deadline expired', 'fault': 'host'}}
+
+## 4. The prompt bytes inside a reply (sh1b.py)
+True 'usage: quote <text> '
+device sent after the echo: b'usage: quote <text> [n]\r\nprints text n times\r\n> '

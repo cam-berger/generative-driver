@@ -2,6 +2,12 @@
 
 Status: Proposed, 2026-12-10.
 
+Note, 2026-12-19: [ADR 0018](0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md) added a receive of
+several frames (`frames`, `interface-model/9`), so a model without a profile can now state an exception reply and
+receive it as the answer `rejects`: the second row of the table below describes `interface-model/7` and 8. The other
+rows stand, and so does every decision here. The `echo` of ADR 0018 is the firmware's echo of a request; the local
+echo of an RS-485 adapter stays with the binding (decision 4).
+
 The kit was built for devices whose protocol is the unknown. On a Modbus RTU device the protocol is published and
 identical on every device. The unknown is the **register map**: which addresses exist, in which of four tables, with
 what type, word order, scale, unit, access and side effect. `interface-model/7` has a worker restate the standard's

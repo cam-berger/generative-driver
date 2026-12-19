@@ -5398,7 +5398,9 @@ class ConfiguratorTests(unittest.TestCase):
             fake = root / 'record_prompt.py'
             # The first worker records its prompt and waits so the operator can stop the run; later workers
             # record and exit without a report, which leaves notes rather than stopping the run.
+            # Asked for its version it is no worker: it records nothing.
             fake.write_text('import sys,pathlib,time\n'
+                            'if sys.argv[-1] == "--version": raise SystemExit("a stand-in with no version")\n'
                             'with pathlib.Path(sys.argv[1]).open("a") as f: f.write(sys.stdin.read()+"\\n<end>\\n")\n'
                             'marker=pathlib.Path(sys.argv[2])\n'
                             'if not marker.exists():\n marker.touch(); time.sleep(20)\n')

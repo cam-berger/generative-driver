@@ -19,7 +19,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 
 from .setup import SUPPORTED_EXECUTORS, resolve_executor
-from .agents import StageRequest, execute
+from .agents import StageRequest, execute, reported_version
 from . import debug_probe, device_answers, dispatch_outcome, dispatch_record, run_status, service_log, tool_process
 from .service_log import LOG_NAME, ServiceLog
 # Other modules take `digest`, `IntegrityError` and `equivalence_label` from the configurator, so it keeps these names.
@@ -115,6 +115,40 @@ def stage_options(spec):
             options['device']['development_conditions'] = copy.deepcopy(spec['device']['development_conditions'])
     return {**options, 'revision': spec.get('_revision', 0), 'feedback': spec.get('_feedback'),
             'configured_effects': spec['effects']}
+
+
+class _RuntimeAsked:
+    """A run's worker command asked for `--version` in a thread of its own, beside the first worker the run launches,
+    so that no worker waits for the answer. `record` gets the version and the reason there is none. With no
+    configuration nothing is asked and there is no version."""
+
+    def __init__(self, config, record):
+        self._stop, self._version, self._thread = threading.Event(), None, None
+        if config is not None:
+            self._thread = threading.Thread(target=self._ask, args=(config, record), daemon=True)
+            self._thread.start()
+
+    def _ask(self, config, record):
+        try:
+            version, reason = reported_version(config, self._stop)
+        except OSError as error:
+            version, reason = None, 'The configured command could not be asked for its version: ' + type(error).__name__
+        if not self._stop.is_set():
+            self._version = version
+            record(version, reason)
+
+    def version(self, wait=True):
+        """The version the command reported, or None. The answer is waited for, within the bound the asking has,
+        unless `wait` is false: then a command that has not answered yet has no version."""
+        if self._thread is not None and (wait or not self._thread.is_alive()):
+            self._thread.join()
+        return self._version
+
+    def stop(self):
+        """End an asking that is still going, without an answer."""
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join()
 
 
 def _replay_config(params, config):
@@ -1497,11 +1531,18 @@ class Controller:
             out = self.call('status', {'run_id': run_id})
             spec=json.loads(row['spec'])
             config=spec['executor_config']
+            with self._db() as db:
+                seen = db.execute("SELECT payload FROM events WHERE run_id=? AND kind='runtime.observed' "
+                                  'ORDER BY seq DESC LIMIT 1', (run_id,)).fetchone()
+            seen = json.loads(seen['payload']) if seen else {}
             out.update(scoped_tool_approval=spec.get('scoped_tool_approval'),
                 budget_seconds=spec['budget_seconds'],limits={'max_model_repairs':spec.get('max_revisions',2)},
                 agent={'runtime':spec['executor'],'model':config.get('model'),
                     'provider':config.get('provider') or ('openai' if spec['executor']=='codex' else None),
-                    'version':config.get('version'),'settings':{k:config[k] for k in ('reasoning_effort','max_turns') if k in config}})
+                    # `version` is what the start stated; `version_observed` is what the command last reported.
+                    'version':config.get('version'),'version_observed':seen.get('version'),
+                    'version_reason':seen.get('reason'),
+                    'settings':{k:config[k] for k in ('reasoning_effort','max_turns') if k in config}})
             if 'client_record' in spec:
                 # Given back as the client sent it; the service reads none of it.
                 out['client_record'] = spec['client_record']
@@ -1788,6 +1829,16 @@ class Controller:
             raise ValueError('Run was created under the earlier gated protocol; start a new run')
         return progress
 
+    def _ask_runtime(self, run_id, spec):
+        """The run's Codex command, asked for its version now: the answer becomes the run's `runtime.observed` event.
+        A run on another runtime asks nothing and records nothing."""
+        def record(version, reason):
+            try:
+                self._event(run_id, 'runtime.observed', {'runtime': 'codex', 'version': version, 'reason': reason})
+            except Exception as error:
+                self.log.error(error, step='runtime_version', run_id=run_id)
+        return _RuntimeAsked(spec['executor_config'] if spec['executor'] == 'codex' else None, record)
+
     def _spawn(self, run_id):
         cancel = threading.Event()
         thread = threading.Thread(target=self._run, args=(run_id, cancel), daemon=True)
@@ -1805,7 +1856,7 @@ class Controller:
             raise
 
     def _run(self, run_id, cancel):
-        spec = stage = None
+        spec = stage = asked = None
         run_dir = self.home / 'runs' / run_id
         # This thread runs nothing but this run: what a kit tool catches in its checks is logged with the run.
         running = service_log.here(self.log, run_id)
@@ -1888,6 +1939,9 @@ class Controller:
                 if prepared.get('device_first'):
                     assignment.update(device_first=prepared['device_first'],
                                       effects=prepared['device_first']['effects'])
+                if asked is None:
+                    # Once for each time the run is set going, beside its first worker: the command can change between.
+                    asked = self._ask_runtime(run_id, spec)
                 began = time.time()
                 with self._db() as db:
                     self._claim_binding(assignment.get('binding'),run_id,db)
@@ -1927,7 +1981,7 @@ class Controller:
                         from . import interpret_tasks
                         ran = interpret_tasks.run(prepared['tasks'], launch=lambda task, where, words: self._task(
                             run_id, assignment, task, where, words, row['created'] + spec['budget_seconds'],
-                            spec['executor_config'], cancel))
+                            spec['executor_config'], cancel, asked))
                         prepared['interpretation'] = ran['interpretation']
                         result = ran.get('result')
                     if ran is None or ran.get('fallback'):
@@ -1939,6 +1993,7 @@ class Controller:
                             approve_scoped_tools=spec.get('scoped_tool_approval') in ('emulator','bound-device'),
                             on_event=lambda event: self._stage_workers.printed(run_id)),
                             spec['executor_config'], cancel)
+                        result = {**result, 'runtime_version': asked.version(wait=not cancel.is_set())}
                 finally:
                     self._stage_workers.ended(run_id)
                 record = {'assignment_id': attempt, 'stage': stage, 'revision':revision,'workspace': str(workspace),
@@ -2061,6 +2116,8 @@ class Controller:
             self._state(run_id, 'failed' if category == 'host' else 'blocked', type(exc).__name__ + ': ' + str(exc),
                         outcome_category=category)
         finally:
+            if asked is not None:
+                asked.stop()
             try:
                 if spec:
                     try:
@@ -2469,7 +2526,7 @@ class Controller:
                 **({'undocumented': undocumented} if undocumented else {})}
         return self._generated_reuse(prepared) if stage == 'reuse' else prepared
 
-    def _task(self, run_id, assignment, task, workspace, prompt, deadline, config, cancel):
+    def _task(self, run_id, assignment, task, workspace, prompt, deadline, config, cancel, asked):
         """The runtime result of one interpret task's fresh worker, recorded under the stage attempt's one assignment:
         an event when it starts and when it ends, a reports row of its own and, while it runs, `status.worker.task`
         (06-B10). The worker is bounded by the run's budget (`deadline`) and stopped by a cancel as a stage worker
@@ -2482,6 +2539,7 @@ class Controller:
                                           budget_seconds=max(0.01, deadline - time.time()), report_required=False,
                                           allowed_tools=[], on_event=lambda event: self._stage_workers.printed(run_id)),
                              config, cancel)
+            result = {**result, 'runtime_version': asked.version(wait=not cancel.is_set())}
         finally:
             self._stage_workers.task(run_id, None)
         record = {'assignment_id': assignment['id'], 'stage': assignment['stage'], 'revision': assignment['revision'],

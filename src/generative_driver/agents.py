@@ -247,12 +247,23 @@ def codex_identity(config):
     return {'path': path, 'version': version, 'reason': reason}
 
 
-def _reported_version(command, config):
+def reported_version(config, stop=None):
+    """The version the configured Codex command reports now and None, or None and the reason it reported none.
+
+    Setting `stop`, a `threading.Event`, ends the asking early, as running out of time does."""
+    try:
+        command = _command(config)
+    except ValueError as error:
+        return None, 'No version was asked: ' + str(error)
+    return _reported_version(command, config, stop)
+
+
+def _reported_version(command, config, stop=None):
     """The version `command` reports for `--version` and None, or None and the reason it reported none.
 
     It is asked as a worker is launched, with the same environment, but where it can change nothing: it gets no input
-    and a new empty directory, removed afterwards. One that has not exited after `VERSION_ANSWER_SECONDS` is stopped
-    with its child processes."""
+    and a new empty directory, removed afterwards. One that has not exited after `VERSION_ANSWER_SECONDS`, or when
+    `stop` is set, is stopped with its child processes."""
     with tempfile.TemporaryDirectory(prefix='generative-driver-doctor-') as empty:
         try:
             proc = subprocess.Popen([*command, '--version'], cwd=empty, env=_environment(config),
@@ -261,12 +272,20 @@ def _reported_version(command, config):
         except OSError as error:
             return None, f'Cannot start the configured Codex command: {error}'
         with proc:
-            try:
-                answers = proc.communicate(timeout=VERSION_ANSWER_SECONDS)
-            except subprocess.TimeoutExpired:
-                _terminate(proc)
-                return None, ('The configured command gave no answer to `--version` in time and was stopped after '
-                              f'{VERSION_ANSWER_SECONDS} seconds.')
+            until = time.monotonic() + VERSION_ANSWER_SECONDS
+            while True:
+                try:
+                    # Collecting the output may be taken up again after its time ran out.
+                    answers = proc.communicate(timeout=max(0, until - time.monotonic()) if stop is None else .05)
+                    break
+                except subprocess.TimeoutExpired:
+                    if stop is not None and stop.is_set():
+                        _terminate(proc)
+                        return None, 'The asking was stopped before the configured command answered `--version`.'
+                    if time.monotonic() >= until:
+                        _terminate(proc)
+                        return None, ('The configured command gave no answer to `--version` in time and was stopped '
+                                      f'after {VERSION_ANSWER_SECONDS} seconds.')
     first, other = ((text.splitlines() or [''])[0].strip() for text in answers)
     version = first.removeprefix('codex-cli ').strip() if first.startswith('codex-cli ') else ''
     if proc.returncode == 0 and version:
@@ -285,6 +304,8 @@ def execute(request, config, cancel_event=None, on_event=None):
 
     A result that is not completed names its `cause`: runtime_unavailable, run_budget, cancelled,
     exit_error, output_limit, no_report or invalid_report.
+
+    No version of the runtime is in the result: whoever launches workers asks the command (`reported_version`).
 
     `runtime_error` is the message of the runtime's last `error` or `turn.failed` event, as one line of at most
     500 characters, or None. An exit with an error gives it as the reason. Nothing is decided from its words."""
@@ -312,7 +333,7 @@ def execute(request, config, cancel_event=None, on_event=None):
     work = Path(request.workspace).resolve()
     transcript = work / '_agent_events.jsonl'
     stderr_path = work / '_agent_stderr.txt'
-    result = {'runtime': runtime, 'runtime_version':config.get('version'),
+    result = {'runtime': runtime,
               'provider': config.get('provider') or ('openai' if runtime=='codex' else None), 'model': config.get('model'),
               'settings': {k: config[k] for k in ('reasoning_effort', 'max_turns') if k in config},
               'report': None, 'usage': None, 'runtime_error': None, 'transcript': str(transcript),

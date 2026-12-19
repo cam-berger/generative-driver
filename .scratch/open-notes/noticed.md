@@ -68,8 +68,6 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   `schema_document`, which is always `INTERFACE_MODEL.md`. (package-format)
 - `_windows_worker.py:56`: the Windows launch wrapper reports only the message of a launch that failed; the service's
   log gets no traceback for it. (kit-fixes)
-- `agents.py:277`: a run's `runtime_version` is read from `config.get('version')`, and so is the executor's version at
-  `configurator.py:1504`. `configure` never writes that key, so no run records its runtime's version. (kit-fixes)
 - `agents.py:398`: a line a worker writes to standard error is saved but not passed on as an event, so
   `status.worker` shows no sign of life for a worker that writes only there. (kit-fixes)
 - `cli.py:83`: `setup` prints a raw traceback when the output folder holds something it did not generate

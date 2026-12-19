@@ -18,7 +18,7 @@ import math
 import struct
 
 from . import checks, meanings
-from .engine import ModelError, _FORMATS, _LENGTH_FORMATS, _arguments, _encode, validate_model
+from .engine import ModelError, _FORMATS, _LENGTH_FORMATS, _accepted_frames, _arguments, _encode, validate_model
 from .qualify import ScriptedStream, _exchange_steps, _execute, _receive_bound, _script, default_parameters
 
 SCHEMA = 'interface-behaviour/1'
@@ -357,7 +357,8 @@ def _replies(model, operation, row, where, tested):
                   and (bool(reply['hex']) == (_receive_bound(step['rx']) > 0) if usb else bool(reply['hex'])), loc,
                   'a binary reply is {"hex": "<hexadecimal bytes>"}')
         else:
-            _need(not usb and step['rx']['mode'] != 'frame' and type(reply) is list and 1 <= len(reply) <= 4096
+            _need(not usb and step['rx']['mode'] not in ('frame', 'frames') and type(reply) is list
+                  and 1 <= len(reply) <= 4096
                   and all(type(line) is str and line.isascii() and '\n' not in line and '\r' not in line
                           for line in reply), loc,
                   'a reply is a nonempty list of ASCII lines without terminators, or {"hex": ...} for bytes')
@@ -622,11 +623,41 @@ def _other_tasks(model):
     return defects, inconclusive
 
 
+def _unlisted_rejections(model, listed):
+    """A defect for each rejection frame of a `frames` receive that no listed `rejects` row of its operation replies
+    with at that step. A rejection frame says the firmware can refuse the request, and the table says when
+    (docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md, decision 7)."""
+    defects = []
+    for name, rows in listed.items():
+        exchange = -1
+        for index, step in enumerate(model['operations'][name]['steps']):
+            if step['op'] not in ('exchange', 'usb_control'):
+                continue
+            exchange += 1
+            if step['rx']['mode'] != 'frames':
+                continue
+            specs = checks.frames_spec(step['rx'])
+            replied = set(_accepted_frames(specs, step['expect']))
+            for row in rows:
+                steps = row['replies']['steps']
+                if row['answer'] == 'rejects' and len(steps) == exchange + 1 and type(steps[-1]) is dict:
+                    try:
+                        replied.add(checks.select_frame(bytes.fromhex(steps[-1]['hex']), specs)[0])
+                    except checks.FrameError:
+                        pass
+            defects += [{'where': f'operations.{name}.steps.{index}.rx.frames.{frame}',
+                         'what': f"no rejects row replies with this rejection frame (sync {spec['sync'].hex()}). "
+                                 'List the condition under which the firmware sends it, or remove the frame'}
+                        for frame, spec in enumerate(specs) if frame not in replied]
+    return defects
+
+
 def behaviour_check(model, table):
     """Check a behaviour table against its model, offline: `{ok, defects, rows}`.
 
-    - Listed: the table is valid and every operation of the model has a row. Each defect is `{where, what}`, with
-      the `row` id when it has one.
+    - Listed: the table is valid, every operation of the model has a row, and every rejection frame of a `frames`
+      receive is the reply of a `rejects` row that ends at its step. Each defect is `{where, what}`, with the `row`
+      id when it has one.
     - Implemented: each listed row's `replies`, run through the model's own engine over the scripted device that
       qualification uses, give the row's answer and are read whole. `rows` holds
       `{id, operation, answer, implemented}` for each listed row, in order, with a `reason` when it is not
@@ -685,6 +716,7 @@ def behaviour_check(model, table):
                                     'is silent') + ', but ' + entry['reason'] + '. A rejection is a reply the step\'s '
                                     'reject_line_prefix or reject_prefix_hex names; silence is no reply before the '
                                     'deadline'})
+    defects.extend(_unlisted_rejections(model, listed))
     others, inconclusive = _other_tasks(model)
     defects.extend(others)
     return {'ok': not defects, 'defects': defects, 'rows': rows,

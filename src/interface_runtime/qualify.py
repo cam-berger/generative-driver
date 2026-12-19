@@ -5,6 +5,9 @@ complete and in fixed-size fragments, under LF and CRLF framing, and then under 
 Binary replies (interface-replies/2, for frame steps) are delivered the same way under
 one BINARY framing, with faults built from the model's own frame declaration: a corrupted check, a wrong
 sync byte, an impossible length, a truncated frame, an error frame and a well-formed unrelated frame.
+For a `frames` step the faults are built from the frame that the reply is, and each rejection frame the step
+declares is built and must be read whole as the device's rejection
+(docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md, decision 7).
 On a usb channel every reply, control reads included, is one whole transfer through the real USB adapter
 over a scripted device, with faults built from each step's own expectations and receive bound.
 An operation qualifies only when every positive case passes with all reply bytes consumed and
@@ -19,7 +22,7 @@ from collections import deque
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from .engine import execute, validate_model, _encode, _lines
+from .engine import execute, validate_model, _accepted_frames, _encode, _lines
 from . import checks
 from .transports import TransportError, _Stream, _USB
 from . import transports as transport_module
@@ -124,7 +127,7 @@ def validate_replies(model, replies):
                          and len(lines['hex']) % 2 == 0 and all(c in '0123456789abcdefABCDEF' for c in lines['hex']),
                          'a binary reply is {"hex": "<nonempty hexadecimal bytes>"}')
                 continue
-            _require(step['rx']['mode'] != 'frame', 'a frame receive step needs a {"hex": ...} reply')
+            _require(step['rx']['mode'] not in ('frame', 'frames'), 'a frame receive step needs a {"hex": ...} reply')
             _require(type(lines) is list and 1 <= len(lines) <= 4096, 'each reply is a nonempty list of lines')
             for line in lines:
                 _require(type(line) is str and line.isascii() and '\n' not in line and '\r' not in line,
@@ -229,9 +232,47 @@ def _flip(value):
     return value ^ 0xFF if value not in (0x00, 0xFF) else value ^ 0x5A
 
 
+def _frame_of(raw, rx):
+    """The spec of the frame that the reply `raw` is, for a `frame` receive or a `frames` receive whose sync bytes it
+    starts with, else None."""
+    if rx['mode'] == 'frame':
+        return checks.frame_spec(rx)
+    if rx['mode'] != 'frames':
+        return None
+    try:
+        return checks.select_frame(raw, checks.frames_spec(rx))[1]
+    except checks.FrameError:
+        return None
+
+
+def _frame_with_prefix(spec, prefix):
+    """A well-formed frame of `spec` that starts with `prefix`, the rest of its content zero, or None when the
+    frame's shape admits none."""
+    content = prefix[spec['header']:]
+    fixed = spec['add'] - spec['header'] - spec['check_size'] - len(spec['end'])
+    for size in ((fixed,) if spec['size'] == 0 else range(0, spec['max'])):
+        try:
+            frame = checks.build_frame(spec, content + bytes(max(0, size - len(content))))
+        except checks.CheckError:
+            continue
+        if frame.startswith(prefix) and len(frame) <= spec['max']:
+            return frame
+    return None
+
+
 def _reframe(raw, step):
-    """Recompute a frame's check after a content change, so only a content guard can notice it."""
+    """Recompute a frame's check after a content change, so only a content guard can notice it. A `frame` reply is
+    built again from its body. A `frames` reply keeps every byte as changed and takes a new check alone, so a changed
+    sync or length byte stays changed."""
     rx = step['rx']
+    if rx['mode'] == 'frames':
+        spec = _frame_of(raw, rx)
+        if spec is None or not spec['check']:
+            return bytes(raw)
+        stop = len(raw) - len(spec['end']) - spec['check_size']
+        check = spec['check']
+        return (bytes(raw[:stop]) + checks.encode(check['algorithm'], bytes(raw[check['from']:stop]), check['byteorder'])
+                + bytes(raw[stop + spec['check_size']:]))
     if rx['mode'] != 'frame':
         return bytes(raw)
     spec = checks.frame_spec(rx)
@@ -248,7 +289,7 @@ def binary_fault(raw, fault, step):
     """Return (bytes, applicable, note) for one fault against one positive binary reply."""
     raw = bytes(raw)
     rx = step['rx']
-    spec = checks.frame_spec(rx) if rx['mode'] == 'frame' else None
+    spec = _frame_of(raw, rx)
     if fault in ('timeout', 'disconnect'):
         return b'', True, ''
     if fault == 'trailing':
@@ -273,9 +314,12 @@ def binary_fault(raw, fault, step):
         return bytes(changed), True, 'last check byte changed'
     if fault == 'bad_sync':
         changed = bytearray(raw)
-        changed[0] = _flip(changed[0])
-        return bytes(changed), True, 'first sync byte changed'
+        taken = {one['sync'][0] for one in (checks.frames_spec(rx) if rx['mode'] == 'frames' else [spec])}
+        changed[0] = next(value for value in (_flip(raw[0]), *range(256)) if value not in taken)
+        return bytes(changed), True, 'first sync byte changed to one that starts no declared frame'
     if fault == 'bad_length':
+        if spec['size'] == 0:
+            return raw, False, 'frame has a fixed length'
         limit = 1 << (8 * spec['size'])
         value = spec['max'] - spec['add'] + 1
         if not 0 <= value < limit:
@@ -283,20 +327,20 @@ def binary_fault(raw, fault, step):
         changed = bytearray(raw)
         changed[spec['offset']:spec['header']] = value.to_bytes(spec['size'], spec['byteorder'])
         return bytes(changed), True, f'length field set to {value}'
-    if fault == 'error':
+    if fault == 'error' or fault.startswith('error:'):
         rejects = [bytes.fromhex(h) for h in step.get('expect', {}).get('reject_prefix_hex', [])]
         if not rejects:
             return raw, False, 'model declares no reject_prefix_hex error frame'
-        prefix = rejects[0]
-        for size in range(0, spec['max']):
-            body = prefix[spec['header']:] + bytes(max(0, size - len(prefix[spec['header']:])))
-            try:
-                frame = checks.build_frame(spec, body)
-            except checks.CheckError:
-                continue
-            if frame.startswith(prefix) and len(frame) <= spec['max']:
-                return frame, True, 'well-formed frame starting with the model\'s own reject prefix'
-        return raw, False, 'no well-formed frame carries the declared reject prefix'
+        if (rx['mode'] == 'frames') != (fault != 'error'):
+            return raw, False, 'a frames step has one error case for each rejection frame, and only it has'
+        if fault != 'error':
+            # The rejection frame of this index, started by the first entry that names it.
+            spec = checks.frames_spec(rx)[int(fault[len('error:'):])]
+            rejects = [prefix for prefix in rejects if prefix.startswith(spec['sync'])]
+        frame = _frame_with_prefix(spec, rejects[0])
+        if frame is None:
+            return raw, False, 'no well-formed frame carries the declared reject prefix'
+        return frame, True, 'well-formed frame starting with the model\'s own reject prefix'
     if fault.startswith('mutate:'):
         literal = bytes.fromhex(fault[len('mutate:'):])
         if not raw.startswith(literal):
@@ -689,10 +733,10 @@ def run_case(model, replies, operation, parameters, framing, chunk_bytes, fault=
                    if fault_phase == 'identity' else
                    result['identity_verified'] and state['attempted_tx'] == expected_tx[:identity_count + 1])
         case['negative_pass'] = bool(state['fault_applied'] and not result['ok'] and stopped)
-        if fault == 'error':
+        if fault == 'error' or fault.startswith('error:'):
             faulted = identity if fault_phase == 'identity' else operation
             exchanges = _exchange_steps(model['operations'][faulted])
-            if exchanges and exchanges[0]['rx']['mode'] == 'lines':
+            if exchanges and exchanges[0]['rx']['mode'] in ('lines', 'frames'):
                 # A declared device rejection must be received whole, as the device's reply.
                 # Hitting a receive limit rejects bytes too, but does not handle the error reply.
                 entry = result['transcript'][-1] if result['transcript'] else {}
@@ -704,6 +748,18 @@ def run_case(model, replies, operation, parameters, framing, chunk_bytes, fault=
 
 def _binary(model, replies, name):
     return any(type(r) is dict for r in replies['operations'][name]['steps'])
+
+
+def _binary_faults(model, name):
+    """The faults for a binary reply to the first exchange of operation `name`: `BINARY_FAULTS`, with `error`
+    replaced, for a `frames` step, by one case `error:<index>` for each of its rejection frames."""
+    steps = _exchange_steps(model['operations'][name])
+    if not steps or steps[0]['rx']['mode'] != 'frames':
+        return list(BINARY_FAULTS)
+    specs = checks.frames_spec(steps[0]['rx'])
+    accepted = _accepted_frames(specs, steps[0]['expect'])
+    rejections = ['error:' + str(index) for index in range(len(specs)) if index not in accepted]
+    return [fault for listed in BINARY_FAULTS for fault in (rejections if listed == 'error' else [listed])]
 
 
 def _pinned_bytes(model, name):
@@ -750,7 +806,8 @@ def operation_suite(model, replies, name):
             faults = USB_FRAME_FAULTS if framed else USB_FAULTS
             return [(phase, f) for f in faults] + [(phase, 'mutate:' + h) for h in _usb_pinned(model, op_name)]
         if _binary(model, replies, op_name):
-            return [(phase, f) for f in BINARY_FAULTS] + [(phase, 'mutate:' + h) for h in _pinned_bytes(model, op_name)]
+            return ([(phase, f) for f in _binary_faults(model, op_name)]
+                    + [(phase, 'mutate:' + h) for h in _pinned_bytes(model, op_name)])
         return [(phase, f) for f in FAULTS] + [(phase, 'mutate:' + lit) for lit in _pinned_literals(model, op_name)]
     faults = phase_faults('identity', identity)
     if name != identity:

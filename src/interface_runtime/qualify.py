@@ -556,7 +556,7 @@ class ScriptedUSBTransport(_USB):
 class ScriptedSerial:
     """A pyserial-like source: each write releases the next scripted reply, chunk by chunk, and with it the reply of
     each following step that sends nothing. A device sends those without being asked again, and a stream writes
-    nothing for an empty request (.scratch/reply-shapes/spec.md, ticket 01)."""
+    nothing for an empty request (reply-shapes ticket 01)."""
 
     def __init__(self, owner):
         self.owner = owner

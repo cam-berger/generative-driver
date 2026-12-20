@@ -1,5 +1,6 @@
 """Replies of several frames, replies after an echo and replies that end at a prompt, read through the runtime's
-public seams (docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md, .scratch/reply-shapes/spec.md).
+public seams (docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md; reply-shapes tickets 03,
+04, 06 and 08).
 
 The devices are the invented dosing pump and bench shell of `tests/reply_shape_devices.py`, each on a localhost TCP
 socket. No hardware is involved.

@@ -2,7 +2,8 @@
 
 Finished Runs and workstreams whose files have left the tree. Each entry says what was built, where it landed, the
 decisions of the user it recorded and what it left open. The full text of every removed file stays in Git history:
-`git show e8f30b7:<path>` for everything removed on 2026-12-10. Code and tests cite these entries by name, such as
+`git show e8f30b7:<path>` for everything removed on 2026-12-10, and the commits of pull request 64, the last of
+them `17c1cff`, for reply-shapes and run-faults. Code and tests cite these entries by name, such as
 "pilot-20261127 ticket 02, part E". Findings noticed during this work and still open are in
 [open-notes/noticed.md](open-notes/noticed.md).
 
@@ -122,6 +123,74 @@ the dashboard shows the counts (H1 to H4). The verdict is unchanged; ticket 02 s
 
 Half resolved. The `ResourceWarning` from `probe.py` went with the register model family (`c0d4181`). The
 `ConnectionResetError` tracebacks of `tests/test_device_sessions.py` remain and are now an open note.
+
+### reply-shapes, tickets 01 to 10
+
+[PR 64](https://github.com/cam-berger/generative-driver/pull/64). Built
+[ADR 0018](../docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md) as `interface-model/9`, with 8
+and 7 still read. The owner approved the specification on 2026-12-19 with each choice as recommended. Two device types
+of the owner's firmware benchmark had failed at `2e149be` for a reason in the kit; the
+[experiment](reply-shapes/experiment/README.md) keeps the scripts and their recorded output. Evidence is scripted
+only, on two invented devices (`tests/reply_shape_devices.py`). Removed 2026-12-20, from `.scratch/reply-shapes/`.
+
+- 01, the scripted device of the qualifier and the behaviour check answers a step that sends nothing (Q1).
+- 02, ADR 0018, the amendment to ADR 0010 and the notes in ADRs 0015 and 0017.
+- 03, the tag: a model that names 8 or 7 and uses an addition is refused by the addition's name (T1).
+- 04 and 05, `frames`: a receive of 1 to 8 frames told apart by `sync_hex`, an integer `length`, also on `frame`,
+  `match`, and `frame` in the transcript. The qualifier builds `corrupt_check`, `bad_length`, `bad_sync` and one
+  `error:<i>` for each frame a `reject_prefix_hex` entry names; the behaviour check wants a `rejects` row for every
+  rejection frame (F1 to F9).
+- 06 and 07, `echo` on an exchange: read first and compared (`echo_mismatch`), kept as `echo_bytes` and `echo_hex`,
+  checked again on replay; a reply states it under `interface-replies/3`, and the qualifier's `echo_changed` and
+  `echo_missing` must fail (E1 to E5).
+- 08, `prompt` as the `end` of a `lines` receive (P1 to P3).
+- 09, the manual states each addition under its tag (M1). 10, one run through the service on each device ends
+  equivalent (R1).
+
+Built beside the approved specification, each for the owner to confirm: `match` on `frames` was named there and not
+designed; an echo that arrived before a timeout is read as silence; "prompt bytes inside a line do not end the read"
+is a test of the reader, not a case built for each model; a reply may state an echo for a step that declares none;
+`echo_changed` changes the echo's first byte; `error:<i>` is built for the accepted frame too and fails where no
+well-formed frame starts with the entry.
+
+Left open: a read that is data alone fails the qualifier's `unrelated` case in a `frames` receive as in a `frame`
+receive ([modbus-rtu](modbus-rtu/spec.md) ticket 03, the owner's choice). A `silent` row replays as no byte at all,
+so a row cannot state an echo that silence follows. Unsupported, and said so in the manual: an echo with line editing,
+a reply that only silence ends, a reply line that starts with the prompt, an accepted console reply that is the prompt
+alone, a sync that depends on an argument, unsolicited lines.
+
+### run-faults, tickets 01 to 06
+
+[PR 64](https://github.com/cam-berger/generative-driver/pull/64). Six faults of the kit that a run of the owner's
+firmware benchmark showed at `2e149be`. The owner approved the six fixes on 2026-12-19 ("Approve 6 fixes"), after
+asking that each be stated for a physical device: 01, 03, 04, 05 and 06 are on the path of a run on an operator's
+binding, which a physical device takes, and 02 is on a supplied run only, where the mapping file exists. No ADR.
+Evidence is scripted, on invented devices and scripted workers; the real-Ghidra jobs also run L1 against Ghidra 12.2.
+Removed 2026-12-20, from `.scratch/run-faults/`.
+
+The rule each fix keeps: it is worded without a device, type or task of the benchmark; its failing test is built
+from an invented device or a scripted worker; it gives a worker only what the kit observed itself, never an expected
+value; and it changes what the kit can check or report, never what a worker is told to conclude.
+
+- 01, a tool input that does not exist is refused by its argument's name before the tool runs (`toolkit._INPUTS`;
+  I1 to I3).
+- 02, the check of a capability mapping says where the file's bytes fail: the offset of the first byte that is not
+  UTF-8, a byte order mark, the line and column of text that is not JSON (`capabilities.read_mapping`; M1 to M4).
+- 03, `ghidra_run.py` refuses, before Ghidra is launched, a language id that no `.ldefs` file the launch can load
+  lists, and names the ids it has for that processor. The files are those under the installation's `Ghidra` and `GPL`
+  folders and the workspace's settings, read as XML. Nothing is refused when one cannot be read, or when the
+  installation's `support/launch.properties` names `ghidra.external.modules` (L1 to L8).
+- 04, the runtime's own message is the reason of an exit with an error, as `runtime_error`; the cause stays
+  `exit_error` and the category `host` (R1 to R5).
+- 05, a run asks its Codex command for `--version` beside its first worker each time it is set going; the answer is
+  a `runtime.observed` event, `agent.version_observed` and `version_reason` in `result`, and each worker result's
+  `runtime_version` (`docs/client-interface.md`; V1 to V8).
+- 06, an interpretation that leaves no `model.json` is a difference of source `model_contract` and starts a repair
+  while repairs remain (`configurator.absent_model`; A1 to A7).
+
+Left open, each waiting for the owner: the operator's statement of authority over the firmware, the repair of an
+invalid mapping file by a second probe, raw images that are not Cortex-M, and the switch that turns sub-agents off.
+What the six fixes themselves leave is in the open notes.
 
 ## Removed earlier
 

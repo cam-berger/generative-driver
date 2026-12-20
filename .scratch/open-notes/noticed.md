@@ -70,6 +70,13 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   log gets no traceback for it. (kit-fixes)
 - `agents.py:398`: a line a worker writes to standard error is saved but not passed on as an event, so
   `status.worker` shows no sign of life for a worker that writes only there. (kit-fixes)
+- `agents.py:250`, `reported_version`: a run launches its configured command once more with `--version`, beside its
+  first worker each time it is set going. A command that is not the Codex CLI may not expect that launch. A worker
+  that ends before the answer has its result wait for it, at most 10 seconds, and a command that changes while a run
+  is going is seen only at the next resume. (run-faults)
+- `agents.py:403`: the two event shapes from which a runtime's own reason is kept (`error` with `message`,
+  `turn.failed` with `error.message`) are from third-party references of `codex exec --json`; no event file of a
+  real runtime was at hand. An event of another shape changes nothing. Not re-checked. (run-faults)
 - `cli.py:83`: `setup` prints a raw traceback when the output folder holds something it did not generate
   (`ValueError`). A one-line message would tell the user what to do. (kit-fixes)
 - `client.py:290`: on macOS the service socket is `<temporary directory>/gd-<20 hex>/owner.sock`. With a temporary
@@ -121,6 +128,13 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   read of its worker may still run in a child of the stopped configurator. Decision 3 of ADR 0011 widened this to a
   run granted `write` or `actuate` with no pending effect. The reviewer named it as worth the owner's eye. Not
   re-checked. (dispatch-outcome)
+- `configurator.py:401`, `absent_model`: the context file of a repair that starts from an attempt with no model still
+  speaks of correcting the latest candidate; the defect entry is what says the model is missing. A device-first
+  interpretation that leaves no model reads the device again on its repair, read-only as before. (run-faults)
+- `configurator.py`: the gateway reads a package's manifest before it dispatches `emit_test_live`, and a folder with
+  no manifest lets a `FileNotFoundError` through to the caller and the log (`tests/test_service_log.py`, 04-B1, uses
+  it as its example of a full entry). The refusal of an absent input by its argument's name is the toolkit's and does
+  not reach it. (run-faults)
 - `daemon.py:122`: the service logs every refused request, so a client that polls `status` by a `request_id` that
   started no run adds one line to `daemon.log` per poll. (untangle)
 - `daemon.py:125`: a reply that cannot be written as JSON, such as a result that holds NaN, raises `ValueError`, which
@@ -150,6 +164,15 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   folder that holds `NOTICE.md` and `case.json`, so a replay candidate recorded on one system would be refused on the
   other. `client.py:173` sorts the same way. Shown with `PurePosixPath` and `PureWindowsPath`, not run on Windows.
   (untangle)
+- `resources/tools/workspace/ghidra_run.py:168`, `build_env`: the launch keeps Ghidra's settings in the workspace, so
+  a processor extension the operator installed through Ghidra's own extension manager is not loaded by a run. It has
+  to sit under the installation's `Ghidra/Extensions`. Not decided whether that should change. (run-faults)
+- `resources/tools/workspace/ghidra_run.py:393`, `names_external_modules`: the Java property
+  `ghidra.external.modules` is looked for by its name in the installation's `support/launch.properties` only. One
+  that reaches the launch from text that file takes from elsewhere, a `${variable}` the launcher expands (Ghidra
+  12.2) or a file of Java options a line names, is not seen, and an id of such a module is then refused before a
+  launch that would accept it. A `.ldefs` file Ghidra would not load, in a `build` folder or an uninstalled
+  extension, still counts, so its ids are let through to Ghidra. (run-faults)
 - `scripted_worker.py:57`: `_sha256` imports `digest` inside the function, though it comes from the tool's own
   `integrity` module. (untangle)
 - `serve.py`, `serve`: the MCP server cannot be ended by a signal while it reads standard input, so the command ends
@@ -169,6 +192,8 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   stage's JSON files, against one responsibility per file. (untangle)
 - `supplied/capabilities.py:1`: the module has a one-line doc only, because a probe worker gets the file as its rules
   file. `STANDARDS.md` names no exception. (untangle)
+- `supplied/capabilities.py:6`, `read_mapping`: the check now says where a mapping file's bytes fail. Why the file of
+  the benchmark's report failed is not established: the file was not at hand. Not re-checked. (run-faults)
 - `supplied/stages.py:560`: `package-events.jsonl` is opened to append with no encoding, and `docs/client-interface.md`
   names this file for clients to read. (untangle)
 - `tool_process.py:24`: the service looks whether a tool call's limit has passed only every 0.05 seconds, so a tool

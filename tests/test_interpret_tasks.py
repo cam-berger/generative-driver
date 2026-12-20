@@ -233,7 +233,7 @@ class AssemblyTests(TaskCase):
         self.assertNotIn('single', [record['task'] for record in seen(folder)])
 
     def test_06_B8_the_assembled_replies_name_the_format_their_reply_forms_need(self):
-        # An echo before a reply is interface-replies/3 (.scratch/reply-shapes/spec.md, interface 9).
+        # An echo before a reply is interface-replies/3 (reply-shapes ticket 07).
         forms = {'interface-replies/2': {'hex': '543a32312e350a'},
                  'interface-replies/3': {'echo_hex': '540a', 'lines': ['T:21.5']}}
         for index, (tag, reply) in enumerate(forms.items()):

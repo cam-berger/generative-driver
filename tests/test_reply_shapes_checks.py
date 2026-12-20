@@ -1,5 +1,5 @@
 """The offline checks of replies of several frames, replies after an echo and replies that end at a prompt: the
-qualifier and the behaviour check over their scripted device (.scratch/reply-shapes/spec.md, tickets 05, 07 and 08).
+qualifier and the behaviour check over their scripted device (reply-shapes tickets 05, 07 and 08).
 
 The models and predicted replies are those of the invented dosing pump and bench shell of
 `tests/reply_shape_devices.py`. Scripted evidence: no device answers here.

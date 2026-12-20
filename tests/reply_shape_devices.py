@@ -1,4 +1,4 @@
-"""Two invented devices for the reply-shapes tests (.scratch/reply-shapes/spec.md), each on a localhost TCP socket,
+"""Two invented devices for the reply-shapes tests (ADR 0018), each on a localhost TCP socket,
 with the models, predicted replies and behaviour tables that state them. No hardware is involved, and neither device
 is a real product or follows a published protocol.
 

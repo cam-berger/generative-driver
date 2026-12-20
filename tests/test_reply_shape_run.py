@@ -1,6 +1,6 @@
 """One whole run on each stand-in device of `tests/reply_shape_devices.py`, through the service path that
 `generative-driver smoke` checks: a service of its own, a scripted worker in place of Codex, the six stages and the
-final verdict (.scratch/reply-shapes/spec.md, ticket 10).
+final verdict (reply-shapes ticket 10).
 
 The pump's model reads one of several frames and a frame of a fixed length; the shell's reads the echo of each
 request and ends each reply at a prompt. So each run takes what `interface-model/9` added through the configurator's

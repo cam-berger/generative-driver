@@ -1,5 +1,5 @@
 """The scripted device of the qualifier and the behaviour check answers a step that sends nothing
-(.scratch/reply-shapes/spec.md, ticket 01).
+(reply-shapes ticket 01).
 
 A device sends the parts of one reply without being asked again. A driver may read them in two steps, the second with
 an empty `tx`: a made-up valve answers a move with three bytes, then a status byte, or with a three-byte refusal alone.

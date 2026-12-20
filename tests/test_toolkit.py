@@ -784,7 +784,7 @@ print(json.dumps(call_tool('usage_record',json.loads(sys.argv[1]))))
             [defect] = refused["defects"]
             self.assertEqual(defect["where"], "schema", refused)
             self.assertIn("interface-model/2-experimental", defect["what"])
-            self.assertIn("it reads interface-model/8 and interface-model/7", defect["what"])
+            self.assertIn("it reads interface-model/9, interface-model/8 and interface-model/7", defect["what"])
             self.assertEqual({path.relative_to(model).as_posix(): path.read_bytes()
                               for path in sorted(model.rglob("*")) if path.is_file()}, supplied)
 

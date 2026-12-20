@@ -28,7 +28,9 @@ class DashboardTests(unittest.TestCase):
     def scripted_worker(self, root, *, alter_input=False):
         home, ready, release = root / 'owner', root / 'ready', root / 'release'
         script = root / 'scripted_worker.py'
+        # Asked for its version the script is no worker: it touches no marker and alters nothing.
         script.write_text(f'''import json, pathlib, sys, time
+if sys.argv[-1] == '--version': raise SystemExit('a stand-in with no version')
 prompt = sys.stdin.read()
 marker = pathlib.Path({str(root / 'altered')!r})
 if {alter_input!r} and not marker.exists():

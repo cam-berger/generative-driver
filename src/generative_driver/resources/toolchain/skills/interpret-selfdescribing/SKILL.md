@@ -1,11 +1,11 @@
 ---
 name: interpret-selfdescribing
-description: Derive and qualify an executable interface model (interface-model/8) with the meaning of each operation from USB descriptors and any supplied protocol specification or vendor client source. Use when the workspace holds descriptor.json from the self-description rung.
+description: Derive and qualify an executable interface model (interface-model/9) with the meaning of each operation from USB descriptors and any supplied protocol specification or vendor client source. Use when the workspace holds descriptor.json from the self-description rung.
 ---
 
 # Interpret USB self-description
 
-Produce `model.json` (`interface-model/8`), `replies.json`, `behaviour.json` (`interface-behaviour/1`) and `NOTES.md` using `INTERFACE_MODEL.md`.
+Produce `model.json` (`interface-model/9`), `replies.json`, `behaviour.json` (`interface-behaviour/1`) and `NOTES.md` using `INTERFACE_MODEL.md`.
 
 ## Evidence
 

@@ -1,7 +1,7 @@
 """Every relative link of the tool's documents resolves.
 
-The tool's documents are the front page, the project's rules and glossary, the notice, the guides and decision
-records under `docs/`, and both copies of the client skill. They are read as UTF-8 text from a Git checkout.
+The tool's documents are the front page, the project's rules and glossary, the notice, the guides, decision
+records and tickets under `docs/`, and both copies of the client skill. They are read as UTF-8 text from a Git checkout.
 """
 import re
 import unittest

@@ -5,6 +5,12 @@ complete and in fixed-size fragments, under LF and CRLF framing, and then under 
 Binary replies (interface-replies/2, for frame steps) are delivered the same way under
 one BINARY framing, with faults built from the model's own frame declaration: a corrupted check, a wrong
 sync byte, an impossible length, a truncated frame, an error frame and a well-formed unrelated frame.
+For a `frames` step the faults are built from the frame that the reply is, and each rejection frame the step
+declares is built and must be read whole as the device's rejection
+(docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md, decision 7).
+A reply may state the echo the device sends before it (interface-replies/3, `echo_hex`): the script sends those
+bytes, never an echo built from the model's own `echo`, and then a changed echo and a missing one must both fail.
+The last entry of a line reply to a step that ends at a `prompt` is the prompt, sent with no line end.
 On a usb channel every reply, control reads included, is one whole transfer through the real USB adapter
 over a scripted device, with faults built from each step's own expectations and receive bound.
 An operation qualifies only when every positive case passes with all reply bytes consumed and
@@ -25,11 +31,12 @@ from .transports import TransportError, _Stream, _USB
 from . import transports as transport_module
 
 REPLIES_SCHEMA = 'interface-replies/1'
-REPLIES_SCHEMAS = ('interface-replies/1', 'interface-replies/2')
+REPLIES_SCHEMAS = ('interface-replies/1', 'interface-replies/2', 'interface-replies/3')
 RESULT_SCHEMA = 'interface-qualification/1'
 CHUNKS = (0, 1, 2, 7, 16, 32, 64)
 FRAMINGS = {'LF': b'\n', 'CRLF': b'\r\n'}
 FAULTS = ('unrelated', 'truncated', 'missing_completion', 'error', 'malformed', 'timeout', 'disconnect')
+ECHO_FAULTS = ('echo_changed', 'echo_missing')
 BINARY_FAULTS = ('unrelated', 'truncated', 'corrupt_check', 'bad_sync', 'bad_length', 'error', 'timeout', 'disconnect')
 BINARY = {'BINARY': b''}
 USB = {'USB': b''}
@@ -52,7 +59,10 @@ def _rejection_lines(step, prefix, newline=b'\n'):
     """Smallest declared error prefix/completion witness, without invented message text, within the step's
     `max_lines` and, ended with `newline`, its `max_bytes`: where a bound leaves no room for a separate completion
     line, the rejection line is the reply. So it is where the step ends its reply at a rejection (`end_on_reject`):
-    the device sends nothing after it."""
+    the device sends nothing after it. A step that ends at a `prompt` gets its rejection line and then the prompt,
+    which the device sends after every reply."""
+    if 'prompt' in step['rx']['end']:
+        return [prefix, step['rx']['end']['prompt']]
     lines = _rejection_witness(step, prefix)[:1 if step['rx'].get('end_on_reject') else step['rx'].get('max_lines', 4096)]
     size = lambda lines: sum(len(line.encode('utf-8')) + len(newline) for line in lines)
     return lines[:1] if size(lines) > step['rx']['max_bytes'] >= size(lines[:1]) else lines
@@ -86,11 +96,23 @@ def _receive_bound(rx):
     return rx['length'] if rx['mode'] == 'exact' else rx['max_bytes']
 
 
+def _is_hex(value):
+    return type(value) is str and len(value) % 2 == 0 and all(c in '0123456789abcdefABCDEF' for c in value)
+
+
+def _echoed(reply):
+    """`(echo, reply)` of one entry of a fixture: the bytes it says the device sends back first, none for an entry
+    with no `echo_hex`, and the reply in its plain form, a list of lines or `{"hex": ...}`."""
+    if type(reply) is not dict or 'echo_hex' not in reply:
+        return b'', reply
+    return bytes.fromhex(reply['echo_hex']), reply['lines'] if 'lines' in reply else {'hex': reply['hex']}
+
+
 def validate_replies(model, replies):
-    """Structural check of an interface-replies/1 or /2 fixture against the model it qualifies."""
+    """Structural check of an interface-replies/1, /2 or /3 fixture against the model it qualifies."""
     _require(type(replies) is dict and replies.get('schema') in REPLIES_SCHEMAS,
-             'expected schema ' + ' or '.join(REPLIES_SCHEMAS))
-    binary = replies['schema'] == 'interface-replies/2'
+             'expected schema ' + ', '.join(REPLIES_SCHEMAS[:-1]) + ' or ' + REPLIES_SCHEMAS[-1])
+    binary = replies['schema'] != 'interface-replies/1'
     usb = model['channel']['type'] == 'usb'
     _require(set(replies) == {'schema', 'operations'}, 'replies must hold schema and operations only')
     operations = replies['operations']
@@ -118,13 +140,25 @@ def validate_replies(model, replies):
                          f'the reply to {name!r} transfer step {index} is {len(lines["hex"]) // 2} bytes, longer than '
                          f'that step\'s receive bound of {bound}; the transfer could never deliver it')
                 continue
+            if type(lines) is dict and 'echo_hex' in lines:
+                _require(replies['schema'] == 'interface-replies/3',
+                         'a reply with echo_hex requires interface-replies/3')
+                _require(set(lines) in ({'echo_hex', 'lines'}, {'echo_hex', 'hex'}) and _is_hex(lines['echo_hex'])
+                         and lines['echo_hex'],
+                         'a reply after an echo is {"echo_hex": "<nonempty hexadecimal bytes>"} with either '
+                         '"lines" or "hex"')
+                lines = _echoed(lines)[1]
+            else:
+                # The echo is a prediction about the device, so the model's own declaration cannot stand in for it.
+                _require('echo' not in step,
+                         f'the reply to {name!r} step {index} needs the echo its step declares: '
+                         '{"echo_hex": "<the echo>", "lines": [...]} or {"echo_hex": "<the echo>", "hex": "..."}')
             if type(lines) is dict:
                 _require(binary, 'hex replies require interface-replies/2')
-                _require(set(lines) == {'hex'} and type(lines['hex']) is str and lines['hex']
-                         and len(lines['hex']) % 2 == 0 and all(c in '0123456789abcdefABCDEF' for c in lines['hex']),
+                _require(set(lines) == {'hex'} and _is_hex(lines['hex']) and lines['hex'],
                          'a binary reply is {"hex": "<nonempty hexadecimal bytes>"}')
                 continue
-            _require(step['rx']['mode'] != 'frame', 'a frame receive step needs a {"hex": ...} reply')
+            _require(step['rx']['mode'] not in ('frame', 'frames'), 'a frame receive step needs a {"hex": ...} reply')
             _require(type(lines) is list and 1 <= len(lines) <= 4096, 'each reply is a nonempty list of lines')
             for line in lines:
                 _require(type(line) is str and line.isascii() and '\n' not in line and '\r' not in line,
@@ -229,9 +263,36 @@ def _flip(value):
     return value ^ 0xFF if value not in (0x00, 0xFF) else value ^ 0x5A
 
 
+def _frame_of(raw, rx):
+    """The spec of the frame that the reply `raw` is, for a `frame` receive or a `frames` receive whose sync bytes it
+    starts with, else None."""
+    if rx['mode'] == 'frame':
+        return checks.frame_spec(rx)
+    if rx['mode'] != 'frames':
+        return None
+    try:
+        return checks.select_frame(raw, checks.frames_spec(rx))[1]
+    except checks.FrameError:
+        return None
+
+
+class _Unbuildable(Exception):
+    """A fault whose reply cannot be built and whose case may not be left out: the case fails, for this reason."""
+
+
 def _reframe(raw, step):
-    """Recompute a frame's check after a content change, so only a content guard can notice it."""
+    """Recompute a frame's check after a content change, so only a content guard can notice it. A `frame` reply is
+    built again from its body. A `frames` reply keeps every byte as changed and takes a new check alone, so a changed
+    sync or length byte stays changed."""
     rx = step['rx']
+    if rx['mode'] == 'frames':
+        spec = _frame_of(raw, rx)
+        if spec is None or not spec['check']:
+            return bytes(raw)
+        stop = len(raw) - len(spec['end']) - spec['check_size']
+        check = spec['check']
+        value = checks.encode(check['algorithm'], bytes(raw[check['from']:stop]), check['byteorder'])
+        return bytes(raw[:stop]) + value + bytes(raw[stop + spec['check_size']:])
     if rx['mode'] != 'frame':
         return bytes(raw)
     spec = checks.frame_spec(rx)
@@ -248,7 +309,7 @@ def binary_fault(raw, fault, step):
     """Return (bytes, applicable, note) for one fault against one positive binary reply."""
     raw = bytes(raw)
     rx = step['rx']
-    spec = checks.frame_spec(rx) if rx['mode'] == 'frame' else None
+    spec = _frame_of(raw, rx)
     if fault in ('timeout', 'disconnect'):
         return b'', True, ''
     if fault == 'trailing':
@@ -273,9 +334,12 @@ def binary_fault(raw, fault, step):
         return bytes(changed), True, 'last check byte changed'
     if fault == 'bad_sync':
         changed = bytearray(raw)
-        changed[0] = _flip(changed[0])
-        return bytes(changed), True, 'first sync byte changed'
+        taken = {one['sync'][0] for one in (checks.frames_spec(rx) if rx['mode'] == 'frames' else [spec])}
+        changed[0] = next(value for value in (_flip(raw[0]), *range(256)) if value not in taken)
+        return bytes(changed), True, 'first sync byte changed to one that starts no declared frame'
     if fault == 'bad_length':
+        if spec['size'] == 0:
+            return raw, False, 'frame has a fixed length'
         limit = 1 << (8 * spec['size'])
         value = spec['max'] - spec['add'] + 1
         if not 0 <= value < limit:
@@ -283,20 +347,24 @@ def binary_fault(raw, fault, step):
         changed = bytearray(raw)
         changed[spec['offset']:spec['header']] = value.to_bytes(spec['size'], spec['byteorder'])
         return bytes(changed), True, f'length field set to {value}'
-    if fault == 'error':
+    if fault == 'error' or fault.startswith('error:'):
         rejects = [bytes.fromhex(h) for h in step.get('expect', {}).get('reject_prefix_hex', [])]
         if not rejects:
             return raw, False, 'model declares no reject_prefix_hex error frame'
-        prefix = rejects[0]
-        for size in range(0, spec['max']):
-            body = prefix[spec['header']:] + bytes(max(0, size - len(prefix[spec['header']:])))
-            try:
-                frame = checks.build_frame(spec, body)
-            except checks.CheckError:
-                continue
-            if frame.startswith(prefix) and len(frame) <= spec['max']:
-                return frame, True, 'well-formed frame starting with the model\'s own reject prefix'
-        return raw, False, 'no well-formed frame carries the declared reject prefix'
+        if (rx['mode'] == 'frames') != (fault != 'error'):
+            return raw, False, 'a frames step has one error case for each rejection frame, and only it has'
+        if fault != 'error':
+            # The rejection frame of this index, started by the first entry that names it.
+            index = int(fault[len('error:'):])
+            spec = checks.frames_spec(rx)[index]
+            rejects = [prefix for prefix in rejects if prefix.startswith(spec['sync'])]
+        frame = checks.frame_starting(spec, rejects[0])
+        if frame is None and fault != 'error':
+            # Each rejection frame must be read as the device's rejection: one the reader could never read fails.
+            raise _Unbuildable(f'no well-formed frame {index} starts with the reject prefix {rejects[0].hex()}')
+        if frame is None:
+            return raw, False, 'no well-formed frame carries the declared reject prefix'
+        return frame, True, 'well-formed frame starting with the model\'s own reject prefix'
     if fault.startswith('mutate:'):
         literal = bytes.fromhex(fault[len('mutate:'):])
         if not raw.startswith(literal):
@@ -486,7 +554,9 @@ class ScriptedUSBTransport(_USB):
 
 
 class ScriptedSerial:
-    """A pyserial-like source: each write releases the next scripted reply, chunk by chunk."""
+    """A pyserial-like source: each write releases the next scripted reply, chunk by chunk, and with it the reply of
+    each following step that sends nothing. A device sends those without being asked again, and a stream writes
+    nothing for an empty request (reply-shapes ticket 01)."""
 
     def __init__(self, owner):
         self.owner = owner
@@ -514,17 +584,20 @@ class ScriptedSerial:
             raise TransportError('unconsumed_reply', 'new request before the prior reply was consumed')
         if owner.cursor >= len(owner.script):
             raise TransportError('unscripted_request', 'request beyond the scripted replies')
-        raw, fault = owner.script[owner.cursor]
-        owner.cursor += 1
-        if fault in ('timeout', 'disconnect'):
-            owner.fault_applied = True
-            self.disconnect = fault == 'disconnect'
-            return len(tx)
-        if fault is not None:
-            owner.fault_applied = True
-        owner.response_bytes += len(raw)
-        size = owner.chunk_bytes or max(1, len(raw))
-        self.queue.extend(raw[i:i + size] for i in range(0, len(raw), size))
+        prompted = True
+        while prompted or (owner.cursor < len(owner.script) and owner.script[owner.cursor][2]):
+            raw, fault, _ = owner.script[owner.cursor]
+            owner.cursor += 1
+            prompted = False
+            if fault in ('timeout', 'disconnect'):
+                owner.fault_applied = True
+                self.disconnect = fault == 'disconnect'
+                break
+            if fault is not None:
+                owner.fault_applied = True
+            owner.response_bytes += len(raw)
+            size = owner.chunk_bytes or max(1, len(raw))
+            self.queue.extend(raw[i:i + size] for i in range(0, len(raw), size))
         return len(tx)
 
     def read(self, size):
@@ -587,10 +660,15 @@ class ScriptedStream:
 
 
 def _script(model, replies, operation, parameters, newline, fault=None, fault_phase=None, declared=False):
-    """(raw bytes, fault) per exchange, identity first; the fault lands on the phase's first exchange. Lines end with
-    `newline`, or with CRLF at a step that declares it when `declared` is set.
-    On a usb channel each entry also says whether the step receives, and a `padded` diagnostic pads every
-    up_to reply to its bound."""
+    """`(script, expected_tx)`: (raw bytes, fault, unprompted) per exchange, identity first, and the requests a run
+    writes. The fault lands on the phase's first exchange. Lines end with `newline`, or with CRLF at a step that
+    declares it when `declared` is set. A reply is `unprompted` when its step sends nothing and is not its
+    operation's first exchange: it follows the reply before it unasked, and no request is expected for it.
+    A reply that states an echo is sent after those bytes; `echo_changed` changes the echo's first byte and
+    `echo_missing` sends the reply alone, and every other fault leaves the echo as predicted. The last entry of a
+    line reply to a step that ends at a `prompt` is sent with no line end.
+    On a usb channel each entry is (raw bytes, fault, receives, framed) instead, and a `padded` diagnostic pads
+    every up_to reply to its bound."""
     identity = model['identity']['operation']
     usb = model['channel']['type'] == 'usb'
     phases = [('identity', identity, {})]
@@ -619,22 +697,37 @@ def _script(model, replies, operation, parameters, newline, fault=None, fault_ph
                         return None, expected_tx
                 script.append((raw, applied, receives, step['rx']['mode'] == 'frame'))
                 continue
-            expected_tx.append(_encode(step['tx'], arguments).hex())
+            tx = _encode(step['tx'], arguments)
+            unprompted = index > 0 and not tx
+            if tx:
+                expected_tx.append(tx.hex())
+            echo, lines = _echoed(lines)
+            in_reply = applied
+            if applied in ECHO_FAULTS:
+                if not echo:
+                    return None, expected_tx
+                echo = bytes([_flip(echo[0])]) + echo[1:] if applied == 'echo_changed' else b''
+                in_reply = None
+            elif applied in ('timeout', 'disconnect'):
+                echo = b''
             if type(lines) is dict:
                 raw = bytes.fromhex(lines['hex'])
-                if applied is not None:
-                    raw, applicable, _ = binary_fault(raw, applied, step)
+                if in_reply is not None:
+                    raw, applicable, _ = binary_fault(raw, in_reply, step)
                     if not applicable:
                         return None, expected_tx
-                script.append((raw, applied))
+                script.append((echo + raw, applied, unprompted))
                 continue
-            if applied is not None:
-                lines, applicable, _ = fault_reply(lines, applied, step, op['outputs'], step.get('capture'), newline)
+            if in_reply is not None:
+                lines, applicable, _ = fault_reply(lines, in_reply, step, op['outputs'], step.get('capture'), newline)
                 if not applicable:
                     return None, expected_tx
             end = b'\r\n' if declared and step['rx'].get('newline') == 'crlf' else newline
-            raw = b'' if applied in ('timeout', 'disconnect') else end.join(s.encode('ascii') for s in lines) + end
-            script.append((raw, applied))
+            sent = [s.encode('ascii') for s in lines]
+            prompted = step['rx']['mode'] == 'lines' and 'prompt' in step['rx']['end']
+            raw = (b'' if applied in ('timeout', 'disconnect') else
+                   end.join(sent) if prompted else end.join(sent) + end)
+            script.append((echo + raw, applied, unprompted))
     return script, expected_tx
 
 
@@ -648,21 +741,24 @@ def _execute(model, operation, parameters, factory):
 
 def run_case(model, replies, operation, parameters, framing, chunk_bytes, fault=None, fault_phase=None):
     newline = FRAMINGS.get(framing, BINARY.get(framing))
-    script, expected_tx = _script(model, replies, operation, parameters, newline, fault, fault_phase)
+    case = {'framing': framing, 'chunk_bytes': chunk_bytes, 'fault': fault, 'fault_phase': fault_phase}
+    try:
+        script, expected_tx = _script(model, replies, operation, parameters, newline, fault, fault_phase)
+    except _Unbuildable as exc:
+        return {**case, 'applicable': True, 'negative_pass': False, 'note': str(exc)}
     if script is None:
-        return {'framing': framing, 'chunk_bytes': chunk_bytes, 'fault': fault, 'fault_phase': fault_phase,
-                'applicable': False, 'note': 'fault not applicable to this reply'}
+        return {**case, 'applicable': False, 'note': 'fault not applicable to this reply'}
     source = ScriptedStream(script, chunk_bytes)
     result = _execute(model, operation, parameters, source)
     state = source.state()
     identity = model['identity']['operation']
-    identity_count = len(_script(model, replies, identity, {}, newline)[1])
+    identity_script, identity_tx = _script(model, replies, identity, {}, newline)
+    identity_count = len(identity_tx)
     consumed = all(state[k] for k in ('script_exhausted', 'serial_exhausted', 'stream_buffer_empty', 'no_tx_while_pending'))
     sequence_ok = state['attempted_tx'] == expected_tx
     outputs = result['outputs']
     nonempty = (bool(outputs) and any(v not in ('', None) for v in outputs.values())) if model['operations'][operation]['effect'] == 'read' else True
-    case = {'framing': framing, 'chunk_bytes': chunk_bytes, 'fault': fault, 'fault_phase': fault_phase,
-            'applicable': True, 'engine_ok': result['ok'], 'sequence_ok': sequence_ok, 'consumed': consumed,
+    case = {**case, 'applicable': True, 'engine_ok': result['ok'], 'sequence_ok': sequence_ok, 'consumed': consumed,
             'nonempty_output': nonempty, 'outputs': outputs, 'error': result.get('error'), 'state': state}
     if fault is None:
         case['positive_pass'] = bool(result['ok'] and sequence_ok and consumed and nonempty)
@@ -678,21 +774,40 @@ def run_case(model, replies, operation, parameters, framing, chunk_bytes, fault=
                    if fault_phase == 'identity' else
                    result['identity_verified'] and state['attempted_tx'] == expected_tx[:identity_count + 1])
         case['negative_pass'] = bool(state['fault_applied'] and not result['ok'] and stopped)
-        if fault == 'error':
+        if fault == 'error' or fault.startswith('error:'):
             faulted = identity if fault_phase == 'identity' else operation
             exchanges = _exchange_steps(model['operations'][faulted])
-            if exchanges and exchanges[0]['rx']['mode'] == 'lines':
+            if exchanges and exchanges[0]['rx']['mode'] in ('lines', 'frames'):
                 # A declared device rejection must be received whole, as the device's reply.
                 # Hitting a receive limit rejects bytes too, but does not handle the error reply.
                 entry = result['transcript'][-1] if result['transcript'] else {}
-                supplied = script[0 if fault_phase == 'identity' else identity_count][0]
+                supplied = script[0 if fault_phase == 'identity' else len(identity_script)][0]
                 case['negative_pass'] = bool(case['negative_pass'] and entry.get('status') == 'completed'
                     and entry.get('device_rejected') is True and entry.get('rx_hex') == supplied.hex())
     return case
 
 
 def _binary(model, replies, name):
-    return any(type(r) is dict for r in replies['operations'][name]['steps'])
+    return any(type(_echoed(r)[1]) is dict for r in replies['operations'][name]['steps'])
+
+
+def _echo_faults(replies, name):
+    """`ECHO_FAULTS` when the reply to the first exchange of operation `name` states an echo, else none."""
+    steps = replies['operations'][name]['steps']
+    return list(ECHO_FAULTS) if steps and _echoed(steps[0])[0] else []
+
+
+def _binary_faults(model, name):
+    """The faults for a binary reply to the first exchange of operation `name`: `BINARY_FAULTS`, with `error`
+    replaced, for a `frames` step, by one case `error:<index>` for each frame that a `reject_prefix_hex` entry
+    names: every rejection frame, and the accepted frame where an entry starts with its sync bytes too."""
+    steps = _exchange_steps(model['operations'][name])
+    if not steps or steps[0]['rx']['mode'] != 'frames':
+        return list(BINARY_FAULTS)
+    rejects = [bytes.fromhex(entry) for entry in steps[0]['expect'].get('reject_prefix_hex', ())]
+    rejections = ['error:' + str(index) for index, spec in enumerate(checks.frames_spec(steps[0]['rx']))
+                  if any(prefix.startswith(spec['sync']) for prefix in rejects)]
+    return [fault for listed in BINARY_FAULTS for fault in (rejections if listed == 'error' else [listed])]
 
 
 def _pinned_bytes(model, name):
@@ -738,9 +853,12 @@ def operation_suite(model, replies, name):
             framed = bool(steps and steps[0]['rx']['mode'] == 'frame')
             faults = USB_FRAME_FAULTS if framed else USB_FAULTS
             return [(phase, f) for f in faults] + [(phase, 'mutate:' + h) for h in _usb_pinned(model, op_name)]
+        echoes = [(phase, f) for f in _echo_faults(replies, op_name)]
         if _binary(model, replies, op_name):
-            return [(phase, f) for f in BINARY_FAULTS] + [(phase, 'mutate:' + h) for h in _pinned_bytes(model, op_name)]
-        return [(phase, f) for f in FAULTS] + [(phase, 'mutate:' + lit) for lit in _pinned_literals(model, op_name)]
+            return ([(phase, f) for f in _binary_faults(model, op_name)] + echoes
+                    + [(phase, 'mutate:' + h) for h in _pinned_bytes(model, op_name)])
+        return ([(phase, f) for f in FAULTS] + echoes
+                + [(phase, 'mutate:' + lit) for lit in _pinned_literals(model, op_name)])
     faults = phase_faults('identity', identity)
     if name != identity:
         faults += phase_faults('operation', name)
@@ -814,7 +932,8 @@ def summary(report):
             passed = sum(c['positive_pass'] for c in variant['positives'])
             applicable = [c for c in variant['negatives'] if c['applicable']]
             rejected = sum(c['negative_pass'] for c in applicable)
-            gaps = ', '.join(variant['guard_gaps']) or 'none'
+            gaps = ', '.join(f"{c['fault_phase']}:{c['fault']}" + (f" ({c['note']})" if 'note' in c else '')
+                             for c in applicable if not c['negative_pass']) or 'none'
             lines.append(f"{name} [{framing}]: {'QUALIFIES' if variant['qualifies'] else 'FAILS'}; positives {passed}/{len(variant['positives'])}, "
                          f"faults rejected {rejected}/{len(applicable)}, stable outputs {variant['outputs_stable_across_chunks']}, guard gaps: {gaps}")
     lines.append('all supplied operations qualify: ' + str(report['all_supplied_qualify']))

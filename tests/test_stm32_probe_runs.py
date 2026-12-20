@@ -587,7 +587,8 @@ class WholeRunTests(ProbeCase):
                                    for path in worker.workspace.rglob('*') if path.is_file())
             seen['image'] = (worker.workspace / 'image.bin').read_bytes()
         self.configure()
-        result = self.run_with({'acquire': acquire, 'interpret': interpret},
+        # No repairs: the scripted interpretation leaves no model, and one attempt is what this test reads.
+        result = self.run_with({'acquire': acquire, 'interpret': interpret}, max_revisions=0,
                                binding={'debug_probe': {**STLINK, 'serial_number': SERIAL_NUMBER}})
         image = stand_in.image(65536)
         sha256 = hashlib.sha256(image).hexdigest()

@@ -77,10 +77,11 @@ name it in `NOTES.md`; the last worker, which sees the whole model, writes it.
 Check it before you finish. In a folder of your own, such as `check/`, write `model.json` with the schema, device and
 channel of `MODEL_FRAME.json`, an `identity` naming the identity operation, that operation (yours if your command
 identifies the device, else the one in `IDENTITY.json`) and yours, with their provenance; `replies.json`
-(`interface-replies/1` for lines, `/2` for binary frames) with the identity operation's replies (from `IDENTITY.json`,
-unless your command identifies the device) beside yours; and run `python3 validate.py check` and
-`python3 qualify.py check check/replies.json`. Fix what they report, and answer the validator's `advice`, which lists
-what is still undocumented. A fragment that does not validate in that model is left out of the assembly.
+(`interface-replies/1` for lines, `/2` for binary frames, `/3` where a reply follows the echo of its request) with the
+identity operation's replies (from `IDENTITY.json`, unless your command identifies the device) beside yours; and run
+`python3 validate.py check` and `python3 qualify.py check check/replies.json`. Fix what they report, and answer the
+validator's `advice`, which lists what is still undocumented. A fragment that does not validate in that model is left
+out of the assembly.
 
 Check your rows the same way: write `check/behaviour.json` (`interface-behaviour/1`) with your `rows` and, unless
 your command identifies the device, one `accepts` row for the identity operation that holds the replies of

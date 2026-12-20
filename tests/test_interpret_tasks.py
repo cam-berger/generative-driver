@@ -150,7 +150,7 @@ class HandlerTests(TaskCase):
         self.assertEqual(len({record['workspace'] for record in handlers} | {r['workspace'] for r in seen(folder)}),
                          len(seen(folder)))
         identify, measure = handlers
-        frame = {'schema': 'interface-model/8', **{key: INVENTORY[key] for key in ('device', 'channel', 'framing')}}
+        frame = {'schema': 'interface-model/9', **{key: INVENTORY[key] for key in ('device', 'channel', 'framing')}}
         for record, command in ((identify, INVENTORY['commands'][1]), (measure, INVENTORY['commands'][0])):
             with self.subTest(command=command['name']):
                 self.assertTrue(KIT | {'MODEL_FRAME.json', 'COMMAND.json', 'CODE.c', 'STRINGS.json', 'HANDLER.md',
@@ -215,7 +215,7 @@ def handed_off(result, revision=None):
     return {path.name: read(path) for path in folder.iterdir() if path.is_file()}
 
 
-ASSEMBLED = {'schema': 'interface-model/8', 'device': {'name': 'DEMO-42'}, 'channel': {'type': 'tcp'},
+ASSEMBLED = {'schema': 'interface-model/9', 'device': {'name': 'DEMO-42'}, 'channel': {'type': 'tcp'},
              'identity': {'operation': 'identify'}, 'operations': {'identify': IDENTIFY, 'measure': MEASURE},
              'provenance': FRAGMENTS['identify']['provenance'] + FRAGMENTS['measure']['provenance']}
 
@@ -231,6 +231,21 @@ class AssemblyTests(TaskCase):
             'identify': {'steps': [['DEMO-42']]}, 'measure': {'steps': [['T:21.5']]}}})
         self.assertEqual(interpretation(result)['mode'], 'tasks')
         self.assertNotIn('single', [record['task'] for record in seen(folder)])
+
+    def test_06_B8_the_assembled_replies_name_the_format_their_reply_forms_need(self):
+        # An echo before a reply is interface-replies/3 (reply-shapes ticket 07).
+        forms = {'interface-replies/2': {'hex': '543a32312e350a'},
+                 'interface-replies/3': {'echo_hex': '540a', 'lines': ['T:21.5']}}
+        for index, (tag, reply) in enumerate(forms.items()):
+            with self.subTest(tag=tag):
+                root = self.root / str(index)
+                fragments = {**FRAGMENTS, 'measure': fragment('measure', MEASURE, reply)}
+                controller, run, _, folder = self.tasks_run({'inventory': INVENTORY, 'fragments': fragments,
+                                                             'single': SINGLE_MODEL}, root=root, home=root / 'home')
+                result = stopped(controller, run)
+                self.assertEqual(result['status'], 'completed', result)
+                self.assertEqual(handed_off(result)['replies.json'], {'schema': tag, 'operations': {
+                    'identify': {'steps': [['DEMO-42']]}, 'measure': {'steps': [reply]}}})
 
     def test_06_B8_a_fragment_that_does_not_validate_on_its_own_or_whose_name_is_taken_is_left_out_with_a_note(self):
         inventory = {**INVENTORY, 'commands': INVENTORY['commands'] + [
@@ -391,7 +406,7 @@ class RepairTests(TaskCase):
         self.assertEqual(handler['DIFFERENCES.json'], MEASURE_DIFF)
         self.assertEqual(handler['IDENTITY.json'], {'operation': 'identify', 'model': IDENTIFY,
                                                     'replies': FRAGMENTS['identify']['replies']})
-        self.assertEqual(handler['MODEL_FRAME.json'], {'schema': 'interface-model/8', 'device': {'name': 'DEMO-42'},
+        self.assertEqual(handler['MODEL_FRAME.json'], {'schema': 'interface-model/9', 'device': {'name': 'DEMO-42'},
                                                        'channel': {'type': 'tcp'}, 'framing': INVENTORY['framing']})
         # The cross-check runs again with the previous final model and every difference.
         check = seen(folder, 'cross-check')[-1]
@@ -482,7 +497,7 @@ WITH_STATUS = {**INVENTORY, 'commands': INVENTORY['commands'] + [STATUS_COMMAND]
 
 def model_of(**operations):
     """The model the configurator assembles from the canned fragments of `operations`, by name."""
-    return {'schema': 'interface-model/8', 'device': {'name': 'DEMO-42'}, 'channel': {'type': 'tcp'},
+    return {'schema': 'interface-model/9', 'device': {'name': 'DEMO-42'}, 'channel': {'type': 'tcp'},
             'identity': {'operation': 'identify'}, 'operations': operations,
             'provenance': [{'item': 'operations.' + name, 'source': 'handler code of ' + name} for name in operations]}
 
@@ -593,10 +608,10 @@ class OneFormatTaskTests(TaskCase):
                                                              'fragments': FRAGMENTS}, root=root, home=root / 'home')
                 result = stopped(controller, run)
                 self.assertEqual(interpretation(result)['mode'], 'tasks', interpretation(result))
-                frame = {'schema': 'interface-model/8', 'device': {'name': 'DEMO-42'}, 'channel': {'type': 'tcp'},
+                frame = {'schema': 'interface-model/9', 'device': {'name': 'DEMO-42'}, 'channel': {'type': 'tcp'},
                          'framing': INVENTORY['framing']}
                 self.assertEqual([record['MODEL_FRAME.json'] for record in seen(folder, 'handler')], [frame, frame])
-                self.assertEqual(handed_off(result)['model.json']['schema'], 'interface-model/8')
+                self.assertEqual(handed_off(result)['model.json']['schema'], 'interface-model/9')
 
     def test_02_B10_no_task_gets_a_contract_guide_a_contract_tool_or_a_contract_file(self):
         from worker_texts import earlier_names, model_document, texts_of

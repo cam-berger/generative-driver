@@ -609,6 +609,46 @@ class DiscrepancyTests(TemporaryDirectoryCase):
                          [('measure', 'sequence', 'no new acquisition')])
 
 
+class MappingBytesTests(StageCase):
+    """Run-faults ticket 02: the check of a capability mapping says where the bytes of the file fail."""
+
+    PREFIX = 'Capability file must contain valid UTF-8 JSON: '
+    NOT_UTF8 = b'{"unit": "\xb0C"}'
+    MARKED = b'\xef\xbb\xbf' + json.dumps(MAPPING).encode()
+    NOT_JSON = b'{"schema": "capabilities/2",\n "tasks": }'
+
+    def read(self, raw):
+        return stage_module(self, 'capabilities').read_mapping(raw)
+
+    def test_02_M1_bytes_that_are_not_utf8_are_refused_with_the_offset_of_the_first(self):
+        self.assertEqual(self.read(self.NOT_UTF8), (None, self.PREFIX + 'the byte at offset 10 is not UTF-8'))
+
+    def test_02_M2_a_byte_order_mark_is_refused_as_that(self):
+        self.assertEqual(self.read(self.MARKED), (None, self.PREFIX + 'it starts with a byte order mark'))
+
+    def test_02_M3_text_that_is_not_json_is_refused_with_its_line_and_column(self):
+        self.assertEqual(self.read(self.NOT_JSON), (None, self.PREFIX + 'line 2, column 11: Expecting value'))
+        self.assertEqual(self.read(json.dumps(MAPPING).encode()), (MAPPING, None))
+
+    def test_02_M4_the_workspace_helper_and_the_probe_check_give_the_same_reason(self):
+        options = {'device': {'session_id': 'supplied', 'binding': BINDING}}
+        interpreted = self.interpreted()
+        prepared = self.prepare('probe', interpreted, options)
+        mapping = self.root / 'probe' / 'capabilities.json'
+        helper = self.root / 'probe' / 'validate_capabilities.py'
+        for raw in (self.NOT_UTF8, self.MARKED, self.NOT_JSON):
+            with self.subTest(raw=raw[:12]):
+                mapping.write_bytes(raw)
+                ran = subprocess.run([sys.executable, str(helper), prepared['context']['model_dir'], str(mapping)],
+                                     capture_output=True, text=True, timeout=60, env={**os.environ, **package_env()})
+                self.assertEqual(ran.returncode, 1, ran.stderr)
+                [error] = json.loads(ran.stdout)['errors']
+                [check] = [c for c in self.observe('probe', interpreted, options)['checks']
+                           if c['name'] == 'capability_mapping']
+                self.assertEqual(error['message'], self.read(raw)[1])
+                self.assertEqual((check['passed'], check['reason']), (False, error['message']))
+
+
 class OwnCopiesTests(TemporaryDirectoryCase):
     """What the stage code calls and the grader also has: the tool's own capability rules and package runner."""
 
@@ -672,7 +712,7 @@ class OwnCopiesTests(TemporaryDirectoryCase):
             elif isinstance(node, ast.ImportFrom):
                 # A relative import would take a module of the tool, which a worker's copy of the file lacks.
                 imported.append('.' * node.level + (node.module or ''))
-        self.assertEqual(imported, ['math'])
+        self.assertEqual(imported, ['json', 'math'])
         self.assertEqual([name for name in imported if name.split('.')[0] not in sys.stdlib_module_names], [])
 
     def test_05_B6_the_rules_file_a_probe_worker_gets_holds_the_bytes_of_the_tools_capability_rules(self):

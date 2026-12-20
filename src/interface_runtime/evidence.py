@@ -1,9 +1,14 @@
-"""Bounded wire recording and strict offline replay through the real engine."""
+"""Bounded wire recording and strict offline replay through the real engine.
+
+A recorded transaction holds the request, the receive rule, the timeout and every byte read. For a step that declares
+an `echo` it also holds `echo_hex`, the echo the transport was asked to read: a replay whose model asks for another
+fails `replay_mismatch`, as one that asks for another receive rule does
+(docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md)."""
 import copy
 import hashlib
 import json
 
-from .engine import execute, validate_model, _tx_bound
+from .engine import execute, validate_model, _echo_bound, _tx_bound
 from .transports import TransportError, open_transport
 
 MAX_EVIDENCE_BYTES = 16 * 1024 * 1024
@@ -48,9 +53,9 @@ class ReplayFactory:
             raise ValueError('replay exceeds byte bound')
         for entry in txs:
             if (type(entry) is not dict or not {'tx_hex','rx_hex','rx','timeout_ms'} <= entry.keys()
-                    or set(entry) - {'tx_hex','rx_hex','rx','timeout_ms','setup'}):
+                    or set(entry) - {'tx_hex','rx_hex','rx','timeout_ms','setup','echo_hex'}):
                 raise ValueError('invalid replay transaction fields')
-            for key in ('tx_hex','rx_hex'):
+            for key in ('tx_hex','rx_hex') + (('echo_hex',) if 'echo_hex' in entry else ()):
                 value = entry[key]
                 if (type(value) is not str or len(value) > 131072 or len(value) % 2
                         or any(c not in '0123456789abcdef' for c in value)):
@@ -62,17 +67,19 @@ class ReplayFactory:
         parent = self
         class Handle:
             closed = False
-            def exchange(self, tx, rx, timeout_ms, rejects=()):
-                return self._call(tx, rx, timeout_ms)
+            def exchange(self, tx, rx, timeout_ms, rejects=(), echo=None):
+                return self._call(tx, rx, timeout_ms, echo=echo)
             def control(self, setup, tx, rx, timeout_ms):
                 return self._call(tx, rx, timeout_ms, setup)
-            def _call(self, tx, rx, timeout_ms, setup=None):
+            def _call(self, tx, rx, timeout_ms, setup=None, echo=None):
                 if self.closed or parent.position >= len(parent.entries):
                     raise TransportError('replay_mismatch','missing transaction or closed replay')
                 expected = parent.entries[parent.position]
                 request = {'tx_hex':tx.hex(),'rx':rx,'timeout_ms':timeout_ms}
                 if setup is not None:
                     request['setup'] = setup
+                if echo is not None:
+                    request['echo_hex'] = echo.hex()
                 if request != {k:v for k,v in expected.items() if k != 'rx_hex'}:
                     raise TransportError('replay_mismatch',f'request differs at transaction {parent.position}')
                 parent.position += 1
@@ -93,22 +100,23 @@ class RecordingFactory:
         handle = self.factory(channel, binding)
         parent = self
         class Recorder:
-            def exchange(self, tx, rx, timeout_ms, rejects=()):
-                return self._call(tx, rx, timeout_ms, rejects=rejects)
+            def exchange(self, tx, rx, timeout_ms, rejects=(), echo=None):
+                return self._call(tx, rx, timeout_ms, rejects=rejects, echo=echo)
             def control(self, setup, tx, rx, timeout_ms):
                 return self._call(tx, rx, timeout_ms, setup)
-            def _call(self, tx, rx, timeout_ms, setup=None, rejects=()):
+            def _call(self, tx, rx, timeout_ms, setup=None, rejects=(), echo=None):
                 entry = {'tx_hex':tx.hex(),'rx':copy.deepcopy(rx),'timeout_ms':timeout_ms}
                 if setup is not None:
                     entry['setup'] = copy.deepcopy(setup)
+                if echo is not None:
+                    entry['echo_hex'] = echo.hex()
                 # Only completed responses are replayable. Engine transcript retains failed attempts.
                 # `rejects` come from the model, so a replay needs no record of them.
                 if setup is not None:
                     data = handle.control(setup, tx, rx, timeout_ms)
-                elif rejects:
-                    data = handle.exchange(tx, rx, timeout_ms, rejects=rejects)
                 else:
-                    data = handle.exchange(tx, rx, timeout_ms)
+                    data = handle.exchange(tx, rx, timeout_ms, **({'rejects': rejects} if rejects else {}),
+                                           **({} if echo is None else {'echo': echo}))
                 if type(data) is not bytes:
                     raise TransportError('invalid_response','transport must return bytes')
                 entry['rx_hex'] = data.hex()
@@ -147,7 +155,9 @@ def _evidence_bound(model, operation, parameters, allow_effects, n):
                 continue
             rx = step['rx']; received = rx['length'] if rx['mode'] == 'exact' else rx.get('max_bytes',0)
             transmitted = _tx_bound(step['tx'],op['parameters'],'evidence.tx')
-            per_sample += 4 * (transmitted + received) + len(json.dumps(rx,indent=2)) + 1024
+            # An echo is read and recorded with the reply, and the record names it once more.
+            echoed = _echo_bound(step, op['parameters'], 'evidence.echo') if 'echo' in step else 0
+            per_sample += 4 * (transmitted + received) + 6 * echoed + len(json.dumps(rx,indent=2)) + 1024
             if 'capture' in step:
                 captures[step['capture']] = received
         for output, decoder in op['outputs'].items():

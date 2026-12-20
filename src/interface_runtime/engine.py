@@ -1,9 +1,10 @@
 """Bounded declarative validation and transaction execution of the interface model.
 
-A driver is stated once, as an interface model tagged `interface-model/8`. The earlier tag, `interface-model/7`, is
-still read: it is the same language without the additions of 8 (`_newer`), and a model that names it and uses one
-is refused by the addition's name. A model that names any other tag is refused by that name
-(docs/adr/0010-a-package-is-data-in-one-format.md, decision 3).
+A driver is stated once, as an interface model tagged `interface-model/9`. The earlier tags, `interface-model/8` and
+`interface-model/7`, are still read: each is the same language without the additions of the tags after it
+(`_newer`), and a model that names one and uses a later addition is refused by the addition's name. A model that
+names any other tag is refused by that name (docs/adr/0010-a-package-is-data-in-one-format.md, decision 3).
+The additions of 9 are the reply shapes of docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md.
 Only the trusted binding selects a host resource. Effects are caller grants to
 model declarations, not a proof that a byte sequence is physically harmless.
 """
@@ -76,12 +77,14 @@ def _json_model(model):
     return raw
 
 
-SCHEMA = "interface-model/8"
-# The earlier tag, still read: the language of `SCHEMA` without its additions (`_newer`).
-EARLIER = "interface-model/7"
-FORMATS = (SCHEMA, EARLIER)
+SCHEMA = "interface-model/9"
+# The tag that added the line-reply decoders and options, still read.
+LINE_REPLIES = "interface-model/8"
+# Every format this runtime reads, newest first: each is the language of the one before it without that one's
+# additions (`_newer`).
+FORMATS = (SCHEMA, LINE_REPLIES, "interface-model/7")
 # The formats this runtime reads, as a refusal names them.
-READS = " and ".join(FORMATS)
+READS = ", ".join(FORMATS[:-1]) + " and " + FORMATS[-1]
 GRANTS = ("read", "write", "actuate", "reset")
 
 _FORMATS = {
@@ -105,10 +108,12 @@ def format_refusal(model):
         "model format is not one this kit knows: " + repr(found)[:120] + "; it reads " + READS)
 
 
-def _newer(tag, where, addition):
-    """Refuse `addition`, a part of the language that `SCHEMA` added, in a model that names the earlier tag: the tag
-    says which language a model is written in, so a runtime that reads only the earlier one refuses it by its tag."""
-    _require(tag == SCHEMA, where, addition + " needs " + SCHEMA + "; this model names " + str(tag))
+def _newer(tag, where, addition, since=SCHEMA):
+    """Refuse `addition`, a part of the language that the tag `since` added, in a model that names a tag before it:
+    the tag says which language a model is written in, so a runtime that reads only an earlier one refuses it by its
+    tag."""
+    _require(FORMATS.index(tag) <= FORMATS.index(since), where,
+             addition + " needs " + since + "; this model names " + str(tag))
 
 
 # What an operation, a parameter and an output may say of their meaning; a parameter may also state its unit.
@@ -160,8 +165,9 @@ def _parameter(spec, where):
         raise ModelError(where, "unsupported parameter type")
 
 
-def _tx_bound(parts, parameters, where):
-    """Validate a tx list and return its largest encoded length."""
+def _tx_bound(parts, parameters, where, sizes=None):
+    """Validate a tx list and return its largest encoded length. The largest length of each part is appended to
+    `sizes` when given."""
     _require(type(parts) is list, where, "tx must be a list")
     total = 0
     check_input = 0
@@ -222,7 +228,24 @@ def _tx_bound(parts, parameters, where):
         total += part_size
     _require(total <= 65536, where, "encoded tx exceeds 65536 bytes")
     _require(check_input <= 65536, where, "tx checksum input exceeds 65536 bytes")
+    if sizes is not None:
+        sizes.extend(part_sizes)
     return total
+
+
+def _echo_bound(step, parameters, where, rx_bound=0):
+    """Validate the `echo` of an exchange step and return its largest length: the encoded `tx` parts of `over_parts`
+    and then the bytes of `then_hex`, which the device sends back before its reply (ADR 0018, decision 4)."""
+    echo, sizes = step["echo"], []
+    _tx_bound(step["tx"], parameters, where, sizes)
+    _fields(echo, ("over_parts",), ("then_hex",), where)
+    span = echo["over_parts"]
+    _require(type(span) is list and len(span) == 2 and all(type(v) is int for v in span)
+             and 0 <= span[0] < span[1] <= len(sizes), where, "over_parts must be [first, end) of this step's tx parts")
+    _require(len(_hex(echo.get("then_hex", ""), where)) <= 8, where, "then_hex must be 0 to 8 bytes")
+    bound = sum(sizes[span[0]:span[1]]) + len(echo.get("then_hex", "")) // 2
+    _require(bound + rx_bound <= 65536, where, "echo and receive bound exceed 65536 bytes")
+    return bound
 
 
 def _text(value, where, what="must be nonempty printable ASCII text"):
@@ -231,16 +254,22 @@ def _text(value, where, what="must be nonempty printable ASCII text"):
     return value
 
 
-def _end(end, where):
-    _fields(end, (), ("line_equals", "line_token", "line_prefix"), where)
+def _end(end, where, tag=SCHEMA):
+    _fields(end, (), ("line_equals", "line_token", "line_prefix", "prompt"), where)
     _require(len(end) == 1, where, "exactly one completion-line form required")
     key, value = next(iter(end.items()))
+    if key == "prompt":
+        # Text the device sends at a line start with no line end, after its last line (ADR 0018, decision 5).
+        _newer(tag, where, "a prompt completion")
+        _require(len(_text(value, where, "prompt must be 1-64 characters of printable ASCII text")) <= 64, where,
+                 "prompt must be 1-64 characters of printable ASCII text")
+        return
     _text(value, where)
     if key == "line_token":
         _require(value.split() == [value], where, "line_token must be a single token")
 
 
-# Receive options that `SCHEMA` added, for line replies: `skip_blank_lines` (`lines`, `until`) reads blank lines
+# Receive options that `LINE_REPLIES` added, for line replies: `skip_blank_lines` (`lines`, `until`) reads blank lines
 # without counting or showing them, and `end_on_reject` (`lines`) ends the reply at a rejection line.
 _LINE_OPTIONS = ("skip_blank_lines", "end_on_reject")
 
@@ -248,19 +277,19 @@ _LINE_OPTIONS = ("skip_blank_lines", "end_on_reject")
 def _line_options(rx, where, tag):
     for option in _LINE_OPTIONS:
         if option in rx:
-            _newer(tag, where, option)
+            _newer(tag, where, option, LINE_REPLIES)
             _require(type(rx[option]) is bool, where, option + " must be boolean")
 
 
 def _rx(rx, channel_type, control, where, tag=SCHEMA):
     _fields(rx, ("mode",), ("length", "max_bytes", "delimiter_hex", "end", "newline", "max_lines",
-                            "sync_hex", "check", "end_hex", "max_reads") + _LINE_OPTIONS, where)
+                            "sync_hex", "check", "end_hex", "max_reads", "frames") + _LINE_OPTIONS, where)
     mode = rx["mode"]
     from .transports import capabilities
     allowed = ("exact", "up_to") if control else capabilities()[channel_type]["exchange_modes"]
     _require(mode in allowed, where, "unsupported receive mode for channel")
     if mode == "frame":
-        # Length-prefixed binary frame: sync bytes, a length field, optional check and end bytes.
+        # Binary frame: sync bytes, a length field or a fixed length, optional check and end bytes.
         try:
             spec = checks.frame_spec(rx)
         except checks.CheckError as exc:
@@ -269,14 +298,27 @@ def _rx(rx, channel_type, control, where, tag=SCHEMA):
                  "max_reads applies only to USB frames")
         _require(channel_type != "usb" or "max_reads" in rx, where,
                  "USB frame receive requires max_reads")
+        if type(rx["length"]) is int:
+            _newer(tag, where, "an integer frame length")
+            _require(channel_type != "usb", where, "a fixed frame length applies to UART and TCP")
         return spec["max"]
+    if mode == "frames":
+        # One of several frames, told apart by their sync bytes (ADR 0018, decision 2).
+        _newer(tag, where, "frames")
+        try:
+            checks.frames_spec(rx)
+        except checks.CheckError as exc:
+            raise ModelError(where, str(exc)) from exc
+        return rx["max_bytes"]
     if mode == "lines":
         # Completion-aware line protocol: read whole lines until one satisfies `end`, consume
         # exactly through that line, and leave later bytes for the next exchange.
         _fields(rx, ("mode", "max_bytes", "end"), ("newline", "max_lines") + _LINE_OPTIONS, where)
         _line_options(rx, where, tag)
         _integer(rx["max_bytes"], 2, 65536, where)
-        _end(rx["end"], where)
+        _end(rx["end"], where, tag)
+        _require("prompt" not in rx["end"] or not rx.get("end_on_reject"), where,
+                 "end_on_reject does not apply to a prompt completion: the prompt follows a rejection too")
         _require(rx.get("newline", "auto") in ("auto", "lf", "crlf"), where, "newline must be auto, lf or crlf")
         _integer(rx.get("max_lines", 4096), 1, 4096, where)
         return rx["max_bytes"]
@@ -342,6 +384,45 @@ def _expect(expect, bound, where, mode, rx):
         pinned = [bytes.fromhex(expect[k]) for k in ("equals_hex", "prefix_hex") if k in expect]
         _require(any(len(p) > len(sync) and p.startswith(sync) for p in pinned), where,
                  "frame receive requires equals_hex or prefix_hex that starts with the sync bytes and pins at least one more byte")
+    if mode == "frames":
+        # The sync bytes say which frame arrived, and `expect` says what each means: one frame is the acceptance and
+        # every other is a rejection the step names, so no declared rejection is one the receive cannot read.
+        specs = checks.frames_spec(rx)
+        accepted = _accepted_frames(specs, expect)
+        _require(len(accepted) == 1, where, "frames receive requires equals_hex or prefix_hex that starts with the "
+                                            "sync bytes of exactly one frame")
+        sync = specs[accepted[0]]["sync"]
+        pinned = [bytes.fromhex(expect[k]) for k in ("equals_hex", "prefix_hex") if k in expect]
+        _require(len(specs) > 1 or any(len(p) > len(sync) and p.startswith(sync) for p in pinned), where,
+                 "a frames receive of one frame requires equals_hex or prefix_hex that pins at least one byte beyond "
+                 "its sync bytes")
+        rejects = [bytes.fromhex(item) for item in expect.get("reject_prefix_hex", ())]
+        for index, spec in enumerate(specs):
+            _require(index == accepted[0] or any(reject.startswith(spec["sync"]) for reject in rejects), where,
+                     f"frame {index} (sync {spec['sync'].hex()}) is neither the accepted frame nor named by a "
+                     "reject_prefix_hex entry")
+        for reject in rejects:
+            _require(any(reject.startswith(spec["sync"]) for spec in specs), where,
+                     f"reject_prefix_hex {reject.hex()} starts with no frame's sync bytes, so that rejection could "
+                     "never be read")
+
+
+def _accepted_frames(specs, expect):
+    """The indexes of the frames of a `frames` receive whose sync bytes start the positive `equals_hex` or
+    `prefix_hex` of `expect`. A model that validates has exactly one, its accepted frame."""
+    pinned = [bytes.fromhex(expect[key]) for key in ("equals_hex", "prefix_hex") if key in expect]
+    return [index for index, spec in enumerate(specs) if any(pin.startswith(spec["sync"]) for pin in pinned)]
+
+
+def _frame_read(data, rx):
+    """`(index, spec)` of the frame that the reply `data` of a `frame` or `frames` receive is. The index is None for
+    a `frame` receive. Raises `checks.FrameError` for a reply that is no declared frame."""
+    if rx["mode"] == "frame":
+        return None, checks.frame_spec(rx)
+    index, spec = checks.select_frame(data, checks.frames_spec(rx))
+    if spec is None:
+        raise checks.FrameError("framing", "reply is shorter than the sync bytes of every declared frame")
+    return index, spec
 
 
 # Standard requests that change the device's address, configuration or alternate setting: the host owns them.
@@ -378,7 +459,7 @@ def _setup(setup, parameters, tx_bound, rx_bound, where, effect="read"):
 _TEXT_FIELD_DECODERS = ("kv_number", "kv_text", "line_text", "line_number")
 # What names one field of a delimited list in the value such a decoder found.
 _LIST_FIELD = ("delimiter", "index", "quote")
-# What `SCHEMA` added to those decoders, in the order a refusal names them.
+# What `LINE_REPLIES` added to those decoders, in the order a refusal names them.
 _DECODER_ADDITIONS = ("skip_blank",) + _LIST_FIELD + ("line",)
 
 
@@ -400,10 +481,10 @@ def _decoder(decoder, captures, where, tag=SCHEMA):
                "cstring": ("max_length", "encoding"), "lpstring": ("encoding",)}
     _require(type(kind) is str and kind in options, where, "unknown decoder")
     if kind == "line_number":
-        _newer(tag, where, "decoder line_number")
+        _newer(tag, where, "decoder line_number", LINE_REPLIES)
     for addition in _DECODER_ADDITIONS:
         if addition in decoder and addition in options[kind]:
-            _newer(tag, where, addition)
+            _newer(tag, where, addition, LINE_REPLIES)
     required = {"integer": ("offset", "size", "byteorder", "signed"), "float32": ("offset", "byteorder"),
                 "kv_number": ("key",), "kv_text": ("key",), "cstring": ("offset",),
                 "lpstring": ("length_offset", "length_size", "byteorder", "offset", "includes_terminator")}.get(kind, ())
@@ -535,7 +616,8 @@ def _validate(model):
         _require(type(steps) is list and 1 <= len(steps) <= 128, loc, "requires 1–128 steps")
         for i, step in enumerate(steps):
             sloc = loc + f".steps.{i}"
-            _fields(step, ("op",), ("ms", "tx", "rx", "timeout_ms", "capture", "expect", "setup", "match"), sloc)
+            _fields(step, ("op",), ("ms", "tx", "rx", "timeout_ms", "capture", "expect", "setup", "match", "echo"),
+                    sloc)
             if step["op"] == "delay":
                 _fields(step, ("op", "ms"), (), sloc)
                 _integer(step["ms"], 0, 1000, sloc)
@@ -543,20 +625,28 @@ def _validate(model):
                 continue
             _require(step["op"] in ("exchange", "usb_control"), sloc, "unknown step")
             control = step["op"] == "usb_control"
-            _fields(step, ("op", "tx", "rx", "timeout_ms") + (("setup",) if control else ()), ("capture", "expect", "match"), sloc)
+            _fields(step, ("op", "tx", "rx", "timeout_ms") + (("setup",) if control else ()),
+                    ("capture", "expect", "match", "echo"), sloc)
             _require(not control or model["channel"]["type"] == "usb", sloc, "control requires USB channel")
             _integer(step["timeout_ms"], 1, 60000, sloc)
             duration += step["timeout_ms"]
+            if "echo" in step:
+                _newer(model["schema"], sloc, "echo")
             tx_bound = _tx_bound(step["tx"], parameters, sloc + ".tx")
             rx_bound = _rx(step["rx"], model["channel"]["type"], control, sloc + ".rx", model["schema"])
+            if "echo" in step:
+                _require(not control and model["channel"]["type"] in ("uart", "tcp"), sloc,
+                         "echo applies to an exchange on a UART or TCP channel")
+                _echo_bound(step, parameters, sloc + ".echo", rx_bound)
             if "match" in step:
-                _require(model["channel"]["type"] == "usb" and not control
-                         and step["rx"]["mode"] == "frame", sloc,
-                         "request/reply matching requires a USB frame exchange")
+                usb_frame = model["channel"]["type"] == "usb" and step["rx"]["mode"] == "frame"
+                _require(not control and (usb_frame or step["rx"]["mode"] == "frames"), sloc,
+                         "request/reply matching requires a USB frame exchange or a frames exchange")
                 rules = step["match"]
                 _require(type(rules) is list and 1 <= len(rules) <= 8, sloc + ".match",
                          "match requires 1–8 byte ranges")
-                fixed_header = checks.frame_spec(step["rx"])["header"]
+                # The ranges of a `frames` exchange lie in its accepted frame, which `expect` names: checked below.
+                fixed_header = checks.frame_spec(step["rx"])["header"] if usb_frame else 65535 + 64
                 for rule_index, rule in enumerate(rules):
                     rloc = sloc + f".match.{rule_index}"
                     _fields(rule, ("tx_offset", "rx_offset", "size"), (), rloc)
@@ -576,8 +666,18 @@ def _validate(model):
                      "lines receive mode requires an expectation with reject_line_prefix")
             _require(step["rx"]["mode"] != "frame" or "expect" in step, sloc,
                      "frame receive mode requires an expectation pinning the reply beyond its sync bytes")
+            _require(step["rx"]["mode"] != "frames" or "expect" in step, sloc,
+                     "frames receive mode requires an expectation that says which frame is accepted")
             if "expect" in step:
                 _expect(step["expect"], rx_bound, sloc + ".expect", step["rx"]["mode"], step["rx"])
+            if "match" in step and step["rx"]["mode"] == "frames":
+                specs = checks.frames_spec(step["rx"])
+                spec = specs[_accepted_frames(specs, step["expect"])[0]]
+                # Bytes every accepted frame holds: all before the check of a fixed length, else the header.
+                fixed = spec["add"] - spec["check_size"] - len(spec["end"]) if spec["size"] == 0 else spec["header"]
+                for rule_index, rule in enumerate(step["match"]):
+                    _require(rule["rx_offset"] + rule["size"] <= fixed, sloc + f".match.{rule_index}",
+                             "match range exceeds the accepted frame's bytes before its check")
             if "capture" in step:
                 capture = step["capture"]
                 _require(_name(capture) and capture not in captures, sloc, "invalid or overwritten capture")
@@ -634,6 +734,22 @@ def _arguments(specs, parameters):
 
 
 def _encode(parts, parameters):
+    encoded = b"".join(_encoded_parts(parts, parameters))
+    _require(len(encoded) <= 65536, "tx", "encoded tx exceeds limit")
+    return encoded
+
+
+def _echo(step, chunks):
+    """The bytes a device sends back before its reply to a step that declares `echo`, from the encoded parts `chunks`
+    of the step's request; None for a step that declares none."""
+    if "echo" not in step:
+        return None
+    first, end = step["echo"]["over_parts"]
+    return b"".join(chunks[first:end]) + bytes.fromhex(step["echo"].get("then_hex", ""))
+
+
+def _encoded_parts(parts, parameters):
+    """The bytes of each part of a tx list, in order."""
     chunks = []
     for part in parts:
         if "check" in part:
@@ -651,9 +767,7 @@ def _encode(parts, parameters):
                 chunks.append(struct.pack(_LENGTH_FORMATS[fmt][0], len(value) // 2))
             else:
                 chunks.append(str(value).encode("ascii") if fmt == "ascii" else struct.pack(_FORMATS[fmt][0], value))
-    encoded = b"".join(chunks)
-    _require(len(encoded) <= 65536, "tx", "encoded tx exceeds limit")
-    return encoded
+    return chunks
 
 
 def _lines(data):
@@ -671,17 +785,30 @@ def _token(line):
     return words[0] if words else ""
 
 
-def _keep_received(entry, exc):
-    """Record in `entry` the bytes a timed-out exchange had received. The entry stays `attempted`: the reply is
-    incomplete."""
+def _keep_received(entry, exc, echo=None):
+    """Record in `entry` the bytes an exchange had received when it timed out or its echo differed. The entry stays
+    `attempted`: the reply is incomplete. When the whole `echo` of the step arrived before a timeout, the entry
+    counts it in `echo_bytes`: an echo alone is no answer (`behaviour.answer_of`)."""
     received = getattr(exc, "received", b"")
-    if getattr(exc, "code", None) == "timeout" and type(received) is bytes and received:
+    code = getattr(exc, "code", None)
+    if code in ("timeout", "echo_mismatch") and type(received) is bytes and received:
         entry["rx_hex"] = received.hex()
+        if code == "timeout" and echo is not None and received.startswith(echo):
+            entry["echo_bytes"] = len(echo)
+
+
+def _prompt(rx):
+    """The bytes of the prompt that ends the replies of a `lines` receive, None for one that ends at a line."""
+    end = rx.get("end") if rx.get("mode") == "lines" else None
+    return end["prompt"].encode("ascii") if end and "prompt" in end else None
 
 
 def _visible(data, rx):
-    """The reply as expectations and decoders read it: `data` itself, or, for a step that skips blank lines, `data`
-    without them. The transcript keeps every byte read."""
+    """The reply as expectations and decoders read it: `data` itself, without the prompt that ended it and, for a
+    step that skips blank lines, without them. The transcript keeps every byte read."""
+    prompt = _prompt(rx)
+    if prompt and data.endswith(prompt):
+        data = data[:-len(prompt)]
     if not rx.get("skip_blank_lines"):
         return data
     *whole, tail = data.split(b"\n")
@@ -705,24 +832,39 @@ def _end_matches(line, end):
 
 def _response(data, rx, rejects=()):
     _require(type(data) is bytes, "rx", "transport response must be bytes")
-    if rx["mode"] == "frame":
+    if rx["mode"] in ("frame", "frames"):
         try:
-            checks.verify_frame(data, checks.frame_spec(rx))
+            checks.verify_frame(data, _frame_read(data, rx)[1])
         except checks.FrameError as exc:
             raise ModelError("rx", str(exc)) from exc
         return
     if rx["mode"] == "lines":
-        _require(data.endswith(b"\n") and len(data) <= rx["max_bytes"], "rx", "line reply must end at a newline within bound")
+        prompt = _prompt(rx)
+        prompted = bool(prompt) and data.endswith(prompt)
+        whole = data[:-len(prompt)] if prompted else data
+        if prompted:
+            _require((not whole or whole.endswith(b"\n")) and len(data) <= rx["max_bytes"], "rx",
+                     "line reply must end at its prompt, at a line start, within bound")
+        else:
+            _require(data.endswith(b"\n") and len(data) <= rx["max_bytes"], "rx",
+                     "line reply must end at a newline within bound")
         newline = rx.get("newline", "auto")
-        raw = data.split(b"\n")[:-1]
+        raw = whole.split(b"\n")[:-1]
         if newline == "crlf":
             _require(all(part.endswith(b"\r") for part in raw), "rx", "reply lines must end with CRLF")
         if newline == "lf":
             _require(not any(part.endswith(b"\r") for part in raw), "rx", "reply lines must end with LF only")
         lines = _lines(_visible(data, rx))
-        _require(1 <= len(lines) <= rx.get("max_lines", 4096), "rx", "line count exceeds max_lines")
-        matches = [_end_matches(line, rx["end"]) for line in lines]
+        _require((1 if prompt is None else 0) <= len(lines) <= rx.get("max_lines", 4096), "rx",
+                 "line count exceeds max_lines")
         rejections = [any(line.startswith(prefix) for prefix in rejects) for line in lines]
+        if prompt is not None:
+            # The language of a prompt reply: lines, none starting with the prompt, then the prompt. A reply that
+            # holds a rejection may end without it, when the deadline passed first.
+            _require(not any(part.startswith(prompt) for part in raw) and (prompted or any(rejections)), "rx",
+                     "reply must end at its first prompt")
+            return
+        matches = [_end_matches(line, rx["end"]) for line in lines]
         if rx.get("end_on_reject"):
             ends = [match or rejected for match, rejected in zip(matches, rejections)]
             _require(not any(ends[:-1]) and ends[-1], "rx",
@@ -1012,6 +1154,7 @@ class Session:
                         continue
                     entry["dispatched"] = False
                     tx = _encode(step["tx"], arguments)
+                    echo = _echo(step, _encoded_parts(step["tx"], arguments))
                     entry["tx_hex"] = tx.hex()
                     for rule in step.get("match", ()):
                         _require(len(tx) >= rule["tx_offset"] + rule["size"], "match",
@@ -1028,20 +1171,41 @@ class Session:
                             raise
                     else:
                         entry["dispatched"] = True
+                        # A transport is told of rejections and of an echo only by a step that declares them.
+                        options = {**({"rejects": rejects} if rejects else {}),
+                                   **({} if echo is None else {"echo": echo})}
                         try:
-                            data = (transport.exchange(tx, step["rx"], step["timeout_ms"], rejects=rejects) if rejects
-                                    else transport.exchange(tx, step["rx"], step["timeout_ms"]))
+                            data = transport.exchange(tx, step["rx"], step["timeout_ms"], **options)
                         except Exception as exc:
-                            _keep_received(entry, exc)
+                            _keep_received(entry, exc, echo)
                             raise
                     if type(data) is bytes:
                         entry["rx_hex"] = data.hex()
+                    if echo is not None:
+                        # The stream reader compared the echo as it arrived; a replayed record is compared here.
+                        if type(data) is not bytes or not data.startswith(echo):
+                            from .transports import TransportError
+                            raise TransportError("echo_mismatch", "reply does not begin with the echo of the request")
+                        entry["echo_bytes"] = len(echo)
+                        data = data[len(echo):]
                     _response(data, step["rx"], rejects)
                     entry["status"] = "completed"
+                    framed = step["rx"]["mode"] in ("frame", "frames")
+                    frame, spec = _frame_read(data, step["rx"]) if framed else (None, None)
+                    matched = step.get("match", ())
+                    if frame is not None:
+                        entry["frame"] = frame
+                        # A request is compared with its acceptance. A declared rejection holds other fields: a
+                        # rejection frame, or a reply with the accepted frame's sync and a `reject_prefix_hex` start.
+                        expect = step["expect"]
+                        if matched and ([frame] != _accepted_frames(checks.frames_spec(step["rx"]), expect)
+                                        or any(data.startswith(bytes.fromhex(prefix))
+                                               for prefix in expect.get("reject_prefix_hex", ()))):
+                            matched = ()
                     # What the transcript holds is every byte read; expectations and decoders read the reply
                     # without the blank lines its step skips.
                     data = _visible(data, step["rx"])
-                    for rule in step.get("match", ()):
+                    for rule in matched:
                         start, stop = rule["tx_offset"], rule["tx_offset"] + rule["size"]
                         other = rule["rx_offset"]
                         _require(data[other:other + rule["size"]] == tx[start:stop],
@@ -1055,8 +1219,7 @@ class Session:
                         _require(_matches(data, step["expect"]), "expect", "response expectation mismatch")
                     if "capture" in step:
                         captures[step["capture"]] = data
-                        if step["rx"]["mode"] == "frame":
-                            spec = checks.frame_spec(step["rx"])
+                        if framed:
                             data = data[:checks.frame_data_end(data, spec)]
                         decoder_captures[step["capture"]] = data
                 outputs = {name: _decode(decoder, captures if decoder["kind"] == "hex" else decoder_captures)

@@ -2,9 +2,12 @@
 
 Finished Runs and workstreams whose files have left the tree. Each entry says what was built, where it landed, the
 decisions of the user it recorded and what it left open. The full text of every removed file stays in Git history:
-`git show e8f30b7:<path>` for everything removed on 2026-12-10. Code and tests cite these entries by name, such as
-"pilot-20261127 ticket 02, part E". Findings noticed during this work and still open are in
-[open-notes/noticed.md](open-notes/noticed.md).
+`git show e8f30b7:<path>` for everything removed on 2026-12-10, `git show 2e149be:<path>` for the spec files, issues
+folders and map of plans removed on 2026-12-20, and the commits of pull request 64, the last of them `17c1cff`, for
+reply-shapes and run-faults, whose files never reached the main branch. Code and tests cite these entries by name,
+such as "pilot-20261127 ticket 02, part E". Findings noticed during this work and still open are in
+[open-notes/noticed.md](open-notes/noticed.md). Open work is not here: tickets and decision records are in
+[docs/adr](../docs/adr/README.md).
 
 ## Runs, formerly under `docs/features/`
 
@@ -49,8 +52,27 @@ two Ghidra scripts moved beside the helper that runs them.
 ### pilot-20261127, tickets 01 to 03
 
 [PR 50](https://github.com/cam-berger/generative-driver/pull/50), merged 2026-11-28 (`0fd81e0`). PR 49 implemented
-the same tickets from the same base; PR 50 kept its own implementation and took ADR 0012 from PR 49. The spec, with
-the decisions of the user of 2026-11-28, and ticket 04 stay open in [pilot-20261127](pilot-20261127/spec.md).
+the same tickets from the same base; PR 50 kept its own implementation and took ADR 0012 from PR 49. Ticket 04,
+firmware alone still yields a driver, stays open as
+[pilot-20261127 ticket 04](../docs/adr/pilot-20261127-04-firmware-alone-yields-a-driver.md).
+
+The handoff came from the pilot of 2026-11-27/28: Codex `gpt-6.1-sol`, `assistive/1`, emulator only, five generated
+devices, one driver of five equivalent. Two kit gaps explained the failed checks that were the kit's to fix. Its
+words for what a device does after it was contacted, *device rejection*, *silence* and *answer*, and for the
+*behaviour table* and its *ledger*, are in `CONTEXT.md`.
+
+Decisions of the user, 2026-11-28:
+
+- The firmware's behaviour is tracked formally, in a behaviour table with a ledger, not in notes (ticket 02).
+- A rejection or silence of a write is not provoked on a device for now: by `docs/adr/0011` it would leave an
+  uncertain effect. Such rows are verified offline and marked `not_tested`. Amending that ADR is future work.
+- Verification labels the output; it never withholds it. Firmware alone yields a driver marked untested; an attached
+  device yields one with its device marks (ticket 04).
+- A scale the firmware never uses is not required of a driver: a value must be interpretable from how the firmware
+  uses it, and otherwise the value as the firmware gives it should pass. That is a grading matter; no kit ticket
+  covers it.
+- Grading stays apart: the handoff changed the kit to match firmware, never to match a grader. Tests are the kit's
+  own, on scripted transports and made-up devices, and name no benchmark device, command word or table layout.
 
 - 01, a rejection line ends a line read. A complete line starting with a `reject_line_prefix` entry is a device
   rejection and ends the read at the first of the `end` line, `max_lines` lines or the deadline; `max_lines` counts
@@ -70,7 +92,24 @@ the decisions of the user of 2026-11-28, and ticket 04 stay open in [pilot-20261
 Left open by ticket 02: testing a rejection or silence of a write on the device, which needs ADR 0011 to say that it
 leaves no uncertain effect (future work, by the user's decision); checking a table complete against the kit analysis;
 shipping the table and ledger inside the package (ADR 0010); making task mode the default. Sequences from reset stay
-in [learning-loop](learning-loop/spec.md). The spec's check after 01 to 03 was the 2026-11-30 rerun below.
+in the [learning-loop tabletop](../docs/adr/learning-loop-01-tabletop.md).
+
+What the pilot showed. "Regrade" is a stored revision graded again on the emulator, no model run. Columns apply the
+fixes cumulatively, by hand.
+
+| Device | As graded | Answers kept (ticket 02) | + rejection line read (01) |
+|---|---|---|---|
+| 1 | 108/136 | 132/136 | 136/136, equivalent |
+| 2 | 368/368, equivalent | | |
+| 3 | 549/646 | 551/646 | n/a |
+| 4 | 1035/1118 | n/a | 1042/1118 |
+| 5 | 1397/1457 | 1455/1457 | n/a |
+
+Device 5's "answers kept" figure is its first draft; two repairs then lowered it to 1448 and 1397, for about 1.5 M
+tokens, half the trial. Most of what remained on devices 3 and 4 was value scaling; with scaling set aside by hand
+in a regrade they reach 645/646 and 1116/1118. The check after 01 to 03 was the 2026-11-30 rerun below: ten generated
+devices at `0fd81e0`, all ten drivers equivalent, emulator only. Kit-side findings with timings are in the owner's
+private pilot report (`~/bench/pilot-20261127/reports/findings.md`).
 
 ### unobserved-conditions
 
@@ -108,23 +147,136 @@ an ELF from an ESP32-C3 image yielding both its functions (K3).
 [PR 54](https://github.com/cam-berger/generative-driver/pull/54) (`6404f18`), merged 2026-12-05. `image_map_check`
 scans past the first 64 KiB for later vector tables at 128-byte alignment and reports one only when it is coherent
 with the best mapping; a sparse table is listed under `later_candidates` and seeded only when the operator names it in
-`vector_tables` (P1 to P5). The workstream's other tickets stay open in
-[analysis-front-end](analysis-front-end/spec.md).
+`vector_tables` (P1 to P5). The workstream's other tickets stay open, from
+[analysis-front-end ticket 01](../docs/adr/analysis-front-end-01-seed-every-vector.md).
 
 ### honest-ledger, ticket 01
 
 [PR 55](https://github.com/cam-berger/generative-driver/pull/55) (`602e19d`), merged 2026-12-05. `counts` adds
 `condition_not_met`, `condition_not_observed` and `unobservable_listed`, `untested` names the three kinds apart, and
 the dashboard shows the counts (H1 to H4). The verdict is unchanged; ticket 02 stays open in
-[honest-ledger](honest-ledger/spec.md).
+[honest-ledger](../docs/adr/0016-the-verdict-says-what-was-tested.md#workstream-honest-ledger).
 
 ### test-noise, ticket 01
 
 Half resolved. The `ResourceWarning` from `probe.py` went with the register model family (`c0d4181`). The
 `ConnectionResetError` tracebacks of `tests/test_device_sessions.py` remain and are now an open note.
 
+### serve-over-http
+
+[PR 58](https://github.com/cam-berger/generative-driver/pull/58) (`5530c73`), merged 2026-12-13. Two parts: `serve`
+speaks Streamable HTTP, and the server it starts earns the driver's evidence ("verified serving"). The text of both
+removed files is at `2e149be` under `.scratch/serve-over-http/`.
+
+Serving, Behaviours H1 to H5 in `tests/test_serve_http.py`:
+
+1. `serve` takes `--transport stdio|streamable-http` (default `stdio`), `--host` (default `127.0.0.1`), `--port`
+   (default 8000, 0 for a free port) and `--token-env NAME`. Over HTTP it opens the same one session and serves the
+   same tools at `http://HOST:PORT/mcp`, written to standard error as `serving URL`.
+2. Any host other than the loopback is refused before a session opens unless `--token-env` names a variable with a
+   value; then every request needs `Authorization: Bearer <token>` and is otherwise answered 401.
+3. Over HTTP the command ends on SIGINT or SIGTERM, lets a running call end and makes the one close. A server that
+   cannot listen closes its session and exits 1.
+4. A package's `README.md` gains "Use from an MCP client": a Codex `[mcp_servers.<server>]` table with
+   `startup_timeout_sec = 30`, and the Open WebUI command and URL.
+
+The server is the MCP Python SDK's low-level `Server`, because a package's tools are data with their own JSON schemas
+(ADR 0010).
+
+Verified serving. Decision of the user, 2026-12-06: what ships beside the driver earns the same evidence as the
+driver, through the same pipeline, and no formal proof is asked of either. Its interfaces, which code and tests cite
+by number:
+
+1. **Served replay at emit.** `emit_check` also replays the probe record through the served path: the package's tools
+   on a Streamable HTTP server (`device_mcp.serve_tools`, loopback, port 0, a fresh bearer token), called by the
+   SDK's HTTP client, each call running in the child runtime over a checked copy with the sample's recorded
+   transactions. Each sample's outputs, `ok` and transcript must equal the probe's. The result gains `served_replay`
+   with `status` (`passed`, `failed` or `not_run`) and a reason; a failed one fails the check. A replay the served
+   path cannot reproduce from the probe is `not_run`, named, never a pass: the probe's channel declares
+   `resets_on_open`, or the probe's operation has preconditions.
+2. **Fresh reuse over HTTP.** The configurator marks the reuse gateway `streamable-http`; the worker launch starts it
+   on loopback with a per-assignment bearer token and gives Codex `mcp_servers.stage.url` and `bearer_token_env_var`
+   in place of a command. The verdict's live operations then pass through the same HTTP transport, adapter and child
+   runtime as `serve`.
+3. `docs/extending-drivers-and-mcp.md` says which layers each check covers.
+
+Not done: OAuth (a static bearer token covers a single operator), the SSE transport (deprecated in MCP), and the
+configurator's reuse gateway module on standard input and output is unchanged as a command. Not covered: `serve`'s
+managed-session bookkeeping, of which reuse exercises the run-assignment twin, not the same function.
+
+### reply-shapes, tickets 01 to 10
+
+[PR 64](https://github.com/cam-berger/generative-driver/pull/64). Built
+[ADR 0018](../docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md) as `interface-model/9`, with 8
+and 7 still read. The owner approved the specification on 2026-12-19 with each choice as recommended. Two device types
+of the owner's firmware benchmark had failed at `2e149be` for a reason in the kit; the
+[experiment](reply-shapes/experiment/README.md) keeps the scripts and their recorded output. Evidence is scripted
+only, on two invented devices (`tests/reply_shape_devices.py`). Removed 2026-12-20, from `.scratch/reply-shapes/`.
+
+- 01, the scripted device of the qualifier and the behaviour check answers a step that sends nothing (Q1).
+- 02, ADR 0018, the amendment to ADR 0010 and the notes in ADRs 0015 and 0017.
+- 03, the tag: a model that names 8 or 7 and uses an addition is refused by the addition's name (T1).
+- 04 and 05, `frames`: a receive of 1 to 8 frames told apart by `sync_hex`, an integer `length`, also on `frame`,
+  `match`, and `frame` in the transcript. The qualifier builds `corrupt_check`, `bad_length`, `bad_sync` and one
+  `error:<i>` for each frame a `reject_prefix_hex` entry names; the behaviour check wants a `rejects` row for every
+  rejection frame (F1 to F9).
+- 06 and 07, `echo` on an exchange: read first and compared (`echo_mismatch`), kept as `echo_bytes` and `echo_hex`,
+  checked again on replay; a reply states it under `interface-replies/3`, and the qualifier's `echo_changed` and
+  `echo_missing` must fail (E1 to E5).
+- 08, `prompt` as the `end` of a `lines` receive (P1 to P3).
+- 09, the manual states each addition under its tag (M1). 10, one run through the service on each device ends
+  equivalent (R1).
+
+Built beside the approved specification, each for the owner to confirm: `match` on `frames` was named there and not
+designed; an echo that arrived before a timeout is read as silence; "prompt bytes inside a line do not end the read"
+is a test of the reader, not a case built for each model; a reply may state an echo for a step that declares none;
+`echo_changed` changes the echo's first byte; `error:<i>` is built for the accepted frame too and fails where no
+well-formed frame starts with the entry.
+
+Left open: a read that is data alone fails the qualifier's `unrelated` case in a `frames` receive as in a `frame`
+receive ([modbus-rtu](../docs/adr/0017-a-standard-protocol-is-a-runtime-profile.md#workstream-modbus-rtu) ticket 03, the owner's choice). A `silent` row replays as no byte at all,
+so a row cannot state an echo that silence follows. Unsupported, and said so in the manual: an echo with line editing,
+a reply that only silence ends, a reply line that starts with the prompt, an accepted console reply that is the prompt
+alone, a sync that depends on an argument, unsolicited lines.
+
+### run-faults, tickets 01 to 06
+
+[PR 64](https://github.com/cam-berger/generative-driver/pull/64). Six faults of the kit that a run of the owner's
+firmware benchmark showed at `2e149be`. The owner approved the six fixes on 2026-12-19 ("Approve 6 fixes"), after
+asking that each be stated for a physical device: 01, 03, 04, 05 and 06 are on the path of a run on an operator's
+binding, which a physical device takes, and 02 is on a supplied run only, where the mapping file exists. No ADR.
+Evidence is scripted, on invented devices and scripted workers; the real-Ghidra jobs also run L1 against Ghidra 12.2.
+Removed 2026-12-20, from `.scratch/run-faults/`.
+
+The rule each fix keeps: it is worded without a device, type or task of the benchmark; its failing test is built
+from an invented device or a scripted worker; it gives a worker only what the kit observed itself, never an expected
+value; and it changes what the kit can check or report, never what a worker is told to conclude.
+
+- 01, a tool input that does not exist is refused by its argument's name before the tool runs (`toolkit._INPUTS`;
+  I1 to I3).
+- 02, the check of a capability mapping says where the file's bytes fail: the offset of the first byte that is not
+  UTF-8, a byte order mark, the line and column of text that is not JSON (`capabilities.read_mapping`; M1 to M4).
+- 03, `ghidra_run.py` refuses, before Ghidra is launched, a language id that no `.ldefs` file the launch can load
+  lists, and names the ids it has for that processor. The files are those under the installation's `Ghidra` and `GPL`
+  folders and the workspace's settings, read as XML. Nothing is refused when one cannot be read, or when the
+  installation's `support/launch.properties` names `ghidra.external.modules` (L1 to L8).
+- 04, the runtime's own message is the reason of an exit with an error, as `runtime_error`; the cause stays
+  `exit_error` and the category `host` (R1 to R5).
+- 05, a run asks its Codex command for `--version` beside its first worker each time it is set going; the answer is
+  a `runtime.observed` event, `agent.version_observed` and `version_reason` in `result`, and each worker result's
+  `runtime_version` (`docs/client-interface.md`; V1 to V8).
+- 06, an interpretation that leaves no `model.json` is a difference of source `model_contract` and starts a repair
+  while repairs remain (`configurator.absent_model`; A1 to A7).
+
+Left open, each waiting for the owner: the operator's statement of authority over the firmware, the repair of an
+invalid mapping file by a second probe, raw images that are not Cortex-M, and the switch that turns sub-agents off.
+What the six fixes themselves leave is in the open notes.
+
 ## Removed earlier
 
+- 2026-12-20, pull request 64: every `spec.md`, every `issues/` folder and the map of plans left `.scratch/`. Open
+  tickets moved to `docs/adr/`, beside the decision records; an open spec became the workstream section of the record
+  it builds, or part of its tickets; finished ones are the entries above. The files as they were are at `2e149be`.
 - 2026-11-18, `0ccf750`: the benchmark's workstreams (`benchmark-baseline`, `benchmark-lifecycle`,
   `benchmark-review`) and the effect-labels spec left with the benchmark. Their text is at `0ccf750^`.
 - 2026-11-19, `7a3e170`: the kit-fixes and untangle Runs. Their text is at `7b53448` under `docs/features/`.

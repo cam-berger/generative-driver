@@ -436,11 +436,11 @@ class FormatTests(unittest.TestCase):
 
     def test_any_other_format_is_refused_and_the_reason_names_the_formats_read(self):
         from interface_runtime.engine import format_refusal
-        for tag in ('interface-model/6', 'interface-model/9', None):
+        for tag in ('interface-model/6', 'interface-model/10', None):
             with self.subTest(tag=tag):
                 refused = dict(model(), schema=tag)
                 reason = ('model format is not one this kit knows: ' + repr(tag)
-                          + '; it reads interface-model/8 and interface-model/7')
+                          + '; it reads interface-model/9, interface-model/8 and interface-model/7')
                 self.assertEqual(format_refusal(refused), reason)
                 self.assertEqual(validate_model(refused)['defects'], [{'where': 'schema', 'what': reason}])
 

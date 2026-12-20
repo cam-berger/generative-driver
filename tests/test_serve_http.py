@@ -1,5 +1,6 @@
 """`generative-driver serve PACKAGE --binding JSON --transport streamable-http` serves the same tools over Streamable
-HTTP, for a client that connects to a URL, such as Open WebUI (.scratch/serve-over-http/spec.md, Behaviours H1 to H4).
+HTTP, for a client that connects to a URL, such as Open WebUI (serve-over-http, in `.scratch/resolved.md`, Behaviours
+H1 to H4).
 
 The command runs as a child process; the test speaks to it as the SDK's Streamable HTTP client does. The device is a
 scripted one on a local socket and packages are emitted from invented models with replayed evidence. No model runs

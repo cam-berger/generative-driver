@@ -1,5 +1,5 @@
 """The probe record of a package, replayed through the server a package is served by
-(.scratch/serve-over-http/verified-serving.md, interface 1).
+(serve-over-http, verified serving, interface 1, in `.scratch/resolved.md`).
 
 The emit check already replays the probe on the runtime's engine in its own process. This replays the same samples
 through what an agent reaches: the package's tools on a Streamable HTTP server on the loopback (`device_mcp`), called

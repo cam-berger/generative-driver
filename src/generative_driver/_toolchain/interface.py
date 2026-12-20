@@ -469,7 +469,7 @@ def _check_copy(pkg, checked, expected_manifest_sha256):
             return {'ok':False,'defects':edited,'integrity_ok':False,'replay_status':'passed','_exit':1}
     served = None
     if compared['ok']:
-        # The same samples, through the server a package is served by (.scratch/serve-over-http).
+        # The same samples, through the server a package is served by (serve-over-http, in .scratch/resolved.md).
         from .served_replay import served_replay
         served = served_replay(pkg, checked, evidence)
         if served['status'] == 'failed':

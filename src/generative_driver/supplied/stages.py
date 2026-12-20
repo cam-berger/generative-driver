@@ -60,13 +60,15 @@ def _capability_guidance(workspace, mission):
     helper.write_text('''import json, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _capability_rules import validate_capabilities
+from _capability_rules import read_mapping, validate_capabilities
 model = json.loads((Path(sys.argv[1])/'model.json').read_text(encoding='utf-8'))
 try:
-    mapping = json.loads(Path(sys.argv[2]).read_text(encoding='utf-8'))
-except (ValueError, UnicodeError):
+    mapping, reason = read_mapping(Path(sys.argv[2]).read_bytes())
+except OSError as error:
+    mapping, reason = None, 'Capability file cannot be read: ' + type(error).__name__
+if reason:
     result = {'ok': False, 'errors': [{'fault': 'model', 'code': 'capability_mapping',
-        'path': 'capabilities.json', 'message': 'Capability file must contain valid UTF-8 JSON'}]}
+        'path': 'capabilities.json', 'message': reason}]}
 else:
     result = validate_capabilities(mapping, model, ''' + repr(_required_tasks(mission)) + ''')
 print(json.dumps(result, allow_nan=False))
@@ -432,8 +434,13 @@ def observe_stage(stage, run_dir, workspace, report, accepted=None, options=None
                    **{key: qualification[key] for key in ('status', 'uncovered') if key in qualification}}]
         kept = [p for p in sorted(out.glob('*'))
                 if intact and p.is_file() and p.name in ('model.json', 'NOTES.md', 'replies.json', BEHAVIOUR)]
-        return _observed(kept, checks, scope='Sealed-input integrity, executable model contract and the candidate\'s '
-                         'own predicted-reply qualification; meaning rests on the device')
+        observed = _observed(kept, checks, scope='Sealed-input integrity, executable model contract and the '
+                             'candidate\'s own predicted-reply qualification; meaning rests on the device')
+        if intact and not present:
+            # The worker ran and left no model: a difference the run repairs before any probe is prepared.
+            from ..configurator import absent_model
+            observed['device_diff'] = absent_model()
+        return observed
     if stage in ('probe', 'ground'):
         from .candidate_context import remember
         _, state = _state(run_dir)
@@ -467,10 +474,10 @@ def observe_stage(stage, run_dir, workspace, report, accepted=None, options=None
                 else:
                     artifacts.append(capabilities)
                     files['capabilities.json'] = capabilities
-                    try:
-                        mapping, parsed = json.loads(raw.decode('utf-8')), True
-                    except (ValueError, UnicodeError):
-                        reason = 'Capability file must contain valid UTF-8 JSON'
+                    # The reason the workspace helper gives a worker for the same bytes.
+                    from .capabilities import read_mapping
+                    mapping, reason = read_mapping(raw)
+                    parsed = reason is None
             if parsed and files.get('model.json'):
                 try:
                     model = json.loads(files['model.json'].read_text(encoding='utf-8'))

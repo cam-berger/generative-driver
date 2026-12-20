@@ -1,11 +1,11 @@
 ---
 name: interpret-interface
-description: Derive a bounded executable interface model (interface-model/8) with the meaning of each operation from supplied firmware or protocol evidence, using only provided tools and inputs, and qualify it offline against its own predicted replies before finishing.
+description: Derive a bounded executable interface model (interface-model/9) with the meaning of each operation from supplied firmware or protocol evidence, using only provided tools and inputs, and qualify it offline against its own predicted replies before finishing.
 ---
 
 # Interpret an executable interface
 
-Read `INTERFACE_MODEL.md`. Deliver `model.json` (`interface-model/8`), `replies.json`, `behaviour.json` (`interface-behaviour/1`) and `NOTES.md`; no target-specific runtime. Use only supplied evidence/tools, no internet. Installed analysis executables/libraries may run outside the workspace; outputs, projects, caches and logs stay here. Input seals establish integrity, not filesystem/network isolation.
+Read `INTERFACE_MODEL.md`. Deliver `model.json` (`interface-model/9`), `replies.json`, `behaviour.json` (`interface-behaviour/1`) and `NOTES.md`; no target-specific runtime. Use only supplied evidence/tools, no internet. Installed analysis executables/libraries may run outside the workspace; outputs, projects, caches and logs stay here. Input seals establish integrity, not filesystem/network isolation.
 
 ## Inputs and analysis
 
@@ -25,9 +25,9 @@ Every operation needs provenance, bounded typed arguments, effect and response g
 
 Reproduce the firmware's answers. Where the firmware rejects or ignores a request, in a mode or for a value, the operation still sends it, and the device's answer is the result. Never send a command that belongs to another task so that a request succeeds: the caller owns that step. Say in the operation's `description` when the firmware rejects or ignores it.
 
-Line replies: use `lines` ending at the firmware's completion line, never `up_to` or newline-only `until`. Identity separately pins firmware, version and machine tokens, plus `final_line_equals`/`final_line_token` and `reject_line_prefix`. Status pins its line shape; writes pin completion, not substring `ok`. `max_lines` is the most lines the firmware sends for the request. Name the line it sends for a refused command under `reject_line_prefix`, whether or not a completion line follows it: that line is the answer. The read still ends at the completion line, at `max_lines` lines or at the deadline, whichever comes first. Where the code shows that nothing follows the rejection line, set `end_on_reject`, and the read ends there. Where the firmware puts an empty line before its reply lines, as AT command sets do, set `skip_blank_lines`. A value after a key and a blank, or at a place in a comma list, has its decoder in `INTERFACE_MODEL.md`, "Expectations and decoding".
+Line replies: use `lines` ending at the firmware's completion line, never `up_to` or newline-only `until`. Identity separately pins firmware, version and machine tokens, plus `final_line_equals`/`final_line_token` and `reject_line_prefix`. Status pins its line shape; writes pin completion, not substring `ok`. `max_lines` is the most lines the firmware sends for the request. Name the line it sends for a refused command under `reject_line_prefix`, whether or not a completion line follows it: that line is the answer. The read still ends at the completion line, at `max_lines` lines or at the deadline, whichever comes first. Where the code shows that nothing follows the rejection line, set `end_on_reject`, and the read ends there. Where the firmware puts an empty line before its reply lines, as AT command sets do, set `skip_blank_lines`. Where a console prints its prompt with no line end after every reply, end the reply at `prompt`; where the code sends the request's bytes back before the reply, state them as `echo`. A value after a key and a blank, or at a place in a comma list, has its decoder in `INTERFACE_MODEL.md`, "Expectations and decoding".
 
-Binary frames: use `frame` with evidence-backed sync, length and integrity. TX `check` covers exactly the bytes verified by firmware, including arguments. Derive width/polynomial/init/shift/final complement and covered range from code. Pin response codes with `prefix_hex` and errors with `reject_prefix_hex`. Record unsupported framing rather than approximating it.
+Binary frames: use `frame` with evidence-backed sync, length and integrity. TX `check` covers exactly the bytes verified by firmware, including arguments. Derive width/polynomial/init/shift/final complement and covered range from code. Pin response codes with `prefix_hex` and errors with `reject_prefix_hex`. Where the code answers one request with frames of different shapes, as an acceptance and a shorter refusal, list each under `frames`; a frame that holds no length field takes an integer `length`. Record unsupported framing rather than approximating it.
 
 ## Meanings
 
@@ -39,7 +39,7 @@ In `behaviour.json`, list for each operation every answer the firmware's code ca
 
 ## Finish
 
-Run `python3 validate.py .` and fix defects. Predict replies from handlers/literals, independently of the model: `interface-replies/1` has one line array per exchange; `/2` has whole-frame `{"hex": ...}` replies including checks. Include completion lines and parameter values; exclude delay steps.
+Run `python3 validate.py .` and fix defects. Predict replies from handlers/literals, independently of the model: `interface-replies/1` has one line array per exchange; `/2` has whole-frame `{"hex": ...}` replies including checks; `/3` states the echo the firmware sends before a reply as `echo_hex`. Include completion lines and parameter values; exclude delay steps.
 
 Run `python3 behaviour_check.py .` and fix its defects: every operation has a row, each row's replies give the row's answer through the model, and no operation sends another's request before its own.
 

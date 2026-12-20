@@ -1,6 +1,6 @@
 """The behaviour table of an interface model (`interface-behaviour/1`) and its offline check.
 
-Decision of the user, 2026-11-28 (`.scratch/pilot-20261127/spec.md`): what the firmware does when it says no is
+Decision of the user, 2026-11-28 (pilot-20261127, in `.scratch/resolved.md`): what the firmware does when it says no is
 tracked formally, not in notes. The table lists, for each operation, every answer the firmware's code can give: one
 row for each condition, in the order the handler checks them, so the first row whose `when` holds applies. An answer
 is `accepts`, `rejects` (a reply the model declares as an error) or `silent` (nothing before the deadline).
@@ -18,8 +18,9 @@ import math
 import struct
 
 from . import checks, meanings
-from .engine import ModelError, _FORMATS, _LENGTH_FORMATS, _arguments, _encode, validate_model
-from .qualify import ScriptedStream, _exchange_steps, _execute, _receive_bound, _script, default_parameters
+from .engine import ModelError, _FORMATS, _LENGTH_FORMATS, _accepted_frames, _arguments, _encode, validate_model
+from .qualify import (ScriptedStream, _echoed, _exchange_steps, _execute, _is_hex, _receive_bound, _script,
+                      default_parameters)
 
 SCHEMA = 'interface-behaviour/1'
 ANSWERS = ('accepts', 'rejects', 'silent')
@@ -54,7 +55,9 @@ def _number(value):
 def answer_of(result):
     """`accepts`, `rejects` or `silent` as one execution result (`interface-result/1`) shows the device answered the
     requested operation, else None. A rejection is that operation's last exchange, completed, with a reply the model
-    declares as an error. Silence is that exchange timing out with nothing received, after the identity verified."""
+    declares as an error. Silence is that exchange timing out with nothing received, after the identity verified.
+    The echo of the request is not an answer: an exchange that received its whole echo and nothing more was silent
+    (docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md, decision 4)."""
     if result.get('ok') is True:
         return 'accepts'
     transcript = result.get('transcript')
@@ -64,7 +67,9 @@ def answer_of(result):
     if last.get('status') == 'completed' and last.get('device_rejected') is True:
         return 'rejects'
     error = result.get('error') if type(result.get('error')) is dict else {}
-    silent = error.get('code') == 'timeout' and last.get('status') == 'attempted' and last.get('rx_hex') == ''
+    received, echoed = last.get('rx_hex'), last.get('echo_bytes')
+    nothing = received == '' or (type(echoed) is int and type(received) is str and len(received) == 2 * echoed)
+    silent = error.get('code') == 'timeout' and last.get('status') == 'attempted' and nothing
     return 'silent' if silent and result.get('identity_verified') is True else None
 
 
@@ -351,13 +356,23 @@ def _replies(model, operation, row, where, tested):
     usb = model['channel']['type'] == 'usb'
     for index, (step, reply) in enumerate(zip(exchanges, replies['steps'])):
         loc = where + '.steps.' + str(index)
+        if type(reply) is dict and 'echo_hex' in reply:
+            # The echo the device sends back before the reply, as an entry of interface-replies/3 states it.
+            _need(not usb and set(reply) in ({'echo_hex', 'lines'}, {'echo_hex', 'hex'})
+                  and _is_hex(reply['echo_hex']) and reply['echo_hex'], loc,
+                  'a reply after an echo is {"echo_hex": "<nonempty hexadecimal bytes>"} with either "lines" or "hex"')
+            reply = _echoed(reply)[1]
+        else:
+            _need('echo' not in step, loc,
+                  'this step declares an echo, so its reply states the echo the device sends: '
+                  '{"echo_hex": "<the echo>", "lines": [...]} or {"echo_hex": "<the echo>", "hex": "..."}')
         if type(reply) is dict:
-            _need(set(reply) == {'hex'} and type(reply['hex']) is str and len(reply['hex']) % 2 == 0
-                  and all(c in '0123456789abcdefABCDEF' for c in reply['hex'])
+            _need(set(reply) == {'hex'} and _is_hex(reply['hex'])
                   and (bool(reply['hex']) == (_receive_bound(step['rx']) > 0) if usb else bool(reply['hex'])), loc,
                   'a binary reply is {"hex": "<hexadecimal bytes>"}')
         else:
-            _need(not usb and step['rx']['mode'] != 'frame' and type(reply) is list and 1 <= len(reply) <= 4096
+            _need(not usb and step['rx']['mode'] not in ('frame', 'frames') and type(reply) is list
+                  and 1 <= len(reply) <= 4096
                   and all(type(line) is str and line.isascii() and '\n' not in line and '\r' not in line
                           for line in reply), loc,
                   'a reply is a nonempty list of ASCII lines without terminators, or {"hex": ...} for bytes')
@@ -489,9 +504,12 @@ def _replay(model, name, row, identity):
     script, _ = _script(model, replies, name, row['replies']['parameters'], b'\n', declared=True)
     declared = len(script)
     if row['answer'] == 'silent' or len(row['replies']['steps']) < len(_exchange_steps(model['operations'][name])):
-        step = _exchange_steps(model['operations'][name])[len(row['replies']['steps'])]
+        index = len(row['replies']['steps'])
+        step = _exchange_steps(model['operations'][name])[index]
+        # On a stream, the silence of a step that sends nothing follows the reply before it, as its reply would.
         script.append((b'', 'timeout', _receive_bound(step['rx']) > 0, step['rx']['mode'] == 'frame')
-                      if model['channel']['type'] == 'usb' else (b'', 'timeout'))
+                      if model['channel']['type'] == 'usb' else
+                      (b'', 'timeout', index > 0 and not _encode(step['tx'], row['replies']['parameters'])))
     device = ScriptedStream(script, 0)
     result = _execute(model, name, row['replies']['parameters'], device)
     state = device.state()
@@ -619,11 +637,42 @@ def _other_tasks(model):
     return defects, inconclusive
 
 
+def _unlisted_rejections(model, listed):
+    """A defect for each rejection frame of a `frames` receive that no listed `rejects` row of its operation replies
+    with at that step. A rejection frame says the firmware can refuse the request, and the table says when
+    (docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md, decision 7)."""
+    defects = []
+    for name, rows in listed.items():
+        exchange = -1
+        for index, step in enumerate(model['operations'][name]['steps']):
+            if step['op'] not in ('exchange', 'usb_control'):
+                continue
+            exchange += 1
+            if step['rx']['mode'] != 'frames':
+                continue
+            specs = checks.frames_spec(step['rx'])
+            replied = set(_accepted_frames(specs, step['expect']))
+            for row in rows:
+                steps = row['replies']['steps']
+                last = _echoed(steps[-1])[1] if steps else None
+                if row['answer'] == 'rejects' and len(steps) == exchange + 1 and type(last) is dict:
+                    try:
+                        replied.add(checks.select_frame(bytes.fromhex(last['hex']), specs)[0])
+                    except checks.FrameError:
+                        pass
+            defects += [{'where': f'operations.{name}.steps.{index}.rx.frames.{frame}',
+                         'what': f"no rejects row replies with this rejection frame (sync {spec['sync'].hex()}). "
+                                 'List the condition under which the firmware sends it, or remove the frame'}
+                        for frame, spec in enumerate(specs) if frame not in replied]
+    return defects
+
+
 def behaviour_check(model, table):
     """Check a behaviour table against its model, offline: `{ok, defects, rows}`.
 
-    - Listed: the table is valid and every operation of the model has a row. Each defect is `{where, what}`, with
-      the `row` id when it has one.
+    - Listed: the table is valid, every operation of the model has a row, and every rejection frame of a `frames`
+      receive is the reply of a `rejects` row that ends at its step. Each defect is `{where, what}`, with the `row`
+      id when it has one.
     - Implemented: each listed row's `replies`, run through the model's own engine over the scripted device that
       qualification uses, give the row's answer and are read whole. `rows` holds
       `{id, operation, answer, implemented}` for each listed row, in order, with a `reason` when it is not
@@ -682,6 +731,7 @@ def behaviour_check(model, table):
                                     'is silent') + ', but ' + entry['reason'] + '. A rejection is a reply the step\'s '
                                     'reject_line_prefix or reject_prefix_hex names; silence is no reply before the '
                                     'deadline'})
+    defects.extend(_unlisted_rejections(model, listed))
     others, inconclusive = _other_tasks(model)
     defects.extend(others)
     return {'ok': not defects, 'defects': defects, 'rows': rows,

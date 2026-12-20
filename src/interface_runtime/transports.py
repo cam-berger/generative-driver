@@ -65,7 +65,8 @@ def _string(value, name):
 
 def capabilities():
     return {kind: {'exchange_modes': modes, 'control': kind == 'usb'} for kind, modes in [
-        ('uart', ['exact', 'until', 'up_to', 'lines', 'frame']), ('tcp', ['exact', 'until', 'up_to', 'lines', 'frame']),
+        ('uart', ['exact', 'until', 'up_to', 'lines', 'frame', 'frames']),
+        ('tcp', ['exact', 'until', 'up_to', 'lines', 'frame', 'frames']),
         ('i2c', ['exact']), ('spi', ['exact']), ('usb', ['exact', 'up_to', 'frame'])]}
 
 
@@ -154,6 +155,12 @@ def _request(tx, rx, timeout_ms, modes):
         except checks.CheckError as exc:
             _fail(str(exc))
         return mode, spec['max'], spec
+    if mode == 'frames':
+        try:
+            specs = checks.frames_spec(rx)
+        except checks.CheckError as exc:
+            _fail(str(exc))
+        return mode, rx['max_bytes'], specs
     if mode == 'exact':
         _fields(rx, ['mode','length'], ['mode','length'], 'rx')
         bound = _integer(rx['length'], 0, MAX_BYTES, 'length')
@@ -164,8 +171,9 @@ def _request(tx, rx, timeout_ms, modes):
         _flags(rx, ('skip_blank_lines', 'end_on_reject'))
         bound = _integer(rx['max_bytes'], 2, MAX_BYTES, 'max_bytes')
         end = rx['end']
-        if (not isinstance(end, dict) or len(end) != 1 or next(iter(end)) not in ('line_equals','line_token','line_prefix')):
-            _fail('end must hold exactly one of line_equals, line_token, line_prefix')
+        if (not isinstance(end, dict) or len(end) != 1
+                or next(iter(end)) not in ('line_equals','line_token','line_prefix','prompt')):
+            _fail('end must hold exactly one of line_equals, line_token, line_prefix, prompt')
         value = next(iter(end.values()))
         if not isinstance(value, str) or not value or not value.isascii() or any(not 32 <= ord(c) < 127 for c in value):
             _fail('completion line form must be nonempty printable ASCII')
@@ -311,19 +319,30 @@ class _Stream(_Handle):
         that fills `bound`, after which nothing can follow; when the deadline has `expired`, the last complete line
         of a reply that holds a rejection, and None for any other: a completion line that arrives late is still
         late. A device may answer a refused request with its rejection
-        line in place of its completion line (.scratch/pilot-20261127/spec.md, ticket 01, which reverses the
+        line in place of its completion line (pilot-20261127 ticket 01, in .scratch/resolved.md, which reverses the
         2026-10-27 rule that a rejection counts only with its completion line).
+        When rx['end'] is a `prompt`, the reply ends at the first line start that the prompt's bytes follow, with no
+        line end, and the count runs through the prompt. A line that only begins as the prompt does is a line of the
+        reply. The prompt follows a rejection too, so a rejection does not end the read at rx['max_lines']
+        (docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md, decision 5).
         With rx['end_on_reject'] the rejection line itself ends the reply, as the completion line does: the device
         sends nothing after it. With rx['skip_blank_lines'] a blank line is read and kept but is no line of the
         reply: it is not counted against rx['max_lines'], and its bytes still count against `bound`.
         Framing violations and bound overruns fail the transaction."""
         end = rx['end']
         key, value = next(iter(end.items()))
+        prompt = value.encode('ascii') if key == 'prompt' else None
         newline = rx.get('newline', 'auto')
         start = 0
         lines = 0
         rejected = False
         while True:
+            if prompt is not None and self.buffer.startswith(prompt, start):
+                if expired and not rejected:
+                    return None
+                if start + len(prompt) > bound:
+                    _fail('prompt exceeds max_bytes', 'limit')
+                return start + len(prompt)
             cut = self.buffer.find(b'\n', start)
             if cut < 0:
                 if rejected and (expired or start == bound):
@@ -353,32 +372,53 @@ class _Stream(_Handle):
                 if cut + 1 > bound:
                     _fail('completion line exceeds max_bytes', 'limit')
                 return cut + 1
-            if rejected and (lines == rx.get('max_lines', 4096) or rejects_here and rx.get('end_on_reject')):
+            if rejected and prompt is None and (lines == rx.get('max_lines', 4096)
+                                                 or rejects_here and rx.get('end_on_reject')):
                 if cut + 1 > bound:
                     _fail('rejection reply exceeds max_bytes', 'limit')
                 return cut + 1
             start = cut + 1
-    def exchange(self, tx, rx, timeout_ms, rejects=()):
-        """`rejects` are the line prefixes the step declares as the device's rejections; see `_line_end`."""
-        mode, bound, delimiter = _request(tx, rx, timeout_ms, ('exact','until','up_to','lines','frame'))
+    def exchange(self, tx, rx, timeout_ms, rejects=(), echo=b''):
+        """`rejects` are the line prefixes the step declares as the device's rejections; see `_line_end`.
+        `echo` is what the step declares the device sends back before its reply: exactly those bytes are read first
+        and compared as they arrive, within the same deadline, and the first that differs fails `echo_mismatch`.
+        The result is the echo and then the reply
+        (docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md, decision 4)."""
+        mode, bound, delimiter = _request(tx, rx, timeout_ms, ('exact','until','up_to','lines','frame','frames'))
+        if not isinstance(echo, bytes) or len(echo) + bound > MAX_BYTES:
+            _fail('echo must be bytes that fit the transaction bound with the reply')
         self._check()
         deadline = time.monotonic() + timeout_ms / 1000
+        head = b''
         try:
             self._write(tx, deadline)
+            while echo:
+                have = min(len(self.buffer), len(echo))
+                differs = next((at for at in range(have) if self.buffer[at] != echo[at]), None)
+                if differs is not None:
+                    _fail(f'echo differs from the request at byte {differs}', 'echo_mismatch')
+                if have == len(echo):
+                    head = echo
+                    del self.buffer[:have]
+                    break
+                self.buffer.extend(self._read(min(4096, len(echo) - have), deadline))
+                _remaining(deadline)
             if bound == 0:
-                return b''
+                return head
             while True:
                 if mode == 'lines':
                     count = self._line_end(rx, bound, rejects)
                     if count is not None:
                         break
-                elif mode == 'frame':
-                    # `delimiter` carries the frame spec here. No hunting: the reply must start with
-                    # the sync bytes, and a bad length, trailer or check fails the transaction.
-                    total = checks.frame_total(self.buffer, delimiter)
+                elif mode in ('frame', 'frames'):
+                    # `delimiter` carries the frame spec here, or the specs of a `frames` receive, of which the
+                    # reply's first bytes select one. No hunting: the reply must start with the sync bytes, and a
+                    # bad length, trailer or check fails the transaction.
+                    spec = delimiter if mode == 'frame' else checks.select_frame(self.buffer, delimiter)[1]
+                    total = None if spec is None else checks.frame_total(self.buffer, spec)
                     if total is not None and len(self.buffer) >= total:
                         count = total
-                        checks.verify_frame(self.buffer[:count], delimiter)
+                        checks.verify_frame(self.buffer[:count], spec)
                         break
                     if total is not None:
                         size = min(4096, total - len(self.buffer))
@@ -411,11 +451,11 @@ class _Stream(_Handle):
                     break
             result = bytes(self.buffer[:count])
             del self.buffer[:count]
-            return result
+            return head + result
         except checks.FrameError as exc:
-            self._error(TransportError(exc.code, str(exc)), self.buffer)
+            self._error(TransportError(exc.code, str(exc)), head + self.buffer)
         except Exception as exc:
-            self._error(exc, self.buffer)
+            self._error(exc, head + self.buffer)
 
 
 class _USB(_Handle):

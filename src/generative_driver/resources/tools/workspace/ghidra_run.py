@@ -60,6 +60,7 @@ import signal
 import subprocess
 import sys
 import time
+from xml.etree import ElementTree
 
 POSTSCRIPT = "ExportDecomp.java"
 PROJECT_NAME = "analysis"
@@ -385,6 +386,66 @@ def preflight(workspace, image, ghidra_path, java_home, export_dir, script_path,
     return problems
 
 
+def _raise(error):
+    raise error
+
+
+def names_external_modules(ghidra_path):
+    """Whether the launch properties of the Ghidra at `ghidra_path` name `ghidra.external.modules`, the Java property
+    that has Ghidra load modules from folders of the operator's choosing. Its launcher gives every launch the Java
+    options and environment variables of that file's lines, comments apart. An installation with no such file names
+    nothing."""
+    try:
+        with open(os.path.join(ghidra_path, "support", "launch.properties"), "rb") as handle:
+            lines = handle.read().splitlines()
+    except FileNotFoundError:
+        return False
+    return any(b"ghidra.external.modules" in line for line in lines if not line.strip().startswith((b"#", b"//")))
+
+
+def installed_languages(ghidra_path, workspace):
+    """The language ids of the `.ldefs` files that the Ghidra at `ghidra_path` can load when this helper launches it,
+    sorted: every such file under the application's `Ghidra` and `GPL` folders, where its modules are, and under the
+    settings folder of `workspace`, where `build_env` has the launch keep its own extensions. Each is read as XML,
+    as Ghidra reads it. Empty when there is no such file, when one of them, a folder on the way or the launch
+    properties cannot be read, and when those properties name modules kept elsewhere (`names_external_modules`): a
+    list that may be short refuses nothing."""
+    ids, seen = set(), set()
+    tops = (os.path.join(ghidra_path, "Ghidra"), os.path.join(ghidra_path, "GPL"),
+            os.path.join(workspace, "settings"))
+    try:
+        if names_external_modules(ghidra_path):
+            return []
+        for top in filter(os.path.isdir, tops):
+            for folder, below, names in os.walk(top, onerror=_raise, followlinks=True):
+                real = os.path.realpath(folder)
+                if real in seen:
+                    del below[:]  # A link back to a folder already read.
+                    continue
+                seen.add(real)
+                for name in names:
+                    if name.endswith(".ldefs"):
+                        root = ElementTree.parse(os.path.join(folder, name)).getroot()
+                        ids.update(language.get("id") for language in root.iter("language") if language.get("id"))
+    except (OSError, ValueError, LookupError, ElementTree.ParseError):
+        return []
+    return sorted(ids)
+
+
+def unknown_language(ghidra_path, workspace, processor):
+    """Why the Ghidra at `ghidra_path`, launched on `workspace`, cannot import with `processor`, or None: the id is
+    not among those its `.ldefs` files list, in exact case. With no list (`installed_languages`) nothing is
+    checked; `preflight` says when the folder is no Ghidra."""
+    installed = installed_languages(ghidra_path, workspace)
+    if not installed or processor in installed:
+        return None
+    name = str(processor).split(":", 1)[0]
+    same = [language for language in installed if language.split(":", 1)[0] == name]
+    return f"processor is not a language id of this Ghidra: {processor}. " + (
+        f"Its ids for {name}: " + ", ".join(same) if same else
+        f"It has no {name} language; its processors: " + ", ".join(sorted({i.split(":", 1)[0] for i in installed})))
+
+
 def run(workspace, image, base_address, processor, ghidra_path, java_home, export_dir,
         loader="BinaryLoader", prescripts=None, script_path=None, timeout_s=1800, noanalysis=False,
         project_name=PROJECT_NAME, navigation_max_bytes=None):
@@ -407,6 +468,10 @@ def run(workspace, image, base_address, processor, ghidra_path, java_home, expor
     result["base_address"] = "0x%08x" % base
     problems = preflight(workspace, image, ghidra_path, java_home, export_dir, script_path, prescripts, timeout_s,
                          navigation_max_bytes)
+    # A folder that is no Ghidra has no languages to check and may be any size.
+    unknown = None if problems else unknown_language(ghidra_path, workspace, processor)
+    if unknown:
+        problems.append(unknown)
     if problems:
         result["reasons"] = problems
         return result
@@ -523,7 +588,9 @@ def main(argv=None):
     ap.add_argument("--workspace", required=True, help="absolute, whitespace-free directory the run may write")
     ap.add_argument("--image", required=True, help="raw image to import")
     ap.add_argument("--base-address", required=True, help="hexadecimal load address, with or without 0x")
-    ap.add_argument("--processor", required=True, help="Ghidra language id, for example ARM:LE:32:Cortex")
+    ap.add_argument("--processor", required=True,
+                    help="Ghidra language id that the .ldefs files of --ghidra-path list, for example "
+                         "ARM:LE:32:Cortex")
     ap.add_argument("--ghidra-path", required=True, help="Ghidra installation directory")
     ap.add_argument("--java-home", required=True, help="JDK directory whose bin/java runs Ghidra")
     ap.add_argument("--export-dir", required=True, help="absent or empty directory for the exporter")

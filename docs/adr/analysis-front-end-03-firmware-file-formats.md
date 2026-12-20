@@ -1,0 +1,55 @@
+# Read Intel HEX, S-record and UF2
+
+Status: ready-for-agent
+Done: F1 to F5, the parsers in `_toolchain/firmware_formats.py`, not yet called by acquire. Open: F6 to F8, which
+need acquire to write the conversion record, the run's `architecture` option, the kit analysis reading both, and AVR
+and MSP430 seeding scripts that need a Ghidra installation to write against.
+
+Seams: toolchain (`acquire_firmware_artifact`), configurator (kit analysis decision takes the conversion's
+`load_address`).
+
+Workstream `analysis-front-end`; its terms and rules are in
+[ticket 01](analysis-front-end-01-seed-every-vector.md).
+
+## Problem
+
+Only raw bytes and ELF are read. Intel HEX, Motorola S-record and UF2, the usual distribution formats for AVR, PIC
+and many vendor tools, are not.
+
+## What to build
+
+Acquire converts `.hex`, `.srec`/`.s19`/`.mot` and `.uf2` inputs to `interpret-input.bin` plus `load_address` (the
+lowest address). Parsers are standard library only, in one new module under `_toolchain/`.
+
+- These formats do not name the processor, so a run may name an `architecture` option (`cortex-m`, `avr`, `msp430`)
+  that the conversion record carries and the kit analysis uses for the converted image: `avr` and `msp430` load with
+  `BinaryLoader` and that processor's language at `load_address`. Each is seeded from its own reset vector.
+- AVR resets to address 0 unless the boot reset fuse (`BOOTRST`) moves reset to the start of the boot section, so a
+  run with `architecture: avr` may also name `reset_address` (default `0`): the entry there is seeded as the reset
+  program, and the image must cover it. When `reset_address` is not 0 and the image also covers address 0 (an
+  application plus bootloader image), the vector table at 0 is seeded as a `later` program; a bootloader-only image
+  needs only its reset address.
+- MSP430 is seeded from the 16-bit little-endian word at `0xFFFE`, so the image must cover `0xFFFE` to `0xFFFF`.
+- An image that lacks its architecture's reset vector is `undecided`, and the reason names the missing address.
+  Without the option, today's Cortex-M check applies and anything else stays `undecided`.
+- Conversion refuses gaps larger than 1 MiB and overlapping records. The original file is kept as an artifact with
+  its hash; the conversion record names the format.
+
+## Behaviours to test first
+
+- F1. An Intel HEX file with extended linear address records becomes the expected bytes and `load_address`.
+- F2. A record with a wrong checksum is refused, naming the line.
+- F3. S-record S1/S2/S3 data records; an S0 header is kept in the conversion record.
+- F4. UF2 blocks out of order are assembled; a family id is recorded.
+- F5. A gap larger than 1 MiB is refused, naming both addresses.
+- F6. The kit analysis decides a converted Cortex-M image at the conversion's `load_address`, not at its own guess.
+- F7. A converted image with `architecture: avr` is decided with the AVR language and `BinaryLoader` at its
+  `load_address`, seeded from the jump at address 0. An `msp430` image loaded at `0xC000` is seeded from the word at
+  `0xFFFE`, not from its first bytes.
+- F7b. An `msp430` image that does not cover `0xFFFE` is `undecided`, naming the address; likewise an `avr` image
+  that does not cover its `reset_address` (address 0 when the option is absent).
+- F7c. A bootloader-only `avr` image loaded at `0x7000` with `reset_address: 0x7000` is decided and seeded from the
+  entry at `0x7000`, although it does not cover address 0.
+- F7d. A combined `avr` image covering `0x0000` and `0x7000` with `reset_address: 0x7000` seeds `0x7000` as the
+  reset program and the vector table at 0 as a `later` program.
+- F8. A converted AVR image with no `architecture` option is `undecided`, and the reason names the option.

@@ -14,7 +14,7 @@ Before implementation, read [CONTEXT.md](CONTEXT.md) and the [accepted design](d
 
 ### Issue tracker
 
-Track specs and tickets as local Markdown under `.scratch/<feature>/`. See [issue tracker conventions](docs/agents/issue-tracker.md).
+Track tickets and decision records as local Markdown in one folder, `docs/adr/`, with no spec files. See [issue tracker conventions](docs/agents/issue-tracker.md).
 
 ### Triage labels
 

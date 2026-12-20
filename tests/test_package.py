@@ -295,8 +295,7 @@ class ToolFaultTests(unittest.TestCase):
                     ("too many samples", text, {"n": 101}, "ValueError: sample count must be integer 1..100"),
                     ("no samples", text, {"n": 0}, "ValueError: sample count must be integer 1..100"),
                     ("an evidence bound the model exceeds", json.dumps(bounded), {"operation": "dump", "n": 100},
-                     "ValueError: requested probe exceeds evidence bound"),
-                    ("a replay fixture that is not there", text, {"replay": str(root / "missing-replay.json")}, "FileNotFoundError: ")):
+                     "ValueError: requested probe exceeds evidence bound")):
                 with self.subTest(refusal=name):
                     model = root / name.replace(" ", "-"); model.mkdir()
                     if content is not None:
@@ -308,6 +307,14 @@ class ToolFaultTests(unittest.TestCase):
                     self.assertTrue(refused["error"].startswith(says), refused)
                     self.assertNotIn("results", refused)
                     self.assertNotIn("probe", refused)
+            # A replay fixture that is not there is refused by its argument's name, before the tool runs.
+            model = root / "no-replay"; model.mkdir()
+            (model / "model.json").write_text(text)
+            refused = call_tool("probe_run", {"run_dir": str(root / "run"), "model_dir": str(model), "operation": "measure",
+                                              "n": 1, "replay": str(root / "missing-replay.json")})
+            self.assertEqual((refused["_exit"], refused["ok"], refused["transport_open_attempted"]),
+                             (1, False, False), refused)
+            self.assertEqual([defect["where"] for defect in refused["defects"]], ["replay"], refused)
             self.assertEqual((seen, opened), ([], []))
             # The same tool reaches the device with a model it accepts.
             model = root / "model"; model.mkdir()
@@ -505,8 +512,9 @@ class RegisterFamilyTests(unittest.TestCase):
             (model / "model.json").write_text(json.dumps(REGISTER_MODEL))
             (model / "convert.py").write_text(marking(marker))
             supplied = contents(model)
-            # No tool reads the probe record: none exists.
-            probe = str(root / "no-such-probe.json")
+            # No tool reads the probe record: it is not JSON, and a tool that read it would fail on that instead.
+            probe = str(root / "unread-probe.json")
+            Path(probe).write_text("not JSON")
             for tool, arguments in (("model_validate", {}),
                                     ("probe_run", {"binding": {"url": "ftdi://ftdi:232h/1"}}),
                                     ("probe_diff", {"probe": probe}),
@@ -596,9 +604,9 @@ def retagged_package(root, tag):
 
 
 class EarlierFormatTests(unittest.TestCase):
-    """Two driver formats are read, `interface-model/8` and the `interface-model/7` before it. A model that names an
-    earlier tag is refused by that name, and so is a package that holds one
-    (docs/adr/0010-a-package-is-data-in-one-format.md, decision 3 and its amendment)."""
+    """Three driver formats are read, `interface-model/9` and the `interface-model/8` and `interface-model/7` before
+    it. A model that names an earlier tag is refused by that name, and so is a package that holds one
+    (docs/adr/0010-a-package-is-data-in-one-format.md, decision 3 and its amendments)."""
 
     def test_02_B2_each_tool_refuses_a_model_of_an_earlier_tag_by_name(self):
         from generative_driver.toolkit import call_tool
@@ -609,8 +617,11 @@ class EarlierFormatTests(unittest.TestCase):
         binding = {"binding": {"port": "/dev/null"}}
         with tempfile.TemporaryDirectory() as temp, patch("interface_runtime.evidence.open_transport", transport):
             root = Path(temp).resolve()
-            # Neither the probe record nor the replies exist: a tool that read one would fail on that instead.
-            probe, replies = str(root / "no-such-probe.json"), str(root / "no-such-replies.json")
+            # Neither the probe record nor the replies is JSON: a tool that read one would fail on that instead. (One
+            # that is not there at all is refused first, by its argument: run-faults ticket 01.)
+            probe, replies = str(root / "unread-probe.json"), str(root / "unread-replies.json")
+            for unread in (probe, replies):
+                Path(unread).write_text("not JSON")
             for tag in EARLIER_TAGS:
                 model = root / ("model-" + tag[-1]); model.mkdir()
                 (model / "model.json").write_text(json.dumps(dict(example_model(), schema=tag)))
@@ -625,7 +636,7 @@ class EarlierFormatTests(unittest.TestCase):
                         refused = call_tool(tool, {"run_dir": str(run), "model_dir": str(model), **arguments})
                         self.assertEqual((refused.get("ok"), refused["_exit"]), (False, 1), refused)
                         self.assertIn(repr(tag), said(refused), refused)
-                        self.assertIn("interface-model/8", said(refused), refused)
+                        self.assertIn("interface-model/9", said(refused), refused)
                         if tool in ("interface_execute", "probe_run"):
                             self.assertIs(refused.get("transport_open_attempted"), False, refused)
                         # Nothing was written: no file beside the model, no record, report or package folder.
@@ -656,7 +667,7 @@ class EarlierFormatTests(unittest.TestCase):
                     refused = call_tool(tool, {"run_dir": str(run), "package_dir": str(package), **arguments})
                     self.assertEqual((refused.get("ok"), refused["_exit"]), (False, 1), (tool, refused))
                     self.assertIn(repr(tag), said(refused), (tool, refused))
-                    self.assertIn("interface-model/8", said(refused), (tool, refused))
+                    self.assertIn("interface-model/9", said(refused), (tool, refused))
                     if tool == "emit_test_live":
                         self.assertIs(refused.get("transport_open_attempted"), False, refused)
                     # No live record was written.
@@ -664,7 +675,7 @@ class EarlierFormatTests(unittest.TestCase):
                 with self.assertRaises(ValueError) as managed:
                     ManagedDriver.open(package, binding={"port": "/dev/null"}, home=root / "home")
                 self.assertIn(repr(tag), str(managed.exception))
-                self.assertIn("interface-model/8", str(managed.exception))
+                self.assertIn("interface-model/9", str(managed.exception))
                 self.assertEqual(contents(package), supplied)
         self.assertEqual(opened, [])
 
@@ -680,7 +691,7 @@ class EarlierFormatTests(unittest.TestCase):
             checked = verify_package(package)
             self.assertFalse(checked["ok"])
             self.assertIn("'interface-model/5'", said(checked), checked)
-            self.assertIn("interface-model/8", said(checked), checked)
+            self.assertIn("interface-model/9", said(checked), checked)
             self.assertNotIn("hash", said(checked), checked)
 
 
@@ -721,7 +732,7 @@ class WorkerDocumentTests(unittest.TestCase):
         from worker_texts import earlier_names, model_document
         self.assertTrue(model_document().is_file(), "the tool has no one model document")
         text = model_document().read_text(encoding="utf-8")
-        self.assertIn("interface-model/8", text)
+        self.assertIn("interface-model/9", text)
         self.assertEqual(earlier_names({"INTERFACE_MODEL.md": text}), [])
         # Every field of the format, and the two codes the tool gives a meaning.
         for field in ("description", "uncertainties", "code", "message", "evidence_refs", "unit", "value", "type",

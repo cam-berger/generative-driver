@@ -169,7 +169,8 @@ print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':
 '''.replace('SOURCE_ROOT',repr(str(Path(generative_driver.__file__).resolve().parents[1]))))
             try:
                 goal='Import a scripted firmware fixture: PRIVATE-OPERATOR-GOAL'
-                run=call('start',{'goal':goal,'inputs':{'image.bin':str(source)},
+                # No repairs, so that the one interpretation that leaves no model is not sent back (run-faults 06).
+                run=call('start',{'goal':goal,'inputs':{'image.bin':str(source)},'max_revisions':0,
                     'executor_config':{'command':[sys.executable,str(fake)]}},home)
                 until=time.monotonic()+10
                 while time.monotonic()<until:

@@ -497,8 +497,8 @@ def test_02_B2_validate_model_refuses_an_earlier_tag_with_one_defect_that_names_
     assert not checked["ok"]
     assert [defect["where"] for defect in checked["defects"]] == ["schema"], checked
     assert repr(tag) in checked["defects"][0]["what"], checked
-    assert "it reads interface-model/8 and interface-model/7" in checked["defects"][0]["what"], checked
-    assert checked["checks_run"] == ["interface-model/8"]
+    assert "it reads interface-model/9, interface-model/8 and interface-model/7" in checked["defects"][0]["what"], checked
+    assert checked["checks_run"] == ["interface-model/9"]
     boundary = Boundary([])
     result = run(model, boundary)
     assert not result["ok"] and not boundary.opened

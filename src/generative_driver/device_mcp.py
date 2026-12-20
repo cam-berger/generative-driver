@@ -1,5 +1,5 @@
 """Serve tools over MCP with the installed MCP SDK, on standard input and output or over Streamable HTTP
-(the package-format Run, Behaviour 03-B13, in `.scratch/resolved.md`; .scratch/serve-over-http/spec.md).
+(the package-format Run, Behaviour 03-B13, and serve-over-http, both in `.scratch/resolved.md`).
 
 `serve_tools` is the server of every tool the kit serves. Run as a module, this serves the generated tools of one
 reuse assignment, which it reaches through the configurator's gateway; `generative-driver serve` is the one way to
@@ -123,8 +123,8 @@ TOKEN_VARIABLE = 'GENERATIVE_DRIVER_GATEWAY_TOKEN'
 class HttpGateway:
     """The reuse gateway of one assignment as a Streamable HTTP server on the loopback, in a process of its own, so
     that fresh reuse reaches the generated tools through the transport `generative-driver serve` offers
-    (.scratch/serve-over-http/verified-serving.md, interface 2). Every request must carry the bearer token held in
-    `TOKEN_VARIABLE`; `env` gives the worker that variable."""
+    (serve-over-http, verified serving, interface 2, in `.scratch/resolved.md`). Every request must carry the bearer
+    token held in `TOKEN_VARIABLE`; `env` gives the worker that variable."""
 
     def __init__(self, command, args, timeout=60):
         import os

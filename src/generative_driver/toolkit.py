@@ -32,6 +32,21 @@ _PATH_ARGUMENTS = {"run_dir", "source_path", "model_dir", "probe", "probe_json",
                    "transcript", "replies", "replay"}
 # Path arguments of one tool only: any other tool ignores an argument of that name, as it always did.
 _TOOL_PATH_ARGUMENTS = {"acquire_document": {"inputs_dir"}}
+# What an input argument must name before its tool runs: the file that must be in the folder it names (None when the
+# path is itself the file), and what to say when it is not there, which names what writes it.
+_MODEL = ("model.json", "No model.json in this folder. An interface model is written by interpretation")
+_RECORD = (None, "No file at this path. A probe record is written by probe_run")
+_REPLAY = (None, "No file at this path. A replay names a recorded trace of the device's replies")
+_REPLIES = (None, "No file at this path. A model's predicted replies are written by interpretation, beside the model")
+# The inputs the dispatcher answers for. A tool that is not here refuses an absent input of its own by name.
+_INPUTS = {
+    "interface_describe": {"model_dir": _MODEL},
+    "interface_execute": {"replay": _REPLAY},
+    "probe_run": {"replay": _REPLAY},
+    "model_qualify": {"model_dir": _MODEL, "replies": _REPLIES},
+    "probe_diff": {"model_dir": _MODEL, "probe": _RECORD},
+    "emit_package": {"model_dir": _MODEL, "probe": _RECORD},
+}
 
 
 def resources_root() -> Path:
@@ -66,6 +81,9 @@ def call_tool(name: str, arguments: dict) -> dict:
     UI's working directory and prevents accidental writes into the installation.
     Agent execution is owned by the configurator, so interpretation only prepares
     a handoff here.
+
+    A call that names an absent input of `_INPUTS` is refused before its tool runs,
+    with one defect for each: the argument as the caller named it and what writes it.
     """
     try:
         if name not in _DISPATCH:
@@ -73,10 +91,12 @@ def call_tool(name: str, arguments: dict) -> dict:
         if not isinstance(arguments, dict):
             raise ValueError("arguments must be an object")
         arguments = dict(arguments)
+        named = {}
         if name in ("emit_package", "probe_diff") and "probe_json" in arguments:
             if "probe" in arguments and arguments["probe"] != arguments["probe_json"]:
                 raise ValueError("probe and probe_json must name the same evidence")
             arguments["probe"] = arguments.pop("probe_json")
+            named["probe"] = "probe_json"
         run = arguments.get("run_dir")
         if not isinstance(run, str) or not Path(run).is_absolute():
             raise ValueError("run_dir must be an absolute path")
@@ -95,6 +115,12 @@ def call_tool(name: str, arguments: dict) -> dict:
             if arguments.get("mode", "prepare") != "prepare":
                 raise ValueError("The configurator launches agents; interpret_run supports mode='prepare' only")
             arguments["mode"] = "prepare"
+        absent = [{"where": named.get(key, key), "what": what} for key, (holds, what) in _INPUTS.get(name, {}).items()
+                  if isinstance(arguments.get(key), str)
+                  and not (Path(arguments[key]) / holds if holds else Path(arguments[key])).is_file()]
+        if absent:
+            # No tool ran, so nothing was opened: a trusted tool's result must say so, or its write counts as sent.
+            return {"ok": False, "defects": absent, "transport_open_attempted": False, "_exit": 1}
         module = importlib.import_module(f"generative_driver._toolchain.{_DISPATCH[name]}")
         function = getattr(module, name)
         signature = inspect.signature(function)

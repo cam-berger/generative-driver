@@ -19,7 +19,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 
 from .setup import SUPPORTED_EXECUTORS, resolve_executor
-from .agents import StageRequest, execute
+from .agents import StageRequest, execute, reported_version
 from . import debug_probe, device_answers, dispatch_outcome, dispatch_record, run_status, service_log, tool_process
 from .service_log import LOG_NAME, ServiceLog
 # Other modules take `digest`, `IntegrityError` and `equivalence_label` from the configurator, so it keeps these names.
@@ -115,6 +115,44 @@ def stage_options(spec):
             options['device']['development_conditions'] = copy.deepcopy(spec['device']['development_conditions'])
     return {**options, 'revision': spec.get('_revision', 0), 'feedback': spec.get('_feedback'),
             'configured_effects': spec['effects']}
+
+
+class _RuntimeAsked:
+    """A run's worker command asked for `--version` in a thread of its own, beside the first worker the run launches,
+    so that no worker is held back for the answer. `record` gets the version and the reason there is none. With no
+    configuration nothing is asked and there is no version."""
+
+    def __init__(self, config, record):
+        self._stop, self._version, self._thread = threading.Event(), None, None
+        if config is not None:
+            self._thread = threading.Thread(target=self._ask, args=(config, record), daemon=True)
+            self._thread.start()
+
+    def _ask(self, config, record):
+        try:
+            version, reason = reported_version(config, self._stop)
+        except OSError as error:
+            version, reason = None, 'The configured command could not be asked for its version: ' + type(error).__name__
+        if not self._stop.is_set():
+            self._version = version
+            record(version, reason)
+
+    def version(self, cancel):
+        """The version the command reported, or None. An answer still to come is waited for, within the bound the
+        asking has, so that a worker which ended first is recorded with it. Once `cancel` is set, before the wait or
+        during it, the asking is ended instead and a command that had not answered has no version."""
+        if self._thread is not None:
+            while self._thread.is_alive() and not cancel.is_set():
+                self._thread.join(.05)
+            if self._thread.is_alive():
+                self.stop()
+        return self._version
+
+    def stop(self):
+        """End an asking that is still going, without an answer."""
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join()
 
 
 def _replay_config(params, config):
@@ -360,16 +398,26 @@ def _runtime_stop(result):
     return {'category': 'host' if host else 'operator', 'reason': result.get('reason') or 'Configured runtime ' + str(status)}
 
 
+def absent_model():
+    """The difference an interpretation leaves when its worker ran and left no `model.json` behind an intact seal: the
+    configurator's own finding about the model, as `model_validate` answers for a folder without one. No device did
+    anything. An interpretation that was skipped leaves none: no worker could change why."""
+    return [{'source': 'model_contract', 'model': {'name': 'model.json', 'sha256': None},
+             'defects': [{'where': 'model.json', 'what': 'missing'}]}]
+
+
 def _outcome(stage, result, checked, *, uncertain, repairs, max_repairs):
     """Decide one stage. Worker report status, failed or not_run checks and missing artifacts never stop, and neither
-    does anything a stage observation reports beyond its stop: no adapter grades a stage."""
+    does anything a stage observation reports beyond its stop: no adapter grades a stage. A difference revises while
+    repairs remain: what the device did at probe or ground, or a model that interpretation did not leave."""
     stop = _runtime_stop(result) or checked.get('stop') or (uncertain and {'category': 'safety', 'reason':
         checked.get('reason') or 'Outstanding effect is uncertain; operator reconciliation is required before further execution'})
     if stop:
         return Outcome('stop', stop['reason'], stop['category'])
-    diff = checked.get('device_diff') if stage in ('probe', 'ground') else None
+    diff = checked.get('device_diff') if stage in ('interpret', 'probe', 'ground') else None
     if diff and repairs < max_repairs:
-        return Outcome('revise', 'Run evidence contradicts the model', diff=diff)
+        return Outcome('revise', 'Interpretation left no model' if stage == 'interpret' else
+                       'Run evidence contradicts the model', diff=diff)
     return Outcome('advance', 'Repair budget exhausted; continuing with best revision' if diff else None)
 
 
@@ -1497,11 +1545,18 @@ class Controller:
             out = self.call('status', {'run_id': run_id})
             spec=json.loads(row['spec'])
             config=spec['executor_config']
+            with self._db() as db:
+                seen = db.execute("SELECT payload FROM events WHERE run_id=? AND kind='runtime.observed' "
+                                  'ORDER BY seq DESC LIMIT 1', (run_id,)).fetchone()
+            seen = json.loads(seen['payload']) if seen else {}
             out.update(scoped_tool_approval=spec.get('scoped_tool_approval'),
                 budget_seconds=spec['budget_seconds'],limits={'max_model_repairs':spec.get('max_revisions',2)},
                 agent={'runtime':spec['executor'],'model':config.get('model'),
                     'provider':config.get('provider') or ('openai' if spec['executor']=='codex' else None),
-                    'version':config.get('version'),'settings':{k:config[k] for k in ('reasoning_effort','max_turns') if k in config}})
+                    # `version` is what the start stated; `version_observed` is what the command last reported.
+                    'version':config.get('version'),'version_observed':seen.get('version'),
+                    'version_reason':seen.get('reason'),
+                    'settings':{k:config[k] for k in ('reasoning_effort','max_turns') if k in config}})
             if 'client_record' in spec:
                 # Given back as the client sent it; the service reads none of it.
                 out['client_record'] = spec['client_record']
@@ -1788,6 +1843,16 @@ class Controller:
             raise ValueError('Run was created under the earlier gated protocol; start a new run')
         return progress
 
+    def _ask_runtime(self, run_id, spec):
+        """The run's Codex command, asked for its version now: the answer becomes the run's `runtime.observed` event.
+        A run on another runtime asks nothing and records nothing."""
+        def record(version, reason):
+            try:
+                self._event(run_id, 'runtime.observed', {'runtime': 'codex', 'version': version, 'reason': reason})
+            except Exception as error:
+                self.log.error(error, step='runtime_version', run_id=run_id)
+        return _RuntimeAsked(spec['executor_config'] if spec['executor'] == 'codex' else None, record)
+
     def _spawn(self, run_id):
         cancel = threading.Event()
         thread = threading.Thread(target=self._run, args=(run_id, cancel), daemon=True)
@@ -1805,7 +1870,7 @@ class Controller:
             raise
 
     def _run(self, run_id, cancel):
-        spec = stage = None
+        spec = stage = asked = None
         run_dir = self.home / 'runs' / run_id
         # This thread runs nothing but this run: what a kit tool catches in its checks is logged with the run.
         running = service_log.here(self.log, run_id)
@@ -1888,6 +1953,9 @@ class Controller:
                 if prepared.get('device_first'):
                     assignment.update(device_first=prepared['device_first'],
                                       effects=prepared['device_first']['effects'])
+                if asked is None:
+                    # Once for each time the run is set going, beside its first worker: the command can change between.
+                    asked = self._ask_runtime(run_id, spec)
                 began = time.time()
                 with self._db() as db:
                     self._claim_binding(assignment.get('binding'),run_id,db)
@@ -1916,7 +1984,7 @@ class Controller:
                     gateway['args'][1] = gateway['args'][1].replace('generative_driver.worker_tools', 'generative_driver.device_mcp')
                     if assignment['allowed_tools']:
                         # Fresh reuse reaches the generated tools over Streamable HTTP, the transport `serve` offers,
-                        # so the verdict it earns covers that server (.scratch/serve-over-http/verified-serving.md).
+                        # so the verdict it earns covers that server (serve-over-http, in .scratch/resolved.md).
                         gateway['transport'] = 'streamable-http'
                 # `status` shows the worker's signs of life while it runs; the launch reports each line it prints.
                 self._stage_workers.began(run_id, attempt, stage, began)
@@ -1927,7 +1995,7 @@ class Controller:
                         from . import interpret_tasks
                         ran = interpret_tasks.run(prepared['tasks'], launch=lambda task, where, words: self._task(
                             run_id, assignment, task, where, words, row['created'] + spec['budget_seconds'],
-                            spec['executor_config'], cancel))
+                            spec['executor_config'], cancel, asked))
                         prepared['interpretation'] = ran['interpretation']
                         result = ran.get('result')
                     if ran is None or ran.get('fallback'):
@@ -1939,6 +2007,7 @@ class Controller:
                             approve_scoped_tools=spec.get('scoped_tool_approval') in ('emulator','bound-device'),
                             on_event=lambda event: self._stage_workers.printed(run_id)),
                             spec['executor_config'], cancel)
+                        result = {**result, 'runtime_version': asked.version(cancel)}
                 finally:
                     self._stage_workers.ended(run_id)
                 record = {'assignment_id': attempt, 'stage': stage, 'revision':revision,'workspace': str(workspace),
@@ -2061,6 +2130,8 @@ class Controller:
             self._state(run_id, 'failed' if category == 'host' else 'blocked', type(exc).__name__ + ': ' + str(exc),
                         outcome_category=category)
         finally:
+            if asked is not None:
+                asked.stop()
             try:
                 if spec:
                     try:
@@ -2469,7 +2540,7 @@ class Controller:
                 **({'undocumented': undocumented} if undocumented else {})}
         return self._generated_reuse(prepared) if stage == 'reuse' else prepared
 
-    def _task(self, run_id, assignment, task, workspace, prompt, deadline, config, cancel):
+    def _task(self, run_id, assignment, task, workspace, prompt, deadline, config, cancel, asked):
         """The runtime result of one interpret task's fresh worker, recorded under the stage attempt's one assignment:
         an event when it starts and when it ends, a reports row of its own and, while it runs, `status.worker.task`
         (06-B10). The worker is bounded by the run's budget (`deadline`) and stopped by a cancel as a stage worker
@@ -2482,6 +2553,7 @@ class Controller:
                                           budget_seconds=max(0.01, deadline - time.time()), report_required=False,
                                           allowed_tools=[], on_event=lambda event: self._stage_workers.printed(run_id)),
                              config, cancel)
+            result = {**result, 'runtime_version': asked.version(cancel)}
         finally:
             self._stage_workers.task(run_id, None)
         record = {'assignment_id': assignment['id'], 'stage': assignment['stage'], 'revision': assignment['revision'],
@@ -2811,7 +2883,8 @@ class Controller:
             if not result.get('ok') and re.search(r'(?i)seal|changed|differ', str(result.get('reason') or '')):
                 return changed('Sealed interpretation evidence changed or is unverifiable: ' + str(reason))
             model = Path(prepared['model_dir'])
-            present = bool((result.get('ok') or result.get('sealed_inputs_unchanged') is True) and (model / 'model.json').is_file())
+            intact = bool(result.get('ok') or result.get('sealed_inputs_unchanged') is True)
+            present = intact and (model / 'model.json').is_file()
             validation = self._check_tool(call_tool, run_dir.name, stage, 'model_validate',
                                           {'run_dir':str(workspace/'checks'),'model_dir':str(model)}) if present else {}
             return handed([str(model)] if present else [], [
@@ -2820,7 +2893,8 @@ class Controller:
                  **({'defects':validation['defects']} if validation.get('defects') else {}),
                  **({'reason':validation['error']} if validation.get('unfinished') else {}),
                  **({} if present else {'reason':'No model.json to validate'})}],
-                scope='Sealed-input integrity and executable model contract; meaning requires probe and independent ground evidence')
+                scope='Sealed-input integrity and executable model contract; meaning requires probe and independent ground evidence',
+                diff=absent_model() if intact and not present else None)
         report = report if isinstance(report, dict) else {}
         paths, dropped, named = [], [], []
         for artifact in report.get('artifacts') if isinstance(report.get('artifacts'), list) else []:

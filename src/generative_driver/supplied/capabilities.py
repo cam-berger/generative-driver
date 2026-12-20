@@ -1,5 +1,25 @@
 """Candidate-only capability binding and validation; no evaluator contracts or I/O."""
+import json
 import math
+
+
+def read_mapping(raw):
+    """The mapping the bytes of a capability file hold and None, or None and why they cannot be read: bytes that are
+    not UTF-8 by the offset of the first, counted from 0; a byte order mark as that; text that is not JSON by its
+    line, its column and the parser's message. A file is read as `json.loads` reads UTF-8 text, and no other way."""
+    refused = 'Capability file must contain valid UTF-8 JSON: '
+    try:
+        text = bytes(raw).decode('utf-8')
+    except UnicodeDecodeError as error:
+        return None, refused + f'the byte at offset {error.start} is not UTF-8'
+    if text.startswith('\ufeff'):
+        return None, refused + 'it starts with a byte order mark'
+    try:
+        return json.loads(text), None
+    except json.JSONDecodeError as error:
+        return None, refused + f'line {error.lineno}, column {error.colno}: {error.msg}'
+    except ValueError as error:
+        return None, refused + str(error)
 
 
 def numeric_value(value):

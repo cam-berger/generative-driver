@@ -213,6 +213,18 @@ class NativeGhidraTests(unittest.TestCase):
             self.assertEqual(problems, [])
             self.assertEqual(completed.returncode, 0, completed.stderr[-2000:])
 
+    def test_03_L1_a_language_id_this_installation_does_not_list_is_refused_before_ghidra_is_launched(self):
+        with tempfile.TemporaryDirectory(prefix="gd-ghidra-", ignore_cleanup_errors=True) as temp:
+            root = Path(temp).resolve()
+            completed, result = self.ghidra_run("unlisted-language", root, processor="ARM:LE:32:NoSuchVariant")
+            self.assertEqual(completed.returncode, 1, completed.stderr[-2000:])
+            [reason] = result["reasons"]
+            start = "processor is not a language id of this Ghidra: ARM:LE:32:NoSuchVariant. Its ids for ARM: "
+            self.assertTrue(reason.startswith(start), reason)
+            # The id the import test above is launched with is among those this installation's files list.
+            self.assertIn(FIXTURE["processor"], reason[len(start):].split(", "))
+            self.assertFalse((root / "analysis" / "logs").exists(), "the analyzer was launched")
+
     def test_K3_a_riscv_elf_from_an_esp_image_loads_as_the_kit_decides_and_yields_both_functions(self):
         from generative_driver import kit_analysis
         with tempfile.TemporaryDirectory(prefix="gd-ghidra-", ignore_cleanup_errors=True) as temp:

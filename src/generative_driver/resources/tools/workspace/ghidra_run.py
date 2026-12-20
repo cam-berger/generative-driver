@@ -53,7 +53,6 @@ truncation. A truncated table verifies and is reported in exports.truncated.
 """
 import argparse
 import datetime
-import glob
 import json
 import os
 import re
@@ -61,6 +60,7 @@ import signal
 import subprocess
 import sys
 import time
+from xml.etree import ElementTree
 
 POSTSCRIPT = "ExportDecomp.java"
 PROJECT_NAME = "analysis"
@@ -386,26 +386,41 @@ def preflight(workspace, image, ghidra_path, java_home, export_dir, script_path,
     return problems
 
 
-def installed_languages(ghidra_path):
-    """The language ids the `.ldefs` files of the Ghidra at `ghidra_path` list, for its processors and its
-    extensions, sorted; none when it holds no such file that can be read."""
-    ids = set()
-    for kind in ("Processors", "Extensions"):
-        pattern = os.path.join(glob.escape(ghidra_path), "Ghidra", kind, "*", "data", "languages", "*.ldefs")
-        for path in glob.glob(pattern):
-            try:
-                with open(path, encoding="utf-8", errors="replace") as handle:
-                    ids.update(re.findall(r'<language\b[^>]*?\bid="([^"]+)"', handle.read()))
-            except OSError:
-                continue
+def _raise(error):
+    raise error
+
+
+def installed_languages(ghidra_path, workspace):
+    """The language ids of the `.ldefs` files that the Ghidra at `ghidra_path` can load when this helper launches it,
+    sorted: every such file under the application's `Ghidra` and `GPL` folders, where its modules are, and under the
+    settings folder of `workspace`, where `build_env` has the launch keep its own extensions. Each is read as XML,
+    as Ghidra reads it. Empty when there is no such file and when one of them, or a folder on the way, cannot be
+    read: a list that may be short refuses nothing."""
+    ids, seen = set(), set()
+    tops = (os.path.join(ghidra_path, "Ghidra"), os.path.join(ghidra_path, "GPL"),
+            os.path.join(workspace, "settings"))
+    try:
+        for top in filter(os.path.isdir, tops):
+            for folder, below, names in os.walk(top, onerror=_raise, followlinks=True):
+                real = os.path.realpath(folder)
+                if real in seen:
+                    del below[:]  # A link back to a folder already read.
+                    continue
+                seen.add(real)
+                for name in names:
+                    if name.endswith(".ldefs"):
+                        root = ElementTree.parse(os.path.join(folder, name)).getroot()
+                        ids.update(language.get("id") for language in root.iter("language") if language.get("id"))
+    except (OSError, ValueError, LookupError, ElementTree.ParseError):
+        return []
     return sorted(ids)
 
 
-def unknown_language(ghidra_path, processor):
-    """Why the Ghidra at `ghidra_path` cannot import with `processor`, or None: the id is not among those its
-    `.ldefs` files list, in exact case. A folder with no such file is not checked; `preflight` says when it is no
-    Ghidra."""
-    installed = installed_languages(ghidra_path)
+def unknown_language(ghidra_path, workspace, processor):
+    """Why the Ghidra at `ghidra_path`, launched on `workspace`, cannot import with `processor`, or None: the id is
+    not among those its `.ldefs` files list, in exact case. With no list (`installed_languages`) nothing is
+    checked; `preflight` says when the folder is no Ghidra."""
+    installed = installed_languages(ghidra_path, workspace)
     if not installed or processor in installed:
         return None
     name = str(processor).split(":", 1)[0]
@@ -437,7 +452,8 @@ def run(workspace, image, base_address, processor, ghidra_path, java_home, expor
     result["base_address"] = "0x%08x" % base
     problems = preflight(workspace, image, ghidra_path, java_home, export_dir, script_path, prescripts, timeout_s,
                          navigation_max_bytes)
-    unknown = unknown_language(ghidra_path, processor)
+    # A folder that is no Ghidra has no languages to check and may be any size.
+    unknown = None if problems else unknown_language(ghidra_path, workspace, processor)
     if unknown:
         problems.append(unknown)
     if problems:

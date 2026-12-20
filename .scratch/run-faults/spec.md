@@ -46,9 +46,11 @@ the generic path: an operator binding, with probe and ground under the operator'
    that are not UTF-8 by the offset of the first, a byte order mark as that, text that is not JSON by line, column
    and the parser's message. The workspace helper and the probe stage's check both use it. What is accepted does not
    change.
-3. **Language id.** `ghidra_run.py` reads the language ids of the `.ldefs` files under the Ghidra it is given. An
-   id that is not among them is refused before Ghidra is launched, with the installed ids of the same processor
-   name. A folder with no such file is not checked: the existing reasons say when it is no Ghidra.
+3. **Language id.** `ghidra_run.py` reads, as XML, the language ids of every `.ldefs` file the Ghidra it is given can
+   load when the helper launches it: those under its `Ghidra` and `GPL` folders and under the settings folder of the
+   workspace, links followed. An id that is not among them is refused before Ghidra is launched, with the installed
+   ids of the same processor name. Nothing is refused when there is no such file or when one of them cannot be
+   read: the existing reasons say when the folder is no Ghidra.
 4. **Runtime's reason.** `agents.execute` keeps the message of the last `error` event (`message`) or `turn.failed`
    event (`error.message`) the runtime prints, as `runtime_error`: whitespace runs made one space, at most 500
    characters. When the runtime exits with an error the reason is "Configured runtime exited with an error: "

@@ -207,6 +207,31 @@ class GhidraExportVerificationTests(unittest.TestCase):
         result, launched = self.analyze_as("INV:LE:32:IMAC", more=more)
         self.assertEqual((result["ok"], launched), (True, True), result.get("reasons"))
 
+    def test_03_L8_launch_properties_that_name_modules_kept_elsewhere_leave_nothing_refused(self):
+        properties = "ghidra/support/launch.properties"
+        shipped = "# Set default encoding to UTF8\nVMARGS=-Dfile.encoding=UTF8\n"
+        named = {
+            "a Java option": "VMARGS=-Dghidra.external.modules=/opt/CustomCpu\n",
+            "a Java option of one platform": "  VMARGS_LINUX = -Dghidra.external.modules=/opt/CustomCpu\r\n",
+            "an environment variable": "ENVVARS=JAVA_TOOL_OPTIONS=-Dghidra.external.modules=/opt/CustomCpu\n",
+        }
+        for how, line in named.items():
+            with self.subTest(how):
+                result, launched = self.analyze_as("INV:LE:32:IMAC", more={properties: shipped + line})
+                self.assertEqual((result["ok"], launched), (True, True), result.get("reasons"))
+        with self.subTest("properties that cannot be read"):
+            result, launched = self.analyze_as("INV:LE:32:IMAC", more={properties + "/folder": ""})
+            self.assertEqual((result["ok"], launched), (True, True), result.get("reasons"))
+        unnamed = {
+            "no such option": shipped,
+            "comments": shipped + "#VMARGS=-Dghidra.external.modules=/opt/CustomCpu\n"
+                                  "  // VMARGS=-Dghidra.external.modules=/opt/CustomCpu\n",
+        }
+        for how, text in unnamed.items():
+            with self.subTest(how):
+                result, launched = self.analyze_as("INV:LE:32:IMAC", more={properties: text})
+                self.assertEqual((result["ok"], launched), (False, False), result)
+
     def test_a_truncated_reference_table_verifies_is_reported_and_is_hashed(self):
         files = export(navigation=manifest(references_tsv={"rows": 1, "rows_found": 3, "truncated": True}))
         result, root = self.analyze(files)

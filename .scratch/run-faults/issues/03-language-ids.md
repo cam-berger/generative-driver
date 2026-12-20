@@ -18,6 +18,8 @@ Interface 3 of the spec.
   beside the application (`GPL`), a file elsewhere in a module's data, an extension in the workspace's settings.
 - L6. Definitions that cannot be read as XML leave nothing refused.
 - L7. A module linked into the installation is listed, and links back into it end.
+- L8. Launch properties that name modules kept elsewhere, or that cannot be read, leave nothing refused; a comment
+  that names them does not count.
 
 ## Done
 
@@ -37,6 +39,18 @@ and are not looked for. `installed_languages` now reads every `.ldefs` file unde
 workspace's `settings`, following links, as XML, and gives no list when one cannot be read (L4 to L7). It is not
 asked for a folder `preflight` refused. `tests/native_ghidra.py` has L1 for the real-Ghidra jobs.
 
-Left: a module named by the Java property `ghidra.external.modules` is not looked for; the helper sets no such
-property, but a `launch.properties` of the installation could. A file Ghidra would not load, in a `build` folder or
-an uninstalled extension, still counts, so its ids are let through to Ghidra.
+After the second review (2026-12-20): the launcher (`support/launch.sh` and `launch.bat`, read at 11.3.2 and 12.2)
+gives every launch the `VMARGS` lines of the installation's `support/launch.properties` as Java options, ahead of
+the helper's own, and sets its `ENVVARS` lines as environment variables where they are unset, which the Java
+option variables are once `build_env` has dropped them. A line there can so define `ghidra.external.modules`, and
+Ghidra then loads the modules it lists (`GhidraApplicationLayout.findGhidraModules`), which the list above lacks.
+`names_external_modules` reads that file as the launcher's `LaunchProperties` does, a line that starts with `#` or
+`//` being a comment, and `installed_languages` gives no list when a line names the property or the file cannot be
+read (L8). The folders the property lists are not read instead: that needs the launcher's reading of the value
+(variables it expands, the platform's path separator) repeated here, for a property Ghidra's source describes as a
+developer's.
+
+Left: the property is looked for by its name in that file only. One that reaches the launch from text the file
+takes from elsewhere, a `${variable}` the launcher expands (12.2) or a file of Java options a line names, is not
+seen. A file Ghidra would not load, in a `build` folder or an uninstalled extension, still counts, so its ids are
+let through to Ghidra.

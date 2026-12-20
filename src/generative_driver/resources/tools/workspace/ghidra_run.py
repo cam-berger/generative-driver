@@ -390,16 +390,32 @@ def _raise(error):
     raise error
 
 
+def names_external_modules(ghidra_path):
+    """Whether the launch properties of the Ghidra at `ghidra_path` name `ghidra.external.modules`, the Java property
+    that has Ghidra load modules from folders of the operator's choosing. Its launcher gives every launch the Java
+    options and environment variables of that file's lines, comments apart. An installation with no such file names
+    nothing."""
+    try:
+        with open(os.path.join(ghidra_path, "support", "launch.properties"), "rb") as handle:
+            lines = handle.read().splitlines()
+    except FileNotFoundError:
+        return False
+    return any(b"ghidra.external.modules" in line for line in lines if not line.strip().startswith((b"#", b"//")))
+
+
 def installed_languages(ghidra_path, workspace):
     """The language ids of the `.ldefs` files that the Ghidra at `ghidra_path` can load when this helper launches it,
     sorted: every such file under the application's `Ghidra` and `GPL` folders, where its modules are, and under the
     settings folder of `workspace`, where `build_env` has the launch keep its own extensions. Each is read as XML,
-    as Ghidra reads it. Empty when there is no such file and when one of them, or a folder on the way, cannot be
-    read: a list that may be short refuses nothing."""
+    as Ghidra reads it. Empty when there is no such file, when one of them, a folder on the way or the launch
+    properties cannot be read, and when those properties name modules kept elsewhere (`names_external_modules`): a
+    list that may be short refuses nothing."""
     ids, seen = set(), set()
     tops = (os.path.join(ghidra_path, "Ghidra"), os.path.join(ghidra_path, "GPL"),
             os.path.join(workspace, "settings"))
     try:
+        if names_external_modules(ghidra_path):
+            return []
         for top in filter(os.path.isdir, tops):
             for folder, below, names in os.walk(top, onerror=_raise, followlinks=True):
                 real = os.path.realpath(folder)

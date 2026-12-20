@@ -57,10 +57,12 @@ the generic path: an operator binding, with probe and ground under the operator'
    followed by it; with no such event the reason is as before. The cause stays `exit_error` and the stop's category
    `host`: nothing is decided from the message's words.
 5. **Observed version.** A run on the Codex runtime asks the configured command for `--version`, as `doctor` does,
-   beside its first worker each time it is set going, and no worker waits for the answer. The answer is a
+   beside its first worker each time it is set going: no worker is held back for the answer. The answer is a
    `runtime.observed` event; the run's `result` gives `agent.version_observed`, or null with
-   `agent.version_reason`. Each worker result's `runtime_version` is the one observed by the time the worker ended.
-   A version the client states stays `agent.version`. Another runtime is asked nothing.
+   `agent.version_reason`. A worker that ends before the answer has its result held until the answer comes, at most
+   the 10 seconds the asking has, and no longer once the run is cancelled, which ends the asking. Each worker
+   result's `runtime_version` is the version known when that result is recorded. A version the client states stays
+   `agent.version`. Another runtime is asked nothing.
 6. **Absent model.** An interpretation whose worker ran and left no `model.json` behind an intact seal is a
    difference of source `model_contract` with the defect `{"where": "model.json", "what": "missing"}`, the answer
    `model_validate` gives for a folder with no model. It revises as any difference does, while repairs remain, and

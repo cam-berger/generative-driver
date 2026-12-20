@@ -119,7 +119,7 @@ def stage_options(spec):
 
 class _RuntimeAsked:
     """A run's worker command asked for `--version` in a thread of its own, beside the first worker the run launches,
-    so that no worker waits for the answer. `record` gets the version and the reason there is none. With no
+    so that no worker is held back for the answer. `record` gets the version and the reason there is none. With no
     configuration nothing is asked and there is no version."""
 
     def __init__(self, config, record):
@@ -137,11 +137,15 @@ class _RuntimeAsked:
             self._version = version
             record(version, reason)
 
-    def version(self, wait=True):
-        """The version the command reported, or None. The answer is waited for, within the bound the asking has,
-        unless `wait` is false: then a command that has not answered yet has no version."""
-        if self._thread is not None and (wait or not self._thread.is_alive()):
-            self._thread.join()
+    def version(self, cancel):
+        """The version the command reported, or None. An answer still to come is waited for, within the bound the
+        asking has, so that a worker which ended first is recorded with it. Once `cancel` is set, before the wait or
+        during it, the asking is ended instead and a command that had not answered has no version."""
+        if self._thread is not None:
+            while self._thread.is_alive() and not cancel.is_set():
+                self._thread.join(.05)
+            if self._thread.is_alive():
+                self.stop()
         return self._version
 
     def stop(self):
@@ -2003,7 +2007,7 @@ class Controller:
                             approve_scoped_tools=spec.get('scoped_tool_approval') in ('emulator','bound-device'),
                             on_event=lambda event: self._stage_workers.printed(run_id)),
                             spec['executor_config'], cancel)
-                        result = {**result, 'runtime_version': asked.version(wait=not cancel.is_set())}
+                        result = {**result, 'runtime_version': asked.version(cancel)}
                 finally:
                     self._stage_workers.ended(run_id)
                 record = {'assignment_id': attempt, 'stage': stage, 'revision':revision,'workspace': str(workspace),
@@ -2549,7 +2553,7 @@ class Controller:
                                           budget_seconds=max(0.01, deadline - time.time()), report_required=False,
                                           allowed_tools=[], on_event=lambda event: self._stage_workers.printed(run_id)),
                              config, cancel)
-            result = {**result, 'runtime_version': asked.version(wait=not cancel.is_set())}
+            result = {**result, 'runtime_version': asked.version(cancel)}
         finally:
             self._stage_workers.task(run_id, None)
         record = {'assignment_id': assignment['id'], 'stage': assignment['stage'], 'revision': assignment['revision'],

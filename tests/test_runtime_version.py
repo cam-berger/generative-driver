@@ -122,7 +122,7 @@ if pathlib.Path({str(quick)!r}).exists():
 time.sleep(60)
 '''
 
-    def test_05_V6_no_worker_waits_for_the_answer_and_a_cancelled_run_stops_the_asking(self):
+    def test_05_V6_no_worker_is_held_back_for_the_answer_and_a_cancelled_run_stops_the_asking(self):
         beat, ready, _, source = self.waits()
         run = self.controller.call('start', {'goal': 'Read the gauge',
                                              'executor_config': {'command': self.command(source)}})
@@ -153,6 +153,32 @@ time.sleep(60)
         [seen] = self.observations(run)
         self.assertEqual(seen['version'], None)
         self.assertIn('gave no answer to `--version` in time', seen['reason'])
+        counted = beat.read_text()
+        time.sleep(.3)
+        self.assertEqual(beat.read_text(), counted, 'The command asked for its version is still running')
+
+    def test_05_V8_a_cancel_ends_the_wait_of_a_worker_that_ended_before_the_answer(self):
+        beat, ready, quick, source = self.waits()
+        quick.touch()
+        with patch('generative_driver.agents.VERSION_ANSWER_SECONDS', 30):
+            run = self.controller.call('start', {'goal': 'Read the gauge',
+                                                 'executor_config': {'command': self.command(source)}})
+            until = time.monotonic() + 5
+            while not (ready.exists() and beat.exists()) and time.monotonic() < until:
+                time.sleep(.02)
+            self.assertTrue(ready.exists() and beat.exists())
+            time.sleep(.5)  # The worker has ended by now and its result waits for the answer.
+            self.assertEqual(self.controller.call('status', run)['status'], 'running')
+            self.controller.call('cancel', run)
+            until = time.monotonic() + 5
+            while time.monotonic() < until and (self.controller.call('status', run)['status'] == 'running'
+                                                 or self.controller.call('status', run)['stopping']):
+                time.sleep(.02)
+            result = self.controller.call('result', run)
+        self.assertEqual((result['status'], result['stopping']), ('cancelled', False), result)
+        self.assertEqual([(worker['cause'], worker['runtime_version']) for worker in result['worker_reports']],
+                         [('exit_error', None)])
+        self.assertEqual(self.observations(run), [])
         counted = beat.read_text()
         time.sleep(.3)
         self.assertEqual(beat.read_text(), counted, 'The command asked for its version is still running')

@@ -14,7 +14,7 @@ How code in this project is built. Build follows these rules, the Reviewer enfor
 
 ## Documentation
 
-- Each module starts with a short doc that says why it exists, citing the ADR or spec decision behind it.
+- Each module starts with a short doc that says why it exists, citing the decision behind it: an ADR, a ticket, or an entry of `.scratch/resolved.md`.
 - Function docs are prose, result first, with names in backticks and no Args or Returns sections.
 - No comments that restate the code. Comment only a why the code cannot show.
 - Code matches its neighbours: single quotes, lines up to 120 columns, and `ValueError` messages in sentence case with no final period and the offending value after a colon.

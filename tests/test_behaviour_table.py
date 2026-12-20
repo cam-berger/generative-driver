@@ -1,7 +1,7 @@
 """The behaviour table of an interface model and its offline check, through the runtime's public function.
 
-Decision of the user, 2026-11-28 (`.scratch/pilot-20261127/spec.md`): the firmware's behaviour is tracked formally,
-row by row. The device here is made up: a dimmer with a mode and a level, over text lines."""
+Decision of the user, 2026-11-28 (pilot-20261127, in `.scratch/resolved.md`): the firmware's behaviour is tracked
+formally, row by row. The device here is made up: a dimmer with a mode and a level, over text lines."""
 import copy
 import json
 from pathlib import Path

@@ -1,6 +1,6 @@
 """The emit check replays a package's probe record through the server a package is served by: its tools on a
 Streamable HTTP server, called over HTTP, each call run in the child runtime with that sample's recorded transactions
-(.scratch/serve-over-http/verified-serving.md, interface 1).
+(serve-over-http, verified serving, interface 1, in `.scratch/resolved.md`).
 
 Packages are emitted from invented models with replayed evidence; no device, model run or physical evidence."""
 import json

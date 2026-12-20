@@ -1,6 +1,6 @@
 """The behaviour table of an interface model (`interface-behaviour/1`) and its offline check.
 
-Decision of the user, 2026-11-28 (`.scratch/pilot-20261127/spec.md`): what the firmware does when it says no is
+Decision of the user, 2026-11-28 (pilot-20261127, in `.scratch/resolved.md`): what the firmware does when it says no is
 tracked formally, not in notes. The table lists, for each operation, every answer the firmware's code can give: one
 row for each condition, in the order the handler checks them, so the first row whose `when` holds applies. An answer
 is `accepts`, `rejects` (a reply the model declares as an error) or `silent` (nothing before the deadline).

@@ -62,7 +62,7 @@ class StandInDeviceRunTests(unittest.TestCase):
         self.assertIsNone(reason, (stage, reason, smoke._logs(home, attempt), [a.shown for a in observed['attempts']]))
         self.assertEqual([attempt.stage for attempt in observed['attempts']], list(STAGES))
         self.assertEqual(observed['verdict'], {'equivalent': True, 'basis': 'self-evidence', 'failed_checks': []})
-        # What ships beside the driver earned the same evidence (.scratch/serve-over-http/verified-serving.md): emit
+        # What ships beside the driver earned the same evidence (serve-over-http, in .scratch/resolved.md): emit
         # replayed the probe record through the served tools, and fresh reuse called its tool at the gateway's URL.
         run = home / 'runs' / observed['run_id']
         checks = [json.loads(line) for record in sorted(run.glob('checks/*/events.jsonl'))

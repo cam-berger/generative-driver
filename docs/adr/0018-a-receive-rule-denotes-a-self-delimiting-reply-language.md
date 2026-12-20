@@ -94,7 +94,7 @@ driver that works. The Modbus half was measured before, on 2026-12-10
   protocol: it checks the effect from the function code and owns the unit address and the idle gap. If it is accepted,
   a Modbus device has two statements and the manual prefers the profile.
 - A reply that is data alone still fails the qualifier's `unrelated` case in a `frames` receive, as in a `frame` receive
-  (`.scratch/modbus-rtu` ticket 03, the owner's choice).
+  (`modbus-rtu` ticket 03, the owner's choice).
 - The two device types shaped this design, so they are development material for any claim about the kit
   ([ADR 0013](0013-how-a-generality-claim-is-measured.md), decision 4). The claim here is scripted: the reader and the
   engine implement the semantics. That a firmware echoes or refuses this way is claimed only from a run on emulated

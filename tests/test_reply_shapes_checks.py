@@ -126,7 +126,7 @@ class FramesCheckTests(unittest.TestCase):
         self.assertIn('bad_length', cases(report, 'read_level', 'BINARY'))
 
     def test_05_F7_a_read_that_is_data_alone_still_shows_the_unrelated_gap(self):
-        # Open as `.scratch/modbus-rtu` ticket 03, the owner's choice: no literal can pin a reply that is data alone.
+        # Open as `modbus-rtu` ticket 03 (docs/adr), the owner's choice: no literal can pin a reply that is data alone.
         report = qualify(devices.pump_model(), devices.pump_replies())
         self.assertEqual(report['not_qualified'], ['read_level'])
         self.assertEqual(gaps(report, 'read_level'), {'BINARY': ['operation:unrelated']})

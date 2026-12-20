@@ -319,7 +319,7 @@ class _Stream(_Handle):
         that fills `bound`, after which nothing can follow; when the deadline has `expired`, the last complete line
         of a reply that holds a rejection, and None for any other: a completion line that arrives late is still
         late. A device may answer a refused request with its rejection
-        line in place of its completion line (.scratch/pilot-20261127/spec.md, ticket 01, which reverses the
+        line in place of its completion line (pilot-20261127 ticket 01, in .scratch/resolved.md, which reverses the
         2026-10-27 rule that a rejection counts only with its completion line).
         When rx['end'] is a `prompt`, the reply ends at the first line start that the prompt's bytes follow, with no
         line end, and the count runs through the prompt. A line that only begins as the prompt does is a line of the

@@ -57,7 +57,7 @@ class StandInModemRunTests(unittest.TestCase):
         self.assertEqual(observed['verdict'], {'equivalent': True, 'basis': 'self-evidence', 'failed_checks': []})
         # The device was asked every command of the model, each in V.250 framing.
         self.assertLessEqual({b'AT+CGMM', b'AT+CPAS', b'AT+CSQ', b'AT+COPS?'}, set(seen))
-        # What ships beside the driver earned the same evidence (.scratch/serve-over-http/verified-serving.md): emit
+        # What ships beside the driver earned the same evidence (serve-over-http, in .scratch/resolved.md): emit
         # replayed the probe record through the served tools, and fresh reuse called its tool at the gateway's URL.
         run = home / 'runs' / observed['run_id']
         checks = [json.loads(line) for record in sorted(run.glob('checks/*/events.jsonl'))

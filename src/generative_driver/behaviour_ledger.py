@@ -1,6 +1,6 @@
 """The behaviour ledger: which rows of a model's behaviour table are listed, implemented and checked on the device.
 
-Decision of the user, 2026-11-28 (`.scratch/pilot-20261127/spec.md`; ticket 02, part E, in `.scratch/resolved.md`):
+Decision of the user, 2026-11-28 (pilot-20261127, and its ticket 02, part E, in `.scratch/resolved.md`):
 the firmware's answers are tracked row by row, and the configurator computes the marks from its own records: its
 `behaviour_check` of the handed-on model and table, and the `row` report of each device call it dispatched. A worker's
 report never sets a mark. The ledger is `configurator.behaviour` in `stage-notes/1`. Nothing in it stops a run or
@@ -18,7 +18,7 @@ A row whose `when` holds `unobservable` is marked `unobservable: true`: its cond
 reports, so only an agreeing call counts for it. The ledger keeps the marker, not the table's text for the condition,
 because the ledger is in the stage notes that later workers read; `behaviour_check` reports the text. The counts and the open question name such rows, and
 those whose condition was not met or could not be observed, apart from rows no call named, so that a table that
-hides more conditions does not look the same as one that hides fewer (`.scratch/honest-ledger/spec.md`, ticket 01).
+hides more conditions does not look the same as one that hides fewer (honest-ledger ticket 01, `.scratch/resolved.md`).
 """
 import copy
 import difflib

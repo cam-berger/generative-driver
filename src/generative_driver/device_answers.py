@@ -1,13 +1,13 @@
 """What workers are told about a device's answers.
 
 A device that rejects a request with a reply the model declares as an error, or that ignores it, has answered. The
-owner decided that such an answer is not a failure (`.scratch/learning-loop/spec.md`): a driver is equivalent to its
-firmware when it sends the request and reports the answer. The interpret skill and task texts under `resources/` give
-the rule to the workers that write a model. `REPAIRING` gives it to the worker that repairs one from a device
-difference, so a repair does not force a request through; `ANSWERED` says what the answers listed beside that
-difference are. `TESTING` tells a probe or ground worker how to test the rows of the model's behaviour table
-(pilot-20261127 ticket 02, part G), and what a test needs that the device could not confirm (unobserved-conditions,
-section 4), both in `.scratch/resolved.md`."""
+owner decided that such an answer is not a failure (`docs/adr/learning-loop-01-tabletop.md`): a driver is equivalent
+to its firmware when it sends the request and reports the answer. The interpret skill and task texts under
+`resources/` give the rule to the workers that write a model. `REPAIRING` gives it to the worker that repairs one
+from a device difference, so a repair does not force a request through; `ANSWERED` says what the answers listed
+beside that difference are. `TESTING` tells a probe or ground worker how to test the rows of the model's behaviour
+table (pilot-20261127 ticket 02, part G), and what a test needs that the device could not confirm
+(unobserved-conditions, section 4), both in `.scratch/resolved.md`."""
 
 REPAIRING = ("A device rejection or silence that the firmware explains is the device's answer, not a defect: keep the "
              'operation as it is and say in its description when the firmware rejects or ignores the request. Never '

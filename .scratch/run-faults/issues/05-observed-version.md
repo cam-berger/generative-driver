@@ -17,7 +17,8 @@ Interface 5 of the spec. It resolves the note on `runtime_version` in `.scratch/
 - V3. A version the client states stays `agent.version`.
 - V4. A run that has launched nothing and a run on another runtime have asked nothing.
 - V5. A resumed run asks again, and its later workers carry the later answer.
-- V6. No worker is held back for the answer, and a cancelled run stops the asking.
+- V6. No worker is held back for the answer, and a cancelled run stops the asking: it has no answer, so
+  `agent.version_observed` and `agent.version_reason` are both null.
 - V7. A command that never answers costs a worker that ended no more than the asking's bound.
 - V8. A cancel ends the wait of a worker that ended before the answer.
 
@@ -37,7 +38,8 @@ end at once when asked for a version.
 After review (2026-12-20): a cancel set while such a result waited was not seen until the asking ended, so the run
 stayed `stopping` for up to the asking's bound. `_RuntimeAsked.version` now takes the run's cancel event, and ends the
 asking when it is set (V8). The spec and `docs/client-interface.md` said "no worker waits for the answer"; they now
-say that no worker is held back and that a result can be.
+say that no worker is held back and that a result can be. They also said that a null `version_observed` comes with
+a reason; a run cancelled before its first answer has neither, and they now say so (V6 asserts it).
 
 Left: a worker that ends on its own before the command answered has its result wait for the answer, at most
 `VERSION_ANSWER_SECONDS` (10), once for each time the run is set going. A cancelled worker does not wait and has no

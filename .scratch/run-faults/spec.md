@@ -60,9 +60,11 @@ the generic path: an operator binding, with probe and ground under the operator'
    `host`: nothing is decided from the message's words.
 5. **Observed version.** A run on the Codex runtime asks the configured command for `--version`, as `doctor` does,
    beside its first worker each time it is set going: no worker is held back for the answer. The answer is a
-   `runtime.observed` event; the run's `result` gives `agent.version_observed`, or null with
-   `agent.version_reason`. A worker that ends before the answer has its result held until the answer comes, at most
-   the 10 seconds the asking has, and no longer once the run is cancelled, which ends the asking. Each worker
+   `runtime.observed` event; the run's `result` gives the last one as `agent.version_observed`, or as null with
+   `agent.version_reason` when the command reported no version. Both are null for a run with no answer: one that
+   has launched no worker, one cancelled before its first answer, since a cancel ends the asking with nothing
+   recorded, and one on another runtime. A worker that ends before the answer has its result held until the answer
+   comes, at most the 10 seconds the asking has, and no longer once the run is cancelled. Each worker
    result's `runtime_version` is the version known when that result is recorded. A version the client states stays
    `agent.version`. Another runtime is asked nothing.
 6. **Absent model.** An interpretation whose worker ran and left no `model.json` behind an intact seal is a

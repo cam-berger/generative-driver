@@ -79,7 +79,7 @@ class AbsentInputTests(unittest.TestCase):
                                  if key != 'run_dir'}
                     result = self.call(name, {**arguments, argument: self.absent(argument)})
                     text = json.dumps(result)
-                    self.assertFalse(result.get('ok', result.get('available')), text)
+                    self.assertTrue(result.get('ok') is False or result.get('available') is False, text)
                     for raw in ('Errno', 'FileNotFoundError', 'NotADirectoryError', 'OSError'):
                         self.assertNotIn(raw, text)
                     checked += 1

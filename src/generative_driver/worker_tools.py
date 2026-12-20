@@ -2,6 +2,7 @@
 import argparse
 import asyncio
 import json
+import logging
 
 
 def main():
@@ -10,16 +11,22 @@ def main():
     parser.add_argument('--run', required=True)
     parser.add_argument('--assignment', required=True)
     args = parser.parse_args()
+    from mcp import MCPError
     from mcp.server import Server
     from mcp.server.stdio import stdio_server
-    from mcp.types import Tool, TextContent, ListToolsResult, CallToolResult
+    from mcp.types import Tool, TextContent, ListToolsResult, CallToolResult, INTERNAL_ERROR
     from .client import call
     identity = {'run_id':args.run, 'assignment_id':args.assignment}
 
     async def tools(context, params):
         result = await asyncio.to_thread(call, 'tools', identity, args.home, autostart=False)
         if not result.get('ok'):
-            raise ValueError(result.get('reason', 'Worker assignment unavailable'))
+            # A client is sent the text of an `MCPError` alone: from mcp 2.4 any other exception reaches it as
+            # "Internal server error", and the worker would not learn why it has no tools. The SDK logs no
+            # `MCPError`, so the reason is logged here, to standard error.
+            reason = result.get('reason', 'Worker assignment unavailable')
+            logging.getLogger(__name__).error('tools/list refused: %s', reason)
+            raise MCPError(INTERNAL_ERROR, reason)
         return ListToolsResult(tools=[Tool(**item) for item in result['tools']])
 
     async def invoke(context, params):

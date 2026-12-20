@@ -366,7 +366,9 @@ class RejectionTests(unittest.TestCase):
             with self.subTest(drop=drop, extra=extra):
                 result, seconds, seen, timeout = self.refused(timeout_ms=300, drop=drop, **extra)
                 self.assertRejected(result, seen)
-                self.assertGreaterEqual(seconds, timeout)
+                # The deadline and this measurement are read from one clock, which on Windows before Python 3.13
+                # moves in steps of about 16 ms: a read that waited out its deadline can measure one step short.
+                self.assertGreaterEqual(seconds, timeout - time.get_clock_info('monotonic').resolution)
 
     def test_a_line_after_the_rejection_is_not_part_of_a_reply_that_ends_on_it(self):
         from interface_runtime.evidence import ReplayFactory

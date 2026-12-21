@@ -285,8 +285,8 @@ smokes of `tests/test_service_smoke.py` ran three scenarios over again for tests
 
 - `tests/parallel.py` runs the tests `unittest` discovers in `tests/` in worker processes, handing out one test at a
   time; a class or module with a fixture of its own goes to one worker whole. Workers default to twice the
-  processors. CI's "Installed package" jobs run it with `-v --durations 30`. Linux, 4 processors: 1 min 33 s with 8
-  workers, against 9 min 12 s serial; every one of the 1,369 tests passes.
+  processors, as many on Windows. CI's "Installed package" jobs run it with `-v --durations 30`. Linux, 4
+  processors: 1 min 33 s with 8 workers, against 9 min 12 s serial; every one of the 1,369 tests passes.
 - A test that stood in for a module with `patch.dict(sys.modules, ...)` removed, on leaving, every module first
   imported inside it. Packages kept the removed copies, so a later `patch('generative_driver.x.NAME')` patched a
   second copy the code did not use. Two tests (`test_kit_analysis` 06-B3 index bound, `test_configurator`'s emit
@@ -300,6 +300,15 @@ smokes of `tests/test_service_smoke.py` ran three scenarios over again for tests
   every 0.5 s: its module went from 17.1 s to 6.7 s.
 - CI tests a pull request's commit once, by its `pull_request` run, and a push only on `main`; a newer commit cancels
   a pull request's run in progress; a run can be started by hand; and a job stops after 30 minutes, not 60.
+- On Windows the bound was the disk of the temporary folder, not waits or processors. With it on C:, 8 workers and 4
+  gave the same test step (950 to 1,146 s, against 1,445 and 1,649 s serial), and tests ran up to 61 times slower than
+  alone, the worst of them ones that only commit small SQLite databases in a temporary folder (`test_dispatch_record`).
+  The Windows jobs now point `TEMP` and `TMP` at the runner's own temporary folder, on D: with the workspace: 618 s
+  and 646 s for the runner's 1,377 tests (run 50754544005, `d229dcd`), the slowest test at most 4 times its serial time.
+  Whole jobs went from 25 and 28 minutes to 11.5 and 12 on Windows, and from 10 and 11.5 to 3.5 and 4 on macOS.
+- Under that load three tests failed on their own clocks. Two waits in `tests/test_service.py` for a run to reach a
+  stage now allow 60 s (they end when the stage comes); the smoke test of a service that stops answering bounds the
+  time after acquire and interpret by 15 s, not the whole smoke, with a 60 s run budget it must not wait for.
 
 Left open: `STANDARDS.md`'s test command, which only the owner changes, still runs one process per module with
 `xargs`; the slowness of `tests/test_configurator.py` on Windows is an open note.

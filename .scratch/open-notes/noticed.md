@@ -241,8 +241,10 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `tests/test_configurator.py` took 400 s of the 27 minutes the Windows 3.11 job spent testing `ea67567`, and 73 s on
   macOS 3.13 (run 50655563729). Single tests ran up to 75 times slower there, such as `DeviceRepairTests`'
   `test_unobserved01_C2_…` (15.2 s against 0.2 s), while tests that wait on a clock ran at about the same speed. Each
-  call of `Controller._db` opens a new SQLite connection and sets WAL; whether that, or creating files on the runner's
-  disk, is the cost was not measured. (test-speed)
+  call of `Controller._db` opens a new SQLite connection and sets WAL. The runner's disk is most of the cost: with the
+  temporary folder on D: instead of C: (`d229dcd`) its slowest tests ran 2 to 4 times faster in CI. Whether a connection
+  for each call multiplies the flushes, on a Windows machine whose temporary folder is on a slow disk, was not
+  measured. (test-speed)
 - `tests/test_device_client.py:72` (`test_03_B8_daemon_thread_start_failure_…`) failed in one Windows job on each of
   2026-12-04, 2026-12-06, 2026-12-10 and 2026-12-19 (Python 3.13, 3.11, 3.11, 3.13), and passed in the other Windows
   run of the same commit each time. All four are alike: ten seconds, no ping answered, the thread that runs

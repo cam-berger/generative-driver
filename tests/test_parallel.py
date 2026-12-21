@@ -19,6 +19,20 @@ class RunnerCase(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.folder = Path(temporary.name)
         shutil.copy(RUNNER, self.folder / 'parallel.py')
+        # The invented tests note what ran, and where, each note a file of its own: on Windows two processes that
+        # append to one file at once can write over each other's line.
+        self.module('notes', '''
+            import os, uuid
+            from pathlib import Path
+            def note(*words):
+                folder = Path(__file__).with_name('notes')
+                folder.mkdir(exist_ok=True)
+                (folder / uuid.uuid4().hex).write_text(' '.join(words + (str(os.getpid()),)), encoding='utf-8')
+            ''')
+
+    def notes(self):
+        """The notes the invented tests wrote, each as its words, the last the process id."""
+        return [path.read_text(encoding='utf-8').split() for path in (self.folder / 'notes').iterdir()]
 
     def module(self, name, source):
         (self.folder / (name + '.py')).write_text(textwrap.dedent(source), encoding='utf-8')
@@ -40,12 +54,11 @@ class RunnerTests(RunnerCase):
         names = ('test_m0', 'test_m1', 'testm2')
         for name in names:
             self.module(name, '''
-                import os, unittest
-                from pathlib import Path
+                import unittest
+                from notes import note
                 class Tests(unittest.TestCase):
                     def test_a(self):
-                        with open(Path(__file__).with_name('ran.txt'), 'a') as ran:
-                            ran.write(self.id() + '\\n')
+                        note(self.id())
                     def test_b(self):
                         self.test_a()
                     @unittest.skip('not here')
@@ -54,7 +67,7 @@ class RunnerTests(RunnerCase):
                 ''')
         code, output = self.run_tests('-j', '3')
         self.assertEqual(code, 0, output)
-        ran = sorted((self.folder / 'ran.txt').read_text().split())
+        ran = sorted(test_id for test_id, _ in self.notes())
         self.assertEqual(ran, sorted(name + '.Tests.test_' + test for name in names for test in 'ab'))
         self.assertIn('Ran 9 tests in ', output)
         self.assertIn('OK (skipped=3)', output)
@@ -112,12 +125,8 @@ class RunnerTests(RunnerCase):
 
     def test_a_class_or_module_with_a_fixture_of_its_own_runs_in_one_worker_and_sets_up_once(self):
         self.module('test_fixtures', '''
-            import os, unittest
-            from pathlib import Path
-            LOG = Path(__file__).with_name('log.txt')
-            def note(text):
-                with open(LOG, 'a') as log:
-                    log.write(text + ' ' + str(os.getpid()) + '\\n')
+            import unittest
+            from notes import note
             class Shared(unittest.TestCase):
                 @classmethod
                 def setUpClass(cls):
@@ -127,22 +136,19 @@ class RunnerTests(RunnerCase):
                 def test_3(self): note('test')
             ''')
         self.module('test_module_fixture', '''
-            import os, unittest
-            from pathlib import Path
-            LOG = Path(__file__).with_name('log.txt')
+            import unittest
+            from notes import note
             def setUpModule():
-                with open(LOG, 'a') as log:
-                    log.write('module ' + str(os.getpid()) + '\\n')
+                note('module')
             class First(unittest.TestCase):
                 def test_1(self):
-                    with open(LOG, 'a') as log:
-                        log.write('module-test ' + str(os.getpid()) + '\\n')
+                    note('module-test')
             class Second(First):
                 pass
             ''')
         code, output = self.run_tests('-j', '4')
         self.assertEqual(code, 0, output)
-        lines = [line.split() for line in (self.folder / 'log.txt').read_text().splitlines()]
+        lines = self.notes()
         by_kind = {}
         for kind, pid in lines:
             by_kind.setdefault(kind, []).append(pid)

@@ -273,10 +273,11 @@ class Report:
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Run the tests in parallel worker processes.')
     parser.add_argument('names', nargs='*', metavar='NAME', help='a test module, class or method, as unittest names it')
-    # Most of a test's time is spent waiting on a child process, a socket or a timer, so twice as many workers as
-    # processors keeps them busy.
-    parser.add_argument('-j', '--jobs', type=int, default=2 * (os.cpu_count() or 1),
-                        help='worker processes (default: twice the processors)')
+    # On Linux and macOS most of a test's time is spent waiting on a child process, a socket or a timer, so twice as
+    # many workers as processors keeps them busy. On Windows the processors are the bound: eight workers on the four
+    # of a Windows runner ran tests 3 to 30 times slower than one at a time (test-speed ticket 01).
+    parser.add_argument('-j', '--jobs', type=int, default=(os.cpu_count() or 1) * (1 if sys.platform == 'win32' else 2),
+                        help='worker processes (default: twice the processors, as many on Windows)')
     parser.add_argument('-v', '--verbose', action='store_true', help='one line for each test')
     parser.add_argument('-k', dest='patterns', action='append', default=[], help='only tests matching this pattern')
     parser.add_argument('--durations', type=int, metavar='N', help='show the N slowest tests (0 for all)')

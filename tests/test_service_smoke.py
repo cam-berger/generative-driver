@@ -388,14 +388,16 @@ class SmokeTests(SmokeCase):
 
     def test_03_B5_a_service_that_stops_answering_mid_run_is_named_at_once_with_its_stage(self):
         """A test of the smoke kills its service while probe's worker waits with its gateway open."""
-        code, report = self.smoke(env=self.environment({'budget_seconds': 30, 'grace_seconds': 2,
+        code, report = self.smoke(env=self.environment({'budget_seconds': 60, 'grace_seconds': 2,
                                                         'worker': ['--hang', 'probe'], 'kill_in': 'probe'}),
                                   timeout=180)
         self.assertEqual((code, report['ok'], report['failed_stage']), (1, False, 'probe'), report)
         self.assertIn('stopped answering', report['reason'])
         self.assertIn('may still run', report['reason'])
-        # At once, not after the run's budget and grace.
-        self.assertLess(report['seconds'], 15, report)
+        # At once, not after the run's budget and grace: a smoke that waited for them would take more than 62 seconds.
+        # The bound is the budget, not the few seconds the run takes alone: on a Windows runner with other tests
+        # beside it, acquire and interpret took 15 seconds.
+        self.assertLess(report['seconds'], 60, report)
         # The attempts read before it stopped answering stay in the report.
         self.assertEqual([attempt['stage'] for attempt in report['stages']], ['acquire', 'interpret', 'probe'])
         self.assertEqual([(attempt['accepted'], attempt['worker']) for attempt in report['stages'][:2]],

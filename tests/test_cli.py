@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from package_env import package_env
+from stand_in_modules import stand_in_modules
 
 
 class CliTests(unittest.TestCase):
@@ -255,7 +256,6 @@ class CliTests(unittest.TestCase):
 
     def test_doctor_lists_serial_ports_by_usb_identity(self):
         import types
-        from unittest.mock import patch
         from generative_driver.setup import doctor
         listing = types.ModuleType("serial.tools.list_ports")
         listing.comports = lambda: [types.SimpleNamespace(device="/dev/cu.usbserial-11140", vid=0x10C4, pid=0xEA60,
@@ -263,24 +263,22 @@ class CliTests(unittest.TestCase):
         tools = types.ModuleType("serial.tools"); tools.list_ports = listing
         serial = types.ModuleType("serial"); serial.tools = tools
         with tempfile.TemporaryDirectory() as home, \
-             patch.dict(sys.modules, {"serial": serial, "serial.tools": tools, "serial.tools.list_ports": listing}):
+             stand_in_modules({"serial": serial, "serial.tools": tools, "serial.tools.list_ports": listing}):
             report = doctor(home)
         self.assertEqual(report["serial_ports"], [{"device": "/dev/cu.usbserial-11140", "vendor_id": 0x10C4,
             "product_id": 0xEA60, "serial_number": "abc", "description": "CP2102N"}])
         self.assertTrue(report["serial_ports_available"])
 
     def test_doctor_without_pyserial_reports_no_ports(self):
-        from unittest.mock import patch
         from generative_driver.setup import doctor
         with tempfile.TemporaryDirectory() as home, \
-             patch.dict(sys.modules, {"serial": None, "serial.tools": None, "serial.tools.list_ports": None}):
+             stand_in_modules({"serial": None, "serial.tools": None, "serial.tools.list_ports": None}):
             report = doctor(home)
         self.assertEqual(report["serial_ports"], [])
         self.assertFalse(report["serial_ports_available"])
 
     def test_doctor_filters_ports_without_usb_identity(self):
         import types
-        from unittest.mock import patch
         from generative_driver.setup import doctor
         listing = types.ModuleType("serial.tools.list_ports")
         listing.comports = lambda: [types.SimpleNamespace(device="/dev/ttyS0", vid=None, pid=None,
@@ -288,7 +286,7 @@ class CliTests(unittest.TestCase):
         tools = types.ModuleType("serial.tools"); tools.list_ports = listing
         serial = types.ModuleType("serial"); serial.tools = tools
         with tempfile.TemporaryDirectory() as home, \
-             patch.dict(sys.modules, {"serial": serial, "serial.tools": tools, "serial.tools.list_ports": listing}):
+             stand_in_modules({"serial": serial, "serial.tools": tools, "serial.tools.list_ports": listing}):
             report = doctor(home)
         self.assertEqual(report["serial_ports"], [])
         self.assertTrue(report["serial_ports_available"])

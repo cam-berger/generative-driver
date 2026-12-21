@@ -19,6 +19,7 @@ from unittest.mock import patch
 
 import stm32_programmer_stand_in as stand_in
 from input_path_fixtures import RunCase, Worker
+from stand_in_modules import stand_in_modules
 from test_stm32_flash_tool import outside_the_list
 
 TOOL = 'acquire_stm32_flash'
@@ -201,7 +202,7 @@ class BindingTests(ProbeCase):
             seen['approved'] = worker.request.approve_scoped_tools
         self.configure()
         device = fake_serial(boot=b'DEMO-42 booting\r\n', replies={b'ID?': b'DEMO-42\n'})
-        with patch.dict(sys.modules, {'serial': device}):
+        with stand_in_modules({'serial': device}):
             result = self.run_with({'acquire': acquire, 'interpret': interpret}, binding=binding,
                                    effects=['read', 'reset'], **params)
         bindings = [event['data']['binding'] for event in self.events('stage.assigned')]

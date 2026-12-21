@@ -4,12 +4,12 @@ interpretation, and a generic run with no single image but a device binding inte
 In-process runs with scripted workers that call the real tools through the configurator's gateway; temporary homes
 only, no model, no real hardware and no network."""
 import json
-import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from input_path_fixtures import RunCase, have_pypdf, pdf_bytes, sha256
+from stand_in_modules import stand_in_modules
 
 
 def digest(path):
@@ -107,7 +107,7 @@ class DocumentImportTests(RunCase):
         self.assertEqual(handoff['artifacts'], [])
 
     def test_07_B1_without_pypdf_a_pdf_is_answered_unavailable_with_the_reason(self):
-        with patch.dict(sys.modules, {'pypdf': None}):
+        with stand_in_modules({'pypdf': None}):
             seen, result = self.acquire({'manual.pdf': pdf_bytes(['one page'])},
                                         lambda worker: [worker.tool('acquire_document',
                                                                     name=Path(worker.task['inputs'][0]).name)])
@@ -561,7 +561,7 @@ class DeviceFirstWorkerTests(RunCase):
                 path = worker.workspace / name
                 seen[name] = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else None
             hand_on(worker, model())
-        with patch.dict(sys.modules, {'serial': fake_serial(boot=b'DEMO-42 booting\r\n')}):
+        with stand_in_modules({'serial': fake_serial(boot=b'DEMO-42 booting\r\n')}):
             self.run_with({'acquire': lambda worker: worker.tool('acquire_serial_listen', seconds=0.3),
                            'interpret': interpret}, binding={'port': '/dev/stand-in-serial'})
         self.assertEqual((seen['serial-listen.json'] or {}).get('schema'), 'serial-listen/1', seen)
@@ -741,7 +741,7 @@ class DeviceFirstLimitTests(RunCase):
                  ({'acquire': listen}, ['read', 'write'], 'resets when opened; this connection requires a reset grant'),
                  ({'acquire': listen}, ['read', 'write', 'reset'], None))
         for script, grants, refusal in cases:
-            with self.subTest(grants=grants, listened=bool(script)), patch.dict(sys.modules, {'serial': fake_serial(
+            with self.subTest(grants=grants, listened=bool(script)), stand_in_modules({'serial': fake_serial(
                     boot=b'DEMO-42 booting\r\n', replies={b'ID?': b'DEMO-42\n'})}):
                 self.run_with({**script, 'interpret': interpret}, binding={'port': '/dev/stand-in-serial'},
                               effects=grants)

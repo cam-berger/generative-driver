@@ -12,6 +12,7 @@ import types
 import unittest.mock
 
 from line_device import line_device
+from stand_in_modules import stand_in_modules
 
 
 WORKFLOW_TIMEOUT = 120
@@ -2606,10 +2607,10 @@ class FinalVerdictTests(unittest.TestCase):
                 # The host lists no serial port, whether or not the optional pyserial extra is installed.
                 no_ports = types.ModuleType('serial.tools.list_ports')
                 no_ports.comports = lambda: []
-                ports = (unittest.mock.patch.dict(sys.modules, {'serial': types.ModuleType('serial'),
+                ports = (stand_in_modules({'serial': types.ModuleType('serial'),
                          'serial.tools': types.ModuleType('serial.tools'), 'serial.tools.list_ports': no_ports})
                          if listen == 'unfound' else
-                         unittest.mock.patch.dict(sys.modules, dict.fromkeys(('serial', 'serial.tools', 'serial.tools.list_ports')))
+                         stand_in_modules(dict.fromkeys(('serial', 'serial.tools', 'serial.tools.list_ports')))
                          if listen == 'no-pyserial' else contextlib.nullcontext())
                 try:
                     with ports, self.finishing(controller, calls=[('read_temperature', result)],

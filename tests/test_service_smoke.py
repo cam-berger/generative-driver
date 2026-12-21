@@ -394,12 +394,13 @@ class SmokeTests(SmokeCase):
         self.assertEqual((code, report['ok'], report['failed_stage']), (1, False, 'probe'), report)
         self.assertIn('stopped answering', report['reason'])
         self.assertIn('may still run', report['reason'])
-        # At once, not after the run's budget and grace: a smoke that waited for them would take more than 62 seconds.
-        # The bound is the budget, not the few seconds the run takes alone: on a Windows runner with other tests
-        # beside it, acquire and interpret took 15 seconds.
-        self.assertLess(report['seconds'], 60, report)
         # The attempts read before it stopped answering stay in the report.
         self.assertEqual([attempt['stage'] for attempt in report['stages']], ['acquire', 'interpret', 'probe'])
+        # At once, not after the run's budget and grace (62 seconds). The bound leaves out acquire and interpret, which
+        # took 15 seconds on a Windows runner with other tests beside it: what is left is the service's start, probe
+        # until the kill, and the smoke's report after it.
+        before_probe = sum(attempt['seconds'] for attempt in report['stages'][:2])
+        self.assertLess(report['seconds'] - before_probe, 15, report)
         self.assertEqual([(attempt['accepted'], attempt['worker']) for attempt in report['stages'][:2]],
                          [(True, 'completed')] * 2)
         # It ended, but not as the smoke asked, and what it launched may still run.

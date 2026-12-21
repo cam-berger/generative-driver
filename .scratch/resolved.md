@@ -272,6 +272,61 @@ Left open, each waiting for the owner: the operator's statement of authority ove
 invalid mapping file by a second probe, raw images that are not Cortex-M, and the switch that turns sub-agents off.
 What the six fixes themselves leave is in the open notes.
 
+### test-speed, ticket 01
+
+[PR 65](https://github.com/cam-berger/generative-driver/pull/65). The owner asked on 2026-12-21 for the suite to take
+less time, by running tests in parallel or removing unnecessary and redundant ones. No ticket file was written: the
+work was measured and built in the one pull request. No ADR.
+
+Measured at `ea67567`: the serial suite took 9 min 12 s on Linux, of which the processor was busy for under 5 min,
+and the Windows jobs spent 24 and 27 minutes testing (run 50655563729). There, the 76 tests of 5 s or more took 52% of
+the time and the 985 under 1 s took 11%, so no removal of small tests could save much. Of the slow ones, eight whole
+smokes of `tests/test_service_smoke.py` ran three scenarios over again for tests that read different facts of one run.
+
+- `tests/parallel.py` runs the tests `unittest` discovers in `tests/` in worker processes, handing out one test at a
+  time; a class or module with a fixture of its own goes to one worker whole. Workers default to twice the
+  processors, as many on Windows. CI's "Installed package" jobs run it with `-v --durations 30`. Linux, 4
+  processors: 1 min 33 s with 8 workers, against 9 min 12 s serial; every one of the 1,369 tests passes.
+- A test that stood in for a module with `patch.dict(sys.modules, ...)` removed, on leaving, every module first
+  imported inside it. Packages kept the removed copies, so a later `patch('generative_driver.x.NAME')` patched a
+  second copy the code did not use. Two tests (`test_kit_analysis` 06-B3 index bound, `test_configurator`'s emit
+  check the host could not run) passed only because alphabetical order imported those modules first; run after
+  `test_acquisition_pipeline`'s USB tests in one process, the first failed. `tests/stand_in_modules.py` restores
+  only the names it replaced; its 17 uses replace every `patch.dict(sys.modules, ...)`.
+- `tests/test_service_smoke.py`: one smoke for each of the three shared scenarios, run once for its class
+  (`PassingSmokeTests`, `KeptSmokeTests`, `FailingSmokeTests`), so eight smokes became three. Every test and assertion
+  stays.
+- The demonstration device of `tests/test_device_sessions.py`, used 58 times, polls for shutdown every 0.05 s, not
+  every 0.5 s: its module went from 17.1 s to 6.7 s.
+- CI tests a pull request's commit once, by its `pull_request` run, and a push only on `main`; a newer commit cancels
+  a pull request's run in progress; a run can be started by hand; and a job stops after 30 minutes, not 60.
+- On Windows the bound was the disk of the temporary folder, not waits or processors. With it on C:, 8 workers and 4
+  gave the same test step (950 to 1,146 s, against 1,445 and 1,649 s serial), and tests ran up to 61 times slower than
+  alone, the worst of them ones that only commit small SQLite databases in a temporary folder (`test_dispatch_record`).
+  The Windows jobs now point `TEMP` and `TMP` at the runner's own temporary folder, on D: with the workspace: 618 s
+  and 646 s for the runner's 1,377 tests (run 50754544005, `d229dcd`), the slowest test at most 4 times its serial time.
+  Whole jobs went from 25 and 28 minutes to 11.5 and 12 on Windows, and from 10 and 11.5 to 3.5 and 4 on macOS.
+- Under that load three tests failed on their own clocks. Two waits in `tests/test_service.py` for a run to reach a
+  stage now allow 60 s (they end when the stage comes); the smoke test of a service that stops answering bounds the
+  time after acquire and interpret by 15 s, not the whole smoke, with a 60 s run budget it must not wait for.
+- On the owner's second ask the same day, to consolidate tests while keeping their intent, tests that check one rule
+  with different data became one test whose table names each case as a subtest, and smokes that differed only in
+  their setting became one. `KeptSmokeTests` runs its smoke with three operator homes and a `codex` on `PATH` (03-B4)
+  and with the package copied to a folder that only `PYTHONPATH` names (03-B8), and holds 02-B12 from the deleted
+  `tests/test_smoke_contract.py`; `SpentBudgetSmokeTests` holds 03-B6's spent budget and 03-B7's failing smoke, which
+  hung in ground and now hangs in probe. 15 smokes became 11; on the Windows runners the four took 32 to 95 s each.
+  Twelve tables replaced 25 tests: `test_dispatch_record` 01-B5, 01-B6 and 01-B10 for a run and a session,
+  `test_client_interface`'s 03-B2 records with no fault (three), `test_line_replies`' value after a blank and line
+  bound, `test_reply_shapes_checks`' 05-F7 prefixes before a length field, `test_shared_helpers`' 02-B1 digests,
+  `test_configurator`'s runtime that cannot start or exits with an error, `test_rejection_framing`'s one-line
+  rejection, `test_supplied_runs`' 06-B10 refusals and `test_engine_protocols`' toy store. 1,377 tests became 1,364.
+  Left as they were: tests that look alike but check different rules (a scan of same-shape tests in one class found
+  44, most of them such), and whole runs on different devices, which the runner runs side by side only as separate
+  tests.
+
+Left open: `STANDARDS.md`'s test command, which only the owner changes, still runs one process per module with
+`xargs`; the slowness of `tests/test_configurator.py` on Windows is an open note.
+
 ## Removed earlier
 
 - 2026-12-20, pull request 64: every `spec.md`, every `issues/` folder and the map of plans left `.scratch/`. Open

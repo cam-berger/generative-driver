@@ -50,7 +50,8 @@ def demonstration_device(state=None):
         daemon_threads = True
 
     with Server(('127.0.0.1', 0), Device) as server:
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        # A short poll: `shutdown` waits for the serving loop's next look, half a second by default.
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .05}, daemon=True)
         thread.start()
         try:
             yield {'host': '127.0.0.1', 'port': server.server_address[1]}

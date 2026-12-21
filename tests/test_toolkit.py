@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from stand_in_modules import stand_in_modules
+
 
 class ToolkitTests(unittest.TestCase):
     def test_advertised_probe_diff_argument_compares_saved_replay_evidence(self):
@@ -628,8 +630,7 @@ print(json.dumps(call_tool('usage_record',json.loads(sys.argv[1]))))
             self.assertEqual(summary["tokens"]["total_tokens"], 13)
 
     def test_serial_listen_records_capture_without_transmitting(self):
-        import sys, types
-        from unittest.mock import patch
+        import types
         from generative_driver.toolkit import call_tool
         writes = []
         class Port:
@@ -640,7 +641,7 @@ print(json.dumps(call_tool('usage_record',json.loads(sys.argv[1]))))
             def write(self, data): writes.append(data)
             def close(self): pass
         module = types.ModuleType("serial"); module.Serial = Port
-        with tempfile.TemporaryDirectory() as temp, patch.dict(sys.modules, {"serial": module}):
+        with tempfile.TemporaryDirectory() as temp, stand_in_modules({"serial": module}):
             result = call_tool("acquire_serial_listen", {"run_dir": temp, "port": "/dev/cu.fake", "seconds": 0.3})
             self.assertTrue(result["available"], result)
             self.assertTrue(result["unsolicited_output"])
@@ -652,8 +653,7 @@ print(json.dumps(call_tool('usage_record',json.loads(sys.argv[1]))))
             self.assertFalse(refused["available"])
 
     def test_serial_listens_never_overwrite_and_never_look_like_an_image(self):
-        import sys, types
-        from unittest.mock import patch
+        import types
         from generative_driver.toolkit import call_tool
         from generative_driver._toolchain import core
         class Quiet:
@@ -661,7 +661,7 @@ print(json.dumps(call_tool('usage_record',json.loads(sys.argv[1]))))
             def read(self, size=1): return b""
             def close(self): pass
         module = types.ModuleType("serial"); module.Serial = Quiet
-        with tempfile.TemporaryDirectory() as temp, patch.dict(sys.modules, {"serial": module}):
+        with tempfile.TemporaryDirectory() as temp, stand_in_modules({"serial": module}):
             first = call_tool("acquire_serial_listen", {"run_dir": temp, "port": "/dev/cu.fake", "seconds": 0.1})
             before = {p: core.sha256(p) for p in first["artifacts"]}
             second = call_tool("acquire_serial_listen", {"run_dir": temp, "port": "/dev/cu.fake", "seconds": 0.1})
@@ -672,10 +672,8 @@ print(json.dumps(call_tool('usage_record',json.loads(sys.argv[1]))))
             self.assertFalse(any(Path(p).suffix.lower() in (".bin", ".elf") for p in paths), paths)
 
     def test_serial_listen_without_pyserial_names_the_extra_as_a_host_fault(self):
-        import sys
-        from unittest.mock import patch
         from generative_driver.toolkit import call_tool
-        with tempfile.TemporaryDirectory() as temp, patch.dict(sys.modules, {"serial": None}):
+        with tempfile.TemporaryDirectory() as temp, stand_in_modules({"serial": None}):
             result = call_tool("acquire_serial_listen", {"run_dir": temp, "port": "/dev/cu.fake", "seconds": 0.1})
         self.assertFalse(result["available"], result)
         self.assertEqual(result["fault"], "host")
@@ -687,15 +685,14 @@ print(json.dumps(call_tool('usage_record',json.loads(sys.argv[1]))))
         self.assertIn("resets_on_open", COVERAGE_SCOPE)
 
     def test_serial_listen_on_a_quiet_device_is_evidence_without_reset(self):
-        import sys, types
-        from unittest.mock import patch
+        import types
         from generative_driver.toolkit import call_tool
         class Quiet:
             def open(self): pass
             def read(self, size=1): return b""
             def close(self): pass
         module = types.ModuleType("serial"); module.Serial = Quiet
-        with tempfile.TemporaryDirectory() as temp, patch.dict(sys.modules, {"serial": module}):
+        with tempfile.TemporaryDirectory() as temp, stand_in_modules({"serial": module}):
             result = call_tool("acquire_serial_listen", {"run_dir": temp, "port": "/dev/cu.fake", "seconds": 0.2})
         self.assertTrue(result["available"])
         self.assertFalse(result["unsolicited_output"])

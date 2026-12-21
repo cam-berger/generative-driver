@@ -211,7 +211,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 
 - Behaviour IDs repeat across Runs: `test_01_B…` names of several Runs stand in `tests/test_cli.py`,
   `tests/test_doctor.py`, `tests/test_toolkit.py` (three `test_01_B6_…`, `:312`, `:385`, `:820`) and the STM32 test
-  files (named `test_01_B<n>_stm32_…`), and `tests/test_service_smoke.py:340` has three `test_03_B6_…` of an earlier
+  files (named `test_01_B<n>_stm32_…`), and `tests/test_service_smoke.py` has three `test_03_B6_…` of an earlier
   Run beside the package-format Run's. With the Specs in history only, an ID no longer says which Run it belongs to.
   (dispatch-outcome, package-format, stm32-acquire)
 - Tests named for the benchmark: `tests/test_tool_process.py:159` (`benchmark_run`, and the test at `:810`),
@@ -238,6 +238,13 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   change of those names or tables breaks them. (untangle, kit-fixes)
 - `tests/test_dashboard.py:149` has the sample reason `emit_test_live failed on the device (dispatch 9)`, which the
   verdict no longer says. (package-format)
+- `tests/test_configurator.py` took 400 s of the 27 minutes the Windows 3.11 job spent testing `ea67567`, and 73 s on
+  macOS 3.13 (run 50655563729). Single tests ran up to 75 times slower there, such as `DeviceRepairTests`'
+  `test_unobserved01_C2_…` (15.2 s against 0.2 s), while tests that wait on a clock ran at about the same speed. Each
+  call of `Controller._db` opens a new SQLite connection and sets WAL. The runner's disk is most of the cost: with the
+  temporary folder on D: instead of C: (`d229dcd`) its slowest tests ran 2 to 4 times faster in CI. Whether a connection
+  for each call multiplies the flushes, on a Windows machine whose temporary folder is on a slow disk, was not
+  measured. (test-speed)
 - `tests/test_device_client.py:72` (`test_03_B8_daemon_thread_start_failure_…`) failed in one Windows job on each of
   2026-12-04, 2026-12-06, 2026-12-10 and 2026-12-19 (Python 3.13, 3.11, 3.11, 3.13), and passed in the other Windows
   run of the same commit each time. All four are alike: ten seconds, no ping answered, the thread that runs
@@ -271,7 +278,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   patching `STAGE_TOOLS`. (dispatch-outcome, package-format)
 - `tests/test_service_repair.py:54`: the `finally` block uses `run`, which is assigned inside the `try` at `:27`. If
   `start` raises, the test fails with a `NameError` that hides the first error. (untangle)
-- `tests/test_service_smoke.py:405`: the Ctrl-C test sends the interrupt a fixed 2 seconds after the probe folder
+- `tests/test_service_smoke.py:443`: the Ctrl-C test sends the interrupt a fixed 2 seconds after the probe folder
   appears and then waits 120 seconds. It times out when the test process itself ignores the interrupt, as one started
   with `&` by a non-interactive shell does, and it timed out once under load. Not re-checked. (untangle,
   package-format)

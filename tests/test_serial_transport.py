@@ -1,10 +1,9 @@
 """UART identity resolution and opening, with a fake pyserial so no hardware or OS port is needed."""
-import sys
 import types
 import unittest
-from unittest.mock import patch
 
 from interface_runtime.transports import TransportError, open_transport, resolve_serial_port, validate_binding
+from stand_in_modules import stand_in_modules
 
 CHANNEL = {"type": "uart", "baudrate": 115200}
 
@@ -69,7 +68,7 @@ class SerialTransportTests(unittest.TestCase):
 
     def test_missing_pyserial_is_a_host_fault(self):
         # The optional hardware extra is absent on this host: no device or driver is at fault.
-        with patch.dict(sys.modules, {"serial": None, "serial.tools": None, "serial.tools.list_ports": None}):
+        with stand_in_modules({"serial": None, "serial.tools": None, "serial.tools.list_ports": None}):
             for attempt in (lambda: resolve_serial_port({"vendor_id": 0x10C4, "product_id": 0xEA60}),
                             lambda: open_transport(CHANNEL, {"port": "/dev/cu.test"})):
                 with self.assertRaises(TransportError) as raised:
@@ -78,7 +77,7 @@ class SerialTransportTests(unittest.TestCase):
 
     def test_open_releases_control_lines_before_opening_and_flushes(self):
         FakeSerial.instances.clear()
-        with patch.dict(sys.modules, {"serial": fake_serial_module()}):
+        with stand_in_modules({"serial": fake_serial_module()}):
             transport = open_transport(CHANNEL, {"port": "/dev/cu.test"})
         events = [name for name, _ in FakeSerial.instances[0].events]
         self.assertLess(events.index("dtr"), events.index("open"))
@@ -88,7 +87,7 @@ class SerialTransportTests(unittest.TestCase):
 
     def test_stream_boot_wait_discards_through_boot_line(self):
         FakeSerial.instances.clear()
-        with patch.dict(sys.modules, {"serial": fake_serial_module()}):
+        with stand_in_modules({"serial": fake_serial_module()}):
             transport = open_transport(CHANNEL, {"port": "/dev/cu.test"})
         FakeSerial.instances[0].chunks = [b"ESP-ROM\r\nnoise\n@ boot ok\nREST"]
         self.assertEqual(transport.wait_boot("@ boot", 500), len(b"ESP-ROM\r\nnoise\n@ boot ok\n"))

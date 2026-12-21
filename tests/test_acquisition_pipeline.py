@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from generative_driver.configurator import Controller
+from stand_in_modules import stand_in_modules
 
 
 def eventually(read, seconds=10):
@@ -94,7 +95,7 @@ def usb_device():
     usb.util.dispose_resources = lambda device: None
     from interface_runtime import transports
     dependency = transports._dependency
-    with patch.dict(sys.modules, {'usb': usb, 'usb.core': usb.core, 'usb.util': usb.util}), \
+    with stand_in_modules({'usb': usb, 'usb.core': usb.core, 'usb.util': usb.util}), \
             patch.object(transports, '_dependency', lambda name: types.SimpleNamespace(comports=comports)
                          if name == 'serial.tools.list_ports' else dependency(name)):
         yield calls

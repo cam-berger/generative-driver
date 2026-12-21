@@ -212,14 +212,19 @@ class ActiveTests(RecordCase):
         self.assertEqual(asked, [], 'the caller is asked only about a dispatch that may start')
         self.assertEqual(self.journal(), [])
 
-    def test_01_B5_a_dispatch_of_a_run_that_is_not_active_is_refused_and_records_nothing(self):
-        for state in ("status='queued'", "status='blocked'", "status='succeeded'", 'cancelled=1'):
-            with self.subTest(run=state):
-                self.fresh()
-                self.change(f'UPDATE runs SET {state}')
-                self.refused('Worker assignment became inactive before dispatch', 'run', **RUN)
-        with self.subTest(run='not stored'):
-            self.refused('Worker assignment became inactive before dispatch', 'another-run', **RUN)
+    def test_01_B5_a_dispatch_of_a_run_or_a_session_that_is_not_active_is_refused_and_records_nothing(self):
+        for (owner_id, call, table), states, text in (
+                (OWNERS[0], ("status='queued'", "status='blocked'", "status='succeeded'", 'cancelled=1'),
+                 'Worker assignment became inactive before dispatch'),
+                (OWNERS[1], ("status='closed'", "status='blocked'", 'cancelled=1'),
+                 'Device operation requires active ownership')):
+            for state in states:
+                with self.subTest(owner=owner_id, state=state):
+                    self.fresh()
+                    self.change(f'UPDATE {table} SET {state}')
+                    self.refused(text, owner_id, **call)
+            with self.subTest(owner=owner_id, state='not stored'):
+                self.refused(text, 'another-' + owner_id, **call)
 
     def test_01_B5_a_dispatch_whose_assignment_is_not_current_is_refused_and_records_nothing(self):
         for label, change, call in (
@@ -242,39 +247,25 @@ class ActiveTests(RecordCase):
         dispatch = self.record.begin('run', **RUN, effects=['read'])
         self.assertEqual([event for event, _ in self.events('run', 'tool.started')], [dispatch])
 
-    def test_01_B5_a_dispatch_of_a_session_that_is_not_active_is_refused_and_records_nothing(self):
-        for state in ("status='closed'", "status='blocked'", 'cancelled=1'):
-            with self.subTest(session=state):
-                self.fresh()
-                self.change(f'UPDATE device_sessions SET {state}')
-                self.refused('Device operation requires active ownership', 'session', **SESSION)
-        with self.subTest(session='not stored'):
-            self.refused('Device operation requires active ownership', 'another-session', **SESSION)
-
 
 class MarkTests(RecordCase):
-    def test_01_B6_a_write_or_an_actuation_of_a_run_is_marked_when_it_starts(self):
-        for effects in (['write'], ['actuate'], ['read', 'write', 'reset']):
-            with self.subTest(effects=effects):
+    def test_01_B6_a_write_or_an_actuation_is_marked_when_it_starts_and_a_sessions_mark_names_no_assignment(self):
+        run_mark = {'assignment_id': 'probe-1', 'actor': 'worker'}
+        session_mark = {'assignment_id': None, 'actor': 'client'}
+        for (owner_id, call, _), other, effects, mark in (
+                (OWNERS[0], 'session', ['write'], run_mark), (OWNERS[0], 'session', ['actuate'], run_mark),
+                (OWNERS[0], 'session', ['read', 'write', 'reset'], run_mark),
+                (OWNERS[1], 'run', ['actuate'], session_mark)):
+            with self.subTest(owner=owner_id, effects=effects):
                 self.fresh()
-                dispatch = self.record.begin('run', **RUN, effects=effects)
-                [(_, payload)] = self.events('run', 'tool.started')
+                dispatch = self.record.begin(owner_id, **call, effects=effects)
+                [(_, payload)] = self.events(owner_id, 'tool.started')
                 self.assertIs(payload['effectful'], True)
-                self.assertEqual(self.record.pending('run'),
-                                 [{'dispatch_id': dispatch, 'assignment_id': 'probe-1', 'actor': 'worker'}])
-                self.assertIs(self.record.uncertain('run', kind='run'), True)
-                self.assertEqual(self.record.pending('session'), [])
-                self.assertIs(self.record.uncertain('session', kind='session'), False)
-
-    def test_01_B6_a_marked_dispatch_of_a_session_names_no_assignment(self):
-        dispatch = self.record.begin('session', **SESSION, effects=['actuate'])
-        [(_, payload)] = self.events('session', 'tool.started')
-        self.assertIs(payload['effectful'], True)
-        self.assertEqual(self.record.pending('session'),
-                         [{'dispatch_id': dispatch, 'assignment_id': None, 'actor': 'client'}])
-        self.assertIs(self.record.uncertain('session', kind='session'), True)
-        self.assertEqual(self.record.pending('run'), [])
-        self.assertIs(self.record.uncertain('run', kind='run'), False)
+                self.assertEqual(self.record.pending(owner_id), [{'dispatch_id': dispatch, **mark}])
+                self.assertIs(self.record.uncertain(owner_id, kind=owner_id), True)
+                # The other owner is not marked.
+                self.assertEqual(self.record.pending(other), [])
+                self.assertIs(self.record.uncertain(other, kind=other), False)
 
     def test_01_B6_a_read_marks_nothing_also_over_a_channel_that_resets_the_device(self):
         for owner_id, call in (('run', RUN), ('session', SESSION)):
@@ -364,33 +355,27 @@ class UncertainTests(RecordCase):
 
 
 class AbandonTests(RecordCase):
-    def test_01_B10_a_write_of_a_run_that_ends_without_a_result_is_recorded_as_abandoned_and_stays_pending(self):
-        dispatch = self.record.begin('run', **RUN, effects=['write'])
-        kept = self.record.abandon('run', dispatch, name='interface_execute', actor='worker', reason='raised',
-                                   stage='probe', assignment_id='probe-1',
-                                   error=('ToolProcessExit', 'exit status 1'))
-        self.assertIs(kept, True)
-        [(_, payload)] = self.events('run', 'tool.abandoned')
-        self.assertEqual(payload, {'stage': 'probe', 'assignment_id': 'probe-1', 'name': 'interface_execute',
-                                   'dispatch_id': str(dispatch), 'reason': 'raised', 'type': 'ToolProcessExit',
-                                   'message': 'exit status 1', 'actor': 'worker'})
-        self.assertEqual(self.journal(), [('run', 'tool.started'), ('run', 'tool.abandoned')])
-        self.assertEqual([effect['dispatch_id'] for effect in self.record.pending('run')], [dispatch])
-        self.assertIs(self.record.uncertain('run', kind='run'), True)
-
-    def test_01_B10_an_abandoned_actuation_of_a_session_is_recorded_too_with_no_stage_and_no_assignment(self):
-        dispatch = self.record.begin('session', **SESSION, effects=['actuate'])
-        kept = self.record.abandon('session', dispatch, name='measure', actor='client', reason='raised',
-                                   error=('OSError', 'The checked copy of the package could not be read back'))
-        self.assertIs(kept, True)
-        [(_, payload)] = self.events('session', 'tool.abandoned')
-        self.assertEqual(payload, {'stage': None, 'assignment_id': None, 'name': 'measure',
-                                   'dispatch_id': str(dispatch), 'reason': 'raised', 'type': 'OSError',
-                                   'message': 'The checked copy of the package could not be read back',
-                                   'actor': 'client'})
-        self.assertEqual(self.journal(), [('session', 'tool.started'), ('session', 'tool.abandoned')])
-        self.assertEqual([effect['dispatch_id'] for effect in self.record.pending('session')], [dispatch])
-        self.assertIs(self.record.uncertain('session', kind='session'), True)
+    def test_01_B10_an_effect_that_ends_without_a_result_is_recorded_as_abandoned_and_stays_pending(self):
+        """A run's write names its stage and assignment; a session's actuation is recorded too, with neither."""
+        for (owner_id, call, _), effects, where, error, recorded in (
+                (OWNERS[0], ['write'], {'stage': 'probe', 'assignment_id': 'probe-1'},
+                 ('ToolProcessExit', 'exit status 1'),
+                 {'stage': 'probe', 'assignment_id': 'probe-1', 'name': 'interface_execute', 'reason': 'raised',
+                  'type': 'ToolProcessExit', 'message': 'exit status 1', 'actor': 'worker'}),
+                (OWNERS[1], ['actuate'], {}, ('OSError', 'The checked copy of the package could not be read back'),
+                 {'stage': None, 'assignment_id': None, 'name': 'measure', 'reason': 'raised', 'type': 'OSError',
+                  'message': 'The checked copy of the package could not be read back', 'actor': 'client'})):
+            with self.subTest(owner=owner_id):
+                self.fresh()
+                dispatch = self.record.begin(owner_id, **call, effects=effects)
+                kept = self.record.abandon(owner_id, dispatch, name=call['name'], actor=call['actor'], reason='raised',
+                                           error=error, **where)
+                self.assertIs(kept, True)
+                [(_, payload)] = self.events(owner_id, 'tool.abandoned')
+                self.assertEqual(payload, {**recorded, 'dispatch_id': str(dispatch)})
+                self.assertEqual(self.journal(), [(owner_id, 'tool.started'), (owner_id, 'tool.abandoned')])
+                self.assertEqual([effect['dispatch_id'] for effect in self.record.pending(owner_id)], [dispatch])
+                self.assertIs(self.record.uncertain(owner_id, kind=owner_id), True)
 
     def test_01_B10_a_call_the_service_stopped_is_recorded_with_its_reason_alone(self):
         dispatch = self.record.begin('run', **RUN, effects=['write'])

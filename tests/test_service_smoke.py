@@ -2,7 +2,9 @@
 with no model, no Codex and no hardware.
 
 Each test runs the command as a child process in folders of its own: its system temporary directory, its home
-directory and its operator homes are new folders the test removes."""
+directory and its operator homes are new folders the test removes. Tests that read the same smoke share one, run once
+for their class (test-speed ticket 01, in `.scratch/resolved.md`)."""
+import hashlib
 import json
 import os
 import shutil
@@ -138,10 +140,64 @@ class SmokeCase(unittest.TestCase):
         rows = cls._rows(home, 'SELECT payload FROM ' + table + ' ORDER BY created')
         return [json.loads(payload) for payload, in rows]
 
+    def assert_kept(self, report, stage):
+        """The failure report keeps its home and names its logs: the service's, and the failed stage worker's."""
+        [home] = self.homes()
+        self.assertEqual(Path(report['home']).resolve(), home.resolve())
+        self.assertEqual(Path(report['logs']['service']).resolve(), (home / 'daemon.log').resolve())
+        self.assertTrue(Path(report['logs']['service']).is_file())
+        if stage is None:
+            self.assertEqual(set(report['logs']), {'service'})
+            return home
+        attempt = [a for a in self.events(home) if a['kind'] == 'stage.assigned' and a['data']['stage'] == stage][-1]
+        workspace = Path(attempt['data']['workspace'])
+        self.assertEqual(Path(report['logs']['worker_stderr']), workspace / '_agent_stderr.txt')
+        self.assertEqual(Path(report['logs']['worker_events']), workspace / '_agent_events.jsonl')
+        self.assertTrue(all(Path(path).is_file() for path in report['logs'].values()), report['logs'])
+        return home
 
-class SmokeTests(SmokeCase):
+    def assert_nothing_running(self, report):
+        """Neither the service nor any worker or gateway of this smoke is left running."""
+        self.assertFalse(_alive(report['service']['pid']))
+        deadline = time.monotonic() + 5  # a gateway ends when its worker's pipe closes
+        while _processes_naming(str(self.root)) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(_processes_naming(str(self.root)), [])
+
+
+class SharedSmokeCase(SmokeCase):
+    """One smoke shared by the tests of a class, run once in folders of the class's own before its first test: by
+    default with the scripted worker's and stand-in device's instruction `seam`, otherwise as `run_smoke` runs it. A
+    test reads its exit status and report as `code` and `report`, and its folders through `root`, `temp` and `homes`."""
+    seam = None
+
+    @classmethod
+    def setUpClass(cls):
+        fixture = cls('shared_smoke')
+        SmokeCase.setUp(fixture)
+        cls.addClassCleanup(fixture.doCleanups)
+        cls.root, cls.user = fixture.root, fixture.user
+        cls.code, cls.report = cls.run_smoke(fixture)
+        # After the smoke: `hung_in` gives each budget it tries a temporary directory of its own.
+        cls.temp = fixture.temp
+
+    @classmethod
+    def run_smoke(cls, fixture):
+        """Exit status and report of the class's smoke, run by `fixture` in the class's folders."""
+        return fixture.smoke(env=fixture.environment(cls.seam))
+
+    def setUp(self):
+        """The class's folders hold the shared smoke: a test makes none of its own."""
+
+    def shared_smoke(self):
+        """Not a test: the name under which the class builds the fixture that runs the shared smoke."""
+
+
+class PassingSmokeTests(SharedSmokeCase):
+    """A smoke with nothing changed, which passes."""
+
     def test_03_B1_a_whole_run_passes_every_stage_and_reports_each_attempt(self):
-        code, report = self.smoke()
+        code, report = self.code, self.report
         self.assertEqual(code, 0, report)
         self.assertIs(report['ok'], True, report)
         self.assertRegex(report['run_id'], r'^run-[0-9a-f]{16}$')
@@ -158,16 +214,63 @@ class SmokeTests(SmokeCase):
                       'firmware image', 'real device'):
             self.assertIn(words, report['evidence'])
 
-    def test_03_B1_a_failing_report_does_not_claim_that_the_service_path_works(self):
-        code, report = self.smoke(env=self.environment({'replies': {'ID?': 'OTHER-1\n'}}))
-        self.assertEqual((code, report['ok']), (1, False), report)
-        self.assertNotIn('shows that', report['evidence'])
-        for words in ('scripted worker', 'stand-in device', "whether the kit's service path works on this machine",
-                      'model', 'firmware image', 'real device'):
-            self.assertIn(words, report['evidence'])
+    def test_03_B7_a_passing_smoke_removes_its_folder_and_leaves_nothing_running(self):
+        code, report = self.code, self.report
+        self.assertEqual(code, 0, report)
+        self.assertEqual(self.homes(), [])
+        self.assert_nothing_running(report)
+
+
+class KeptSmokeTests(SharedSmokeCase):
+    """A passing smoke told to keep its folder, so that a test reads the run's records. It is the one smoke for every
+    test that reads a passing run's records, so it runs as each of them needs: with an operator home named by --home,
+    one named by GENERATIVE_DRIVER_HOME and the default one, each configuring a Codex that would leave a mark, and a
+    program named codex on PATH that would too (B4), and with the package under test copied to a folder that only the
+    smoke's PYTHONPATH names (B8)."""
+    seam = {'keep': True}
+
+    @classmethod
+    def run_smoke(cls, fixture):
+        root = fixture.root
+        cls.mark = root / 'marks' / 'launched'
+        cls.mark.parent.mkdir()
+        recorder = root / 'record_launch.py'
+        recorder.write_text('import sys\nopen(' + repr(str(cls.mark)) + ', "a").write(" ".join(sys.argv) + "\\n")\n',
+                            encoding='utf-8')
+        bin_dir = root / 'bin'
+        bin_dir.mkdir()
+        if os.name == 'nt':
+            (bin_dir / 'codex.cmd').write_text('@"' + sys.executable + '" "' + str(recorder) + '" %*\r\n')
+        else:
+            codex = bin_dir / 'codex'
+            codex.write_text('#!/bin/sh\nexec "' + sys.executable + '" "' + str(recorder) + '" "$@"\n')
+            codex.chmod(0o755)
+        # The package under test, copied to a folder found only through the smoke's PYTHONPATH, which a worker launch
+        # drops: as a source checkout or an installed wheel no editable install points at.
+        from package_env import PACKAGE_ROOT
+        cls.copy = root / 'p'
+        for package in ('generative_driver', 'interface_runtime'):
+            shutil.copytree(Path(PACKAGE_ROOT) / package, cls.copy / package,
+                            ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        named, inherited = root / 'named home', root / 'inherited home'
+        env = fixture.environment(cls.seam, GENERATIVE_DRIVER_HOME=str(inherited), PYTHONPATH=str(cls.copy),
+                                  PATH=str(bin_dir) + os.pathsep + os.environ.get('PATH', ''))
+        from unittest.mock import patch
+        from generative_driver.client import default_home
+        with patch.dict(os.environ, {k: v for k, v in env.items() if k != 'GENERATIVE_DRIVER_HOME'}, clear=True), \
+                patch.object(Path, 'home', lambda: fixture.user):
+            cls.default_home = default_home()
+        cls.operator_homes = (named, inherited, cls.default_home)
+        for home in cls.operator_homes:
+            home.mkdir(parents=True)
+            (home / 'config.json').write_text(json.dumps({'executors': {'codex': {
+                'command': [sys.executable, str(recorder), str(home)]}}}), encoding='utf-8')
+        cls.before = {home: sorted(path.relative_to(home).as_posix() for path in home.rglob('*'))
+                      for home in cls.operator_homes}
+        return fixture.smoke('--home', str(named), env=env)
 
     def test_03_B2_goes_through_a_service_of_its_own_the_codex_launch_and_each_stage_gateway(self):
-        code, report = self.smoke(env=self.environment({'keep': True}))
+        code, report = self.code, self.report
         self.assertEqual(code, 0, report)
         # Its own service, started as `service start` starts one, in a new folder under the system temporary directory.
         [home] = self.homes()
@@ -225,7 +328,7 @@ class SmokeTests(SmokeCase):
 
     def test_03_B3_each_stage_does_its_work_with_its_own_tools(self):
         from generative_driver.toolkit import resources_root
-        code, report = self.smoke(env=self.environment({'keep': True}))
+        code, report = self.code, self.report
         self.assertEqual(code, 0, report)
         [home] = self.homes()
         events = self.events(home)
@@ -267,9 +370,103 @@ class SmokeTests(SmokeCase):
         self.assertEqual([(r['stage'], r['report']['status']) for r in self.records(home, 'reports')],
                          [(stage, 'completed') for stage in STAGES])
 
+    def test_03_B6_gives_its_run_300_seconds_and_the_default_repair_budget(self):
+        code, report = self.code, self.report
+        self.assertEqual(code, 0, report)
+        [home] = self.homes()
+        [spec] = [json.loads(spec) for spec, in self._rows(home, 'SELECT spec FROM runs')]
+        self.assertEqual(spec['budget_seconds'], 300)
+        self.assertNotIn('max_revisions', spec)
+
+    def test_03_B4_leaves_the_operator_home_codex_and_devices_alone(self):
+        """An operator home named by --home, by GENERATIVE_DRIVER_HOME and by default each configure a Codex that
+        would leave a mark, and a program named codex on PATH would too: the smoke reads none of them."""
+        code, report = self.code, self.report
+        self.assertTrue(self.default_home.is_relative_to(self.user), self.default_home)
+        self.assertEqual(code, 0, report)
+        self.assertIs(report['ok'], True, report)
+        self.assertFalse(self.mark.exists(), self.mark.read_text() if self.mark.exists() else '')
+        for home in self.operator_homes:
+            self.assertEqual(sorted(path.relative_to(home).as_posix() for path in home.rglob('*')), self.before[home],
+                             home)
+            self.assertEqual(json.loads((home / 'config.json').read_text(encoding='utf-8'))['executors']['codex']
+                             ['command'][-1], str(home))
+        # The stand-in device: TCP on this machine only, at the port the system gave it for this smoke.
+        [home] = self.homes()
+        bindings = [event['data']['binding'] for event in self.events(home) if event['kind'] == 'stage.assigned']
+        self.assertEqual(len(bindings), len(STAGES))
+        self.assertEqual({tuple(sorted(binding)) for binding in bindings}, {('host', 'port')})
+        self.assertEqual({binding['host'] for binding in bindings}, {'127.0.0.1'})
+        self.assertEqual(len({binding['port'] for binding in bindings}), 1)
+        self.assertTrue(all(0 < binding['port'] < 65536 for binding in bindings))
+
+    def test_03_B8_the_scripted_worker_finds_the_package_although_its_launch_passes_no_pythonpath(self):
+        """The smoke's PYTHONPATH names the package's copy, and the worker launch drops it."""
+        code, report = self.code, self.report
+        self.assertEqual((code, report['ok']), (0, True), report)
+        [home] = self.homes()
+        assigned = [event['data'] for event in self.events(home) if event['kind'] == 'stage.assigned']
+        self.assertEqual([assignment['stage'] for assignment in assigned], list(STAGES))
+        for assignment in assigned:
+            with self.subTest(stage=assignment['stage']):
+                record = Path(assignment['workspace']) / '_scripted_worker.json'
+                launch = json.loads(record.read_text(encoding='utf-8'))
+                self.assertEqual(launch['pythonpath'], None)
+                self.assertEqual(Path(launch['package']).resolve(),
+                                 (self.copy / 'generative_driver' / '__init__.py').resolve())
+
+    def test_02_B12_the_smoke_runs_on_the_one_format_and_reuse_is_served_the_models_description(self):
+        """The smoke runs on the one driver format: its stand-in model says what `measure` means, the scripted
+        interpret worker hands on that model alone, and fresh reuse is served the tool the model renders
+        (docs/adr/0010-a-package-is-data-in-one-format.md, decision 3)."""
+        from generative_driver.toolkit import resources_root
+        code, report = self.code, self.report
+        self.assertEqual((code, report['ok']), (0, True), report)
+        [home] = self.homes()
+        events = self.events(home)
+        # The stand-in model is of the one format and describes `measure` and its temperature. The stand-in device's
+        # `T:21.5` states no unit, so the model has none and an uncertainty that says so.
+        stand_in = json.loads((resources_root() / 'smoke/model.json').read_text(encoding='utf-8'))
+        self.assertEqual(stand_in['schema'], 'interface-model/9')
+        measure = stand_in['operations']['measure']
+        temperature = measure['outputs']['temperature']
+        self.assertTrue(measure['description'].strip() and temperature['description'].strip())
+        self.assertNotIn('unit', temperature)
+        self.assertEqual([caveat['code'] for caveat in temperature['uncertainties']], ['unit_not_stated'])
+        # The scripted interpret worker hands on the model alone.
+        [interpreted] = [h for h in self.records(home, 'handoffs') if h['stage'] == 'interpret']
+        handed = Path(interpreted['artifacts'][0]['path'])
+        self.assertEqual(json.loads((handed / 'model.json').read_text(encoding='utf-8')), stand_in)
+        self.assertEqual([path.name for path in handed.rglob('*') if 'contract' in path.name], [])
+        # Reuse is served the tools of the package it was given, and its tool shows what the model says.
+        [reuse] = [e['data'] for e in events if e['kind'] == 'stage.assigned' and e['data']['stage'] == 'reuse']
+        [package] = reuse['inputs']
+        catalog = json.loads((Path(package) / 'mcp.json').read_text(encoding='utf-8'))
+        served = [e['data'] for e in events if e['kind'] == 'mcp.catalog_served']
+        # The served tools are named by the hash of their JSON with sorted keys.
+        rendered = json.dumps(catalog['tools'], sort_keys=True, ensure_ascii=False).encode('utf-8')
+        self.assertEqual([entry['catalog_sha256'] for entry in served], [hashlib.sha256(rendered).hexdigest()])
+        tool = next(tool for tool in catalog['tools'] if tool['name'] == 'stand_in_device_measure')
+        self.assertEqual(tool['description'], measure['description'])
+        shown = tool['outputSchema']['properties']['outputs']['properties']['temperature']['description']
+        self.assertEqual(shown.split('\n'), [temperature['description'], 'Unit: not stated by the device.',
+                                             'Warning: ' + temperature['uncertainties'][0]['message']])
+
+
+class FailingSmokeTests(SharedSmokeCase):
+    """A smoke whose stand-in device gives another identity than the stand-in model expects, so probing fails."""
+    seam = {'replies': {'ID?': 'OTHER-1\n'}}
+
+    def test_03_B1_a_failing_report_does_not_claim_that_the_service_path_works(self):
+        code, report = self.code, self.report
+        self.assertEqual((code, report['ok']), (1, False), report)
+        self.assertNotIn('shows that', report['evidence'])
+        for words in ('scripted worker', 'stand-in device', "whether the kit's service path works on this machine",
+                      'model', 'firmware image', 'real device'):
+            self.assertIn(words, report['evidence'])
+
     def test_03_B3_a_failed_step_writes_its_error_and_stops_the_run_in_that_stage(self):
-        """The stand-in device gives another identity than the stand-in model expects, so probing fails."""
-        code, report = self.smoke(env=self.environment({'replies': {'ID?': 'OTHER-1\n'}}))
+        code, report = self.code, self.report
         self.assertEqual(code, 1, report)
         [home] = self.homes()
         events = self.events(home)
@@ -286,24 +483,8 @@ class SmokeTests(SmokeCase):
         self.assertIn('probe_run', stderr)
         self.assertIn(failed['result']['error_message'], stderr)
 
-    def assert_kept(self, report, stage):
-        """The failure report keeps its home and names its logs: the service's, and the failed stage worker's."""
-        [home] = self.homes()
-        self.assertEqual(Path(report['home']).resolve(), home.resolve())
-        self.assertEqual(Path(report['logs']['service']).resolve(), (home / 'daemon.log').resolve())
-        self.assertTrue(Path(report['logs']['service']).is_file())
-        if stage is None:
-            self.assertEqual(set(report['logs']), {'service'})
-            return home
-        attempt = [a for a in self.events(home) if a['kind'] == 'stage.assigned' and a['data']['stage'] == stage][-1]
-        workspace = Path(attempt['data']['workspace'])
-        self.assertEqual(Path(report['logs']['worker_stderr']), workspace / '_agent_stderr.txt')
-        self.assertEqual(Path(report['logs']['worker_events']), workspace / '_agent_events.jsonl')
-        self.assertTrue(all(Path(path).is_file() for path in report['logs'].values()), report['logs'])
-        return home
-
     def test_03_B5_a_run_that_stops_names_its_stage_its_reason_and_its_logs(self):
-        code, report = self.smoke(env=self.environment({'replies': {'ID?': 'OTHER-1\n'}}))
+        code, report = self.code, self.report
         self.assertEqual((code, report['ok']), (1, False), report)
         self.assertEqual(report['failed_stage'], 'probe')
         self.assertIn('Configured runtime exited with an error', report['reason'])
@@ -311,6 +492,31 @@ class SmokeTests(SmokeCase):
         self.assert_kept(report, 'probe')
         self.assertIn('probe_run', Path(report['logs']['worker_stderr']).read_text(encoding='utf-8'))
 
+
+class SpentBudgetSmokeTests(SharedSmokeCase):
+    """A smoke whose scripted worker waits without end in probe, so that the run's budget is spent there while the
+    worker and its gateway still run."""
+
+    @classmethod
+    def run_smoke(cls, fixture):
+        return fixture.hung_in('probe')
+
+    def test_03_B6_a_run_whose_budget_is_spent_is_stopped_by_the_configurator(self):
+        code, report = self.code, self.report
+        self.assertEqual((code, report['ok'], report['failed_stage']), (1, False, 'probe'), report)
+        self.assertIn('Stage exhausted the remaining run time budget', report['reason'])
+        self.assertIn('operator', report['reason'])
+        self.assert_kept(report, 'probe')
+
+    def test_03_B7_a_failing_smoke_keeps_its_folder_and_leaves_nothing_running(self):
+        code, report = self.code, self.report
+        self.assertEqual((code, report['ok'], report['failed_stage']), (1, False, 'probe'), report)
+        self.assertIs(report['service']['stopped'], True)
+        self.assertEqual([home.resolve() for home in self.homes()], [Path(report['home']).resolve()])
+        self.assert_nothing_running(report)
+
+
+class SmokeTests(SmokeCase):
     def test_03_B5_a_run_that_cannot_start_names_no_stage(self):
         """A budget the configurator refuses: the run is never started."""
         code, report = self.smoke(env=self.environment({'budget_seconds': 0}))
@@ -331,36 +537,24 @@ class SmokeTests(SmokeCase):
 
     def test_03_B5_a_service_that_stops_answering_mid_run_is_named_at_once_with_its_stage(self):
         """A test of the smoke kills its service while probe's worker waits with its gateway open."""
-        code, report = self.smoke(env=self.environment({'budget_seconds': 30, 'grace_seconds': 2,
+        code, report = self.smoke(env=self.environment({'budget_seconds': 60, 'grace_seconds': 2,
                                                         'worker': ['--hang', 'probe'], 'kill_in': 'probe'}),
                                   timeout=180)
         self.assertEqual((code, report['ok'], report['failed_stage']), (1, False, 'probe'), report)
         self.assertIn('stopped answering', report['reason'])
         self.assertIn('may still run', report['reason'])
-        # At once, not after the run's budget and grace.
-        self.assertLess(report['seconds'], 15, report)
         # The attempts read before it stopped answering stay in the report.
         self.assertEqual([attempt['stage'] for attempt in report['stages']], ['acquire', 'interpret', 'probe'])
+        # At once, not after the run's budget and grace (62 seconds). The bound leaves out acquire and interpret, which
+        # took 15 seconds on a Windows runner with other tests beside it: what is left is the service's start, probe
+        # until the kill, and the smoke's report after it.
+        before_probe = sum(attempt['seconds'] for attempt in report['stages'][:2])
+        self.assertLess(report['seconds'] - before_probe, 15, report)
         self.assertEqual([(attempt['accepted'], attempt['worker']) for attempt in report['stages'][:2]],
                          [(True, 'completed')] * 2)
         # It ended, but not as the smoke asked, and what it launched may still run.
         self.assertIs(report['service']['stopped'], False)
         self.assertFalse(_alive(report['service']['pid']))
-        self.assert_kept(report, 'probe')
-
-    def test_03_B6_gives_its_run_300_seconds_and_the_default_repair_budget(self):
-        code, report = self.smoke(env=self.environment({'keep': True}))
-        self.assertEqual(code, 0, report)
-        [home] = self.homes()
-        [spec] = [json.loads(spec) for spec, in self._rows(home, 'SELECT spec FROM runs')]
-        self.assertEqual(spec['budget_seconds'], 300)
-        self.assertNotIn('max_revisions', spec)
-
-    def test_03_B6_a_run_whose_budget_is_spent_is_stopped_by_the_configurator(self):
-        code, report = self.hung_in('probe')
-        self.assertEqual((code, report['ok'], report['failed_stage']), (1, False, 'probe'), report)
-        self.assertIn('Stage exhausted the remaining run time budget', report['reason'])
-        self.assertIn('operator', report['reason'])
         self.assert_kept(report, 'probe')
 
     def test_03_B6_a_run_not_ended_after_its_budget_and_grace_is_cancelled(self):
@@ -373,27 +567,6 @@ class SmokeTests(SmokeCase):
         self.assertEqual([event['kind'] for event in self.events(home) if event['kind'] in
                           ('run.cancelled', 'run.failed', 'run.blocked', 'run.completed')], ['run.cancelled'])
         self.assertIs(report['service']['stopped'], True)
-
-    def assert_nothing_running(self, report):
-        """Neither the service nor any worker or gateway of this smoke is left running."""
-        self.assertFalse(_alive(report['service']['pid']))
-        deadline = time.monotonic() + 5  # a gateway ends when its worker's pipe closes
-        while _processes_naming(str(self.root)) and time.monotonic() < deadline:
-            time.sleep(0.1)
-        self.assertEqual(_processes_naming(str(self.root)), [])
-
-    def test_03_B7_a_passing_smoke_removes_its_folder_and_leaves_nothing_running(self):
-        code, report = self.smoke()
-        self.assertEqual(code, 0, report)
-        self.assertEqual(self.homes(), [])
-        self.assert_nothing_running(report)
-
-    def test_03_B7_a_failing_smoke_keeps_its_folder_and_leaves_nothing_running(self):
-        code, report = self.hung_in('ground')
-        self.assertEqual((code, report['ok'], report['failed_stage']), (1, False, 'ground'), report)
-        self.assertIs(report['service']['stopped'], True)
-        self.assertEqual([home.resolve() for home in self.homes()], [Path(report['home']).resolve()])
-        self.assert_nothing_running(report)
 
     def test_03_B7_an_error_in_the_smoke_itself_stops_the_service_it_started(self):
         """The smoke raises an error of its own while a stage's worker waits with its gateway open."""
@@ -432,78 +605,6 @@ class SmokeTests(SmokeCase):
         self.assertIn('did not stop', report['reason'])
         self.assertFalse(_alive(report['service']['pid']))
         self.assert_kept(report, None)
-
-    def test_03_B4_leaves_the_operator_home_codex_and_devices_alone(self):
-        """An operator home named by --home, by GENERATIVE_DRIVER_HOME and by default each configure a Codex that
-        would leave a mark, and a program named codex on PATH would too: the smoke reads none of them."""
-        marks = self.root / 'marks'
-        marks.mkdir()
-        mark = marks / 'launched'
-        recorder = self.root / 'record_launch.py'
-        recorder.write_text('import sys\nopen(' + repr(str(mark)) + ', "a").write(" ".join(sys.argv) + "\\n")\n',
-                            encoding='utf-8')
-        bin_dir = self.root / 'bin'
-        bin_dir.mkdir()
-        if os.name == 'nt':
-            (bin_dir / 'codex.cmd').write_text('@"' + sys.executable + '" "' + str(recorder) + '" %*\r\n')
-        else:
-            codex = bin_dir / 'codex'
-            codex.write_text('#!/bin/sh\nexec "' + sys.executable + '" "' + str(recorder) + '" "$@"\n')
-            codex.chmod(0o755)
-        named, inherited = self.root / 'named home', self.root / 'inherited home'
-        env = self.environment({'keep': True}, GENERATIVE_DRIVER_HOME=str(inherited),
-                               PATH=str(bin_dir) + os.pathsep + os.environ.get('PATH', ''))
-        from unittest.mock import patch
-        from generative_driver.client import default_home
-        with patch.dict(os.environ, {k: v for k, v in env.items() if k != 'GENERATIVE_DRIVER_HOME'}, clear=True), \
-                patch.object(Path, 'home', lambda: self.user):
-            default = default_home()
-        self.assertTrue(default.is_relative_to(self.user), default)
-        homes = (named, inherited, default)
-        for home in homes:
-            home.mkdir(parents=True)
-            (home / 'config.json').write_text(json.dumps({'executors': {'codex': {
-                'command': [sys.executable, str(recorder), str(home)]}}}), encoding='utf-8')
-        before = {home: sorted(path.relative_to(home).as_posix() for path in home.rglob('*')) for home in homes}
-
-        code, report = self.smoke('--home', str(named), env=env)
-
-        self.assertEqual(code, 0, report)
-        self.assertIs(report['ok'], True, report)
-        self.assertFalse(mark.exists(), mark.read_text() if mark.exists() else '')
-        for home in homes:
-            self.assertEqual(sorted(path.relative_to(home).as_posix() for path in home.rglob('*')), before[home], home)
-            self.assertEqual(json.loads((home / 'config.json').read_text(encoding='utf-8'))['executors']['codex']
-                             ['command'][-1], str(home))
-        # The stand-in device: TCP on this machine only, at the port the system gave it for this smoke.
-        [home] = self.homes()
-        bindings = [event['data']['binding'] for event in self.events(home) if event['kind'] == 'stage.assigned']
-        self.assertEqual(len(bindings), len(STAGES))
-        self.assertEqual({tuple(sorted(binding)) for binding in bindings}, {('host', 'port')})
-        self.assertEqual({binding['host'] for binding in bindings}, {'127.0.0.1'})
-        self.assertEqual(len({binding['port'] for binding in bindings}), 1)
-        self.assertTrue(all(0 < binding['port'] < 65536 for binding in bindings))
-
-    def test_03_B8_the_scripted_worker_finds_the_package_although_its_launch_passes_no_pythonpath(self):
-        """The package under test, copied to a folder found only through the smoke's PYTHONPATH, which a worker launch
-        drops: as a source checkout or an installed wheel no editable install points at."""
-        from package_env import PACKAGE_ROOT
-        copy = self.root / 'p'
-        for package in ('generative_driver', 'interface_runtime'):
-            shutil.copytree(Path(PACKAGE_ROOT) / package, copy / package,
-                            ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
-        code, report = self.smoke(env=self.environment({'keep': True}, PYTHONPATH=str(copy)))
-        self.assertEqual((code, report['ok']), (0, True), report)
-        [home] = self.homes()
-        assigned = [event['data'] for event in self.events(home) if event['kind'] == 'stage.assigned']
-        self.assertEqual([assignment['stage'] for assignment in assigned], list(STAGES))
-        for assignment in assigned:
-            with self.subTest(stage=assignment['stage']):
-                record = Path(assignment['workspace']) / '_scripted_worker.json'
-                launch = json.loads(record.read_text(encoding='utf-8'))
-                self.assertEqual(launch['pythonpath'], None)
-                self.assertEqual(Path(launch['package']).resolve(),
-                                 (copy / 'generative_driver' / '__init__.py').resolve())
 
 
 if __name__ == '__main__':

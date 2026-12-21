@@ -1,12 +1,18 @@
 name: Installed package
+# A pull request's commits are tested once, by its pull_request run; a push is tested only on main, after a merge.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: installed-package-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   native:
-    timeout-minutes: 60
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -33,6 +39,12 @@ jobs:
           import glob, subprocess, sys
           wheel, = glob.glob('dist/*.whl')
           subprocess.run([sys.executable, '-m', 'pip', 'install', wheel], check=True)
+      # Windows keeps temporary files on C:, where the suite's many small SQLite commits are slow to flush; the runner's
+      # own temporary folder is on D:, with the workspace (test-speed ticket 01).
+      - name: Keep temporary files on the workspace's disk
+        if: runner.os == 'Windows'
+        shell: bash
+        run: printf 'TEMP=%s\nTMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Test outside the checkout
         shell: python
         run: |
@@ -43,5 +55,6 @@ jobs:
               env = dict(os.environ)
               env.pop('PYTHONPATH', None)
               env['GD_TEST_WHEEL'] = str(Path(glob.glob('dist/*.whl')[0]).resolve())
-              subprocess.run([sys.executable, '-m', 'unittest', 'discover', '-s', str(repo / 'tests'), '-v'], cwd=work, env=env, check=True)
+              subprocess.run([sys.executable, str(repo / 'tests' / 'parallel.py'), '-v', '--durations', '30'], cwd=work,
+                             env=env, check=True)
               subprocess.run([sys.executable, '-m', 'generative_driver', 'smoke'], cwd=work, env=env, check=True)

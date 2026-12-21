@@ -64,19 +64,21 @@ class CompleteRejectionTests(unittest.TestCase):
 
     def test_a_rejection_that_is_its_own_completion_can_use_one_line(self):
         from generative_driver.toolkit import call_tool
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            candidate = line_model(max_lines=1)
-            step = candidate["operations"]["apply"]["steps"][0]
-            step["rx"]["end"] = {"line_token": "RESULT"}
-            step["expect"] = {"final_line_equals": "RESULT OK", "reject_line_prefix": ["RESULT ERR:"]}
-            replies = predicted_replies()
-            replies["operations"]["apply"]["steps"] = [["RESULT OK"]]
-            (root / "model.json").write_text(json.dumps(candidate))
-            (root / "replies.json").write_text(json.dumps(replies))
-            result = call_tool("model_qualify", {"run_dir": str(root / "run"),
-                "model_dir": str(root), "replies": str(root / "replies.json")})
-            self.assertTrue(result["ok"], result)
+        # A whitespace prefix too: qualification completes the single-line error that starts with it.
+        for prefix in ("RESULT ERR:", "  "):
+            with self.subTest(reject_line_prefix=prefix), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                candidate = line_model(max_lines=1)
+                step = candidate["operations"]["apply"]["steps"][0]
+                step["rx"]["end"] = {"line_token": "RESULT"}
+                step["expect"] = {"final_line_equals": "RESULT OK", "reject_line_prefix": [prefix]}
+                replies = predicted_replies()
+                replies["operations"]["apply"]["steps"] = [["RESULT OK"]]
+                (root / "model.json").write_text(json.dumps(candidate))
+                (root / "replies.json").write_text(json.dumps(replies))
+                result = call_tool("model_qualify", {"run_dir": str(root / "run"),
+                    "model_dir": str(root), "replies": str(root / "replies.json")})
+                self.assertTrue(result["ok"], result)
 
     def test_multiline_rejection_is_captured_completely_without_retry_or_later_steps(self):
         from interface_runtime.engine import execute
@@ -153,21 +155,6 @@ class CompleteRejectionTests(unittest.TestCase):
             errors = [case for variant in report["operations"]["apply"]["variants"].values()
                       for case in variant["negatives"] if case["fault"] == "error"]
             self.assertTrue(errors and all(case["negative_pass"] for case in errors), errors)
-
-    def test_qualification_completes_a_whitespace_prefixed_single_line_error(self):
-        from generative_driver.toolkit import call_tool
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            candidate = line_model(max_lines=1)
-            step = candidate["operations"]["apply"]["steps"][0]
-            step["rx"]["end"] = {"line_token": "RESULT"}
-            step["expect"] = {"final_line_equals": "RESULT OK", "reject_line_prefix": ["  "]}
-            replies = predicted_replies();replies["operations"]["apply"]["steps"] = [["RESULT OK"]]
-            (root / "model.json").write_text(json.dumps(candidate))
-            (root / "replies.json").write_text(json.dumps(replies))
-            result = call_tool("model_qualify", {"run_dir": str(root / "run"),
-                "model_dir": str(root), "replies": str(root / "replies.json")})
-            self.assertTrue(result["ok"], result)
 
     def test_qualifier_reports_delay_only_operations_without_a_transfer_crash(self):
         from generative_driver.toolkit import call_tool

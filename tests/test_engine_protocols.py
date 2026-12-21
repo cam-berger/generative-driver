@@ -142,16 +142,14 @@ class ToyStoreDevice:
 
 
 class ScriptedStoreConnectionTests(unittest.TestCase):
-    def test_toy_device_refuses_put_without_begin(self):
-        device = ToyStoreDevice()
-        with self.assertRaises(AssertionError):
-            device.exchange(b"PUT 0 1\n", {}, 1000)
-
-    def test_toy_device_refuses_commit_without_staged_put(self):
-        device = ToyStoreDevice()
-        device.exchange(b"BEGIN A\n", {}, 1000)
-        with self.assertRaises(AssertionError):
-            device.exchange(b"COMMIT\n", {}, 1000)
+    def test_toy_device_refuses_a_put_without_begin_and_a_commit_without_a_staged_put(self):
+        for earlier, refused in (((), b"PUT 0 1\n"), ((b"BEGIN A\n",), b"COMMIT\n")):
+            with self.subTest(refused=refused):
+                device = ToyStoreDevice()
+                for request in earlier:
+                    device.exchange(request, {}, 1000)
+                with self.assertRaises(AssertionError):
+                    device.exchange(refused, {}, 1000)
 
     def test_commit_and_abort_across_separate_execute_connections(self):
         device = ToyStoreDevice(); model = toy_store_model()

@@ -42,7 +42,8 @@ print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':
             try:
                 run = call('start', {'goal':'Scripted evidence path boundary', 'inputs':{'image.bin':str(source)},
                     'executor_config':{'command':[sys.executable,str(script)]}}, home)
-                until = time.monotonic() + 10
+                # The wait ends as soon as probe starts: its length only bounds a run that never gets there.
+                until = time.monotonic() + 60
                 assignment = None
                 while time.monotonic() < until:
                     assignments = [event['data'] for event in call('events', run, home)['events']
@@ -122,7 +123,8 @@ print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':
                 run=call('start',{'goal':'Managed uncertainty contract','inputs':{'image.bin':str(source)},
                     'binding':{'host':'127.0.0.1','port':server.server_address[1]},'effects':['write'],
                     'executor_config':{'command':[sys.executable,str(fake)]}},home)
-                until=time.monotonic()+15
+                # The wait ends as soon as the run stops: its length only bounds a run that never does.
+                until=time.monotonic()+60
                 while time.monotonic()<until:
                     result=call('result',run,home)
                     if result['status'] in ('failed','blocked'):break
@@ -172,7 +174,8 @@ print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':
                 # No repairs, so that the one interpretation that leaves no model is not sent back (run-faults 06).
                 run=call('start',{'goal':goal,'inputs':{'image.bin':str(source)},'max_revisions':0,
                     'executor_config':{'command':[sys.executable,str(fake)]}},home)
-                until=time.monotonic()+10
+                # The wait ends as soon as probe starts: its length only bounds a run that never gets there.
+                until=time.monotonic()+60
                 while time.monotonic()<until:
                     result=call('result',run,home)
                     if (result['status'],result['stage'])==('running','probe') or result['status'] in ('failed','blocked','completed'):break

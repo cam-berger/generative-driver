@@ -272,6 +272,38 @@ Left open, each waiting for the owner: the operator's statement of authority ove
 invalid mapping file by a second probe, raw images that are not Cortex-M, and the switch that turns sub-agents off.
 What the six fixes themselves leave is in the open notes.
 
+### test-speed, ticket 01
+
+[PR 65](https://github.com/cam-berger/generative-driver/pull/65). The owner asked on 2026-12-21 for the suite to take
+less time, by running tests in parallel or removing unnecessary and redundant ones. No ticket file was written: the
+work was measured and built in the one pull request. No ADR.
+
+Measured at `ea67567`: the serial suite took 9 min 12 s on Linux, of which the processor was busy for under 5 min,
+and the Windows jobs spent 24 and 27 minutes testing (run 50655563729). There, the 76 tests of 5 s or more took 52% of
+the time and the 985 under 1 s took 11%, so no removal of small tests could save much. Of the slow ones, eight whole
+smokes of `tests/test_service_smoke.py` ran three scenarios over again for tests that read different facts of one run.
+
+- `tests/parallel.py` runs the tests `unittest` discovers in `tests/` in worker processes, handing out one test at a
+  time; a class or module with a fixture of its own goes to one worker whole. Workers default to twice the
+  processors. CI's "Installed package" jobs run it with `-v --durations 30`. Linux, 4 processors: 1 min 33 s with 8
+  workers, against 9 min 12 s serial; every one of the 1,369 tests passes.
+- A test that stood in for a module with `patch.dict(sys.modules, ...)` removed, on leaving, every module first
+  imported inside it. Packages kept the removed copies, so a later `patch('generative_driver.x.NAME')` patched a
+  second copy the code did not use. Two tests (`test_kit_analysis` 06-B3 index bound, `test_configurator`'s emit
+  check the host could not run) passed only because alphabetical order imported those modules first; run after
+  `test_acquisition_pipeline`'s USB tests in one process, the first failed. `tests/stand_in_modules.py` restores
+  only the names it replaced; its 17 uses replace every `patch.dict(sys.modules, ...)`.
+- `tests/test_service_smoke.py`: one smoke for each of the three shared scenarios, run once for its class
+  (`PassingSmokeTests`, `KeptSmokeTests`, `FailingSmokeTests`), so eight smokes became three. Every test and assertion
+  stays.
+- The demonstration device of `tests/test_device_sessions.py`, used 58 times, polls for shutdown every 0.05 s, not
+  every 0.5 s: its module went from 17.1 s to 6.7 s.
+- CI tests a pull request's commit once, by its `pull_request` run, and a push only on `main`; a newer commit cancels
+  a pull request's run in progress; a run can be started by hand; and a job stops after 30 minutes, not 60.
+
+Left open: `STANDARDS.md`'s test command, which only the owner changes, still runs one process per module with
+`xargs`; the slowness of `tests/test_configurator.py` on Windows is an open note.
+
 ## Removed earlier
 
 - 2026-12-20, pull request 64: every `spec.md`, every `issues/` folder and the map of plans left `.scratch/`. Open

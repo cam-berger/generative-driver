@@ -17,9 +17,11 @@ import argparse
 import collections
 import fnmatch
 import os
+import queue
 import secrets
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from multiprocessing.connection import Client, Listener, wait
@@ -39,7 +41,12 @@ def discover():
                 yield from flatten(item)
             else:
                 yield item
-    return list(flatten(unittest.TestLoader().discover(str(HERE), pattern='test_*.py', top_level_dir=str(HERE))))
+    return list(flatten(unittest.TestLoader().discover(str(HERE), pattern='test*.py', top_level_dir=str(HERE))))
+
+
+def _failed_import(test):
+    """True when `test` stands for a module `unittest` could not import: it reports the import error when it runs."""
+    return type(test).__name__ == '_FailedTest'
 
 
 def _has_fixture(test):
@@ -66,14 +73,21 @@ def units(tests):
 
 def selected(tests, names, patterns):
     """The tests among `tests` that a NAME names (all of them when none is given) and that match a `-k` pattern, as
-    `python -m unittest -k` matches one: a pattern with a wildcard by `fnmatch`, any other as a substring."""
+    `python -m unittest -k` matches one: a pattern with a wildcard by `fnmatch`, any other as a substring. A module
+    that cannot be imported stands for the tests it holds: a NAME of the module or of anything in it selects its error,
+    and no `-k` pattern hides it, as none hides it from `python -m unittest -k`."""
     def named(test):
-        return not names or any(test.id() == name or test.id().startswith(name + '.') for name in names)
+        if _failed_import(test):
+            # Its id is `unittest.loader._FailedTest.<module>`; the module's name is its method's.
+            module = test._testMethodName
+            return any(name == module or name.startswith(module + '.') or module.startswith(name + '.')
+                       for name in names)
+        return any(test.id() == name or test.id().startswith(name + '.') for name in names)
 
     def matching(test):
-        return not patterns or any(fnmatch.fnmatchcase(test.id(), pattern if '*' in pattern else '*' + pattern + '*')
-                                   for pattern in patterns)
-    return [test for test in tests if named(test) and matching(test)]
+        return _failed_import(test) or any(
+            fnmatch.fnmatchcase(test.id(), pattern if '*' in pattern else '*' + pattern + '*') for pattern in patterns)
+    return [test for test in tests if (not names or named(test)) and (not patterns or matching(test))]
 
 
 class Record(unittest.TestResult):
@@ -145,18 +159,39 @@ def work(address):
 class Workers:
     """Worker processes, each with its connection and the unit it runs, replaced when one ends during a unit."""
 
-    def __init__(self, count):
+    def __init__(self):
         self.key = secrets.token_bytes(32)
         self.listener = Listener(authkey=self.key)
         self.running = {}  # connection -> (process, unit or None)
-        for _ in range(count):
-            self.start()
 
     def start(self):
+        """Start a worker and wait until it connects; a worker that ends before it connects is an error."""
         environment = {**os.environ, KEY: self.key.hex()}
         process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--worker',
                                     str(self.listener.address)], env=environment)
-        self.running[self.listener.accept()] = (process, None)
+        # `Listener.accept` has no timeout, so it waits in a thread while this one watches the process.
+        accepted = queue.SimpleQueue()
+
+        def accept():
+            try:
+                accepted.put(self.listener.accept())
+            except BaseException as error:
+                accepted.put(error)
+        threading.Thread(target=accept, daemon=True).start()
+        while True:
+            ended = process.poll() is not None
+            try:
+                connection = accepted.get(timeout=1 if ended else .1)
+            except queue.Empty:
+                if ended:
+                    raise RuntimeError('A worker process ended before it connected, with exit status '
+                                       + str(process.returncode)) from None
+                continue
+            if isinstance(connection, BaseException):
+                process.kill()
+                raise connection
+            self.running[connection] = (process, None)
+            return
 
     def give(self, connection, unit):
         process, _ = self.running[connection]
@@ -164,7 +199,7 @@ class Workers:
         connection.send(unit)
 
     def stop(self):
-        for connection, (process, _) in self.running.items():
+        for connection in self.running:
             try:
                 connection.send(None)
             except OSError:
@@ -209,7 +244,9 @@ class Report:
                        + ', '.join(unit) + '\n'} for test_id in unit]})
 
     def finish(self, seconds, slowest):
-        """Print the failures, the `slowest` durations and the totals; True when the run succeeded."""
+        """Print the failures, the `slowest` durations and the totals, and return the exit status `python -m unittest`
+        gives: 1 when a test failed, an error was reported (in a fixture too) or a test passed that was expected to
+        fail; else 5 when no test ran and none was skipped; else 0."""
         stream = sys.stderr
         if not self.verbose:
             print(file=stream)
@@ -227,8 +264,10 @@ class Report:
             ('expected failures', 'expected failure'), ('unexpected successes', 'unexpected success'))
             if self.counts[kind]]
         summary = ', '.join(label + '=' + str(count) for label, count in details)
-        print(('FAILED' if failed else 'OK') + (' (' + summary + ')' if summary else ''), file=stream)
-        return not failed
+        status = 1 if failed else 5 if not self.run and not self.counts['skipped'] else 0
+        verdict = {1: 'FAILED', 5: 'NO TESTS RAN', 0: 'OK'}[status]
+        print(verdict + (' (' + summary + ')' if summary else ''), file=stream)
+        return status
 
 
 def main(argv=None):
@@ -249,13 +288,15 @@ def main(argv=None):
     tests = selected(discover(), args.names, args.patterns)
     report = Report(args.verbose)
     # A module that cannot be imported is discovered as a test that reports the import error: it runs here.
-    failed_imports = [test for test in tests if type(test).__name__ == '_FailedTest']
+    failed_imports = [test for test in tests if _failed_import(test)]
     if failed_imports:
         report.add(run_unit({test.id(): test for test in failed_imports}, [test.id() for test in failed_imports]))
-    pending = collections.deque(units([test for test in tests if type(test).__name__ != '_FailedTest']))
+    pending = collections.deque(units([test for test in tests if not _failed_import(test)]))
     if pending:
-        workers = Workers(max(1, min(args.jobs, len(pending))))
+        workers = Workers()
         try:
+            for _ in range(max(1, min(args.jobs, len(pending)))):
+                workers.start()
             while workers.running and (pending or any(unit for _, unit in workers.running.values())):
                 for connection in wait(list(workers.running)):
                     process, unit = workers.running[connection]
@@ -280,10 +321,7 @@ def main(argv=None):
                         workers.running[connection] = (process, None)
         finally:
             workers.stop()
-    if not report.run:
-        print('NO TESTS RAN', file=sys.stderr)
-        return 5
-    return 0 if report.finish(time.perf_counter() - started, args.durations) else 1
+    return report.finish(time.perf_counter() - started, args.durations)
 
 
 if __name__ == '__main__':

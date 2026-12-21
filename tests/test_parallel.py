@@ -23,9 +23,12 @@ class RunnerCase(unittest.TestCase):
     def module(self, name, source):
         (self.folder / (name + '.py')).write_text(textwrap.dedent(source), encoding='utf-8')
 
-    def run_tests(self, *arguments):
-        """The runner's exit status and what it wrote, run from another folder than its own."""
+    def run_tests(self, *arguments, path=None):
+        """The runner's exit status and what it wrote, run from another folder than its own, with `path` as its
+        PYTHONPATH when given."""
         environment = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
+        if path is not None:
+            environment['PYTHONPATH'] = str(path)
         completed = subprocess.run([sys.executable, str(self.folder / 'parallel.py'), *arguments],
                                    cwd=self.folder.parent, env=environment, capture_output=True, text=True, timeout=120)
         return completed.returncode, completed.stdout + completed.stderr
@@ -33,8 +36,10 @@ class RunnerCase(unittest.TestCase):
 
 class RunnerTests(RunnerCase):
     def test_every_test_of_every_module_runs_once_and_a_run_without_failures_exits_0(self):
-        for index in range(3):
-            self.module('test_m' + str(index), '''
+        # `unittest` discovers `test*.py`, so the third module, without an underscore, is found too.
+        names = ('test_m0', 'test_m1', 'testm2')
+        for name in names:
+            self.module(name, '''
                 import os, unittest
                 from pathlib import Path
                 class Tests(unittest.TestCase):
@@ -50,7 +55,7 @@ class RunnerTests(RunnerCase):
         code, output = self.run_tests('-j', '3')
         self.assertEqual(code, 0, output)
         ran = sorted((self.folder / 'ran.txt').read_text().split())
-        self.assertEqual(ran, sorted('test_m%d.Tests.test_%s' % (index, name) for index in range(3) for name in 'ab'))
+        self.assertEqual(ran, sorted(name + '.Tests.test_' + test for name in names for test in 'ab'))
         self.assertIn('Ran 9 tests in ', output)
         self.assertIn('OK (skipped=3)', output)
 
@@ -142,9 +147,55 @@ class RunnerTests(RunnerCase):
         for kind, pid in lines:
             by_kind.setdefault(kind, []).append(pid)
         self.assertEqual(len(by_kind['class']), 1, lines)
+        self.assertEqual(len(by_kind['test']), 3, lines)
         self.assertEqual(set(by_kind['test']), set(by_kind['class']), lines)
         self.assertEqual(len(by_kind['module']), 1, lines)
+        self.assertEqual(len(by_kind['module-test']), 2, lines)
         self.assertEqual(set(by_kind['module-test']), set(by_kind['module']), lines)
+
+    def test_an_error_in_a_fixture_fails_the_run_though_no_test_ran_and_a_skipped_class_does_not(self):
+        self.module('test_set_up_fails', '''
+            import unittest
+            class Tests(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls):
+                    raise RuntimeError('the fixture broke')
+                def test_one(self):
+                    pass
+            ''')
+        self.module('test_set_up_skips', '''
+            import unittest
+            class Tests(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls):
+                    raise unittest.SkipTest('not here')
+                def test_one(self):
+                    pass
+            ''')
+        code, output = self.run_tests('test_set_up_fails')
+        self.assertEqual(code, 1, output)
+        self.assertIn('setUpClass (test_set_up_fails.Tests)', output)
+        self.assertIn('the fixture broke', output)
+        self.assertIn('FAILED (errors=1)', output)
+        code, output = self.run_tests('test_set_up_skips')
+        self.assertEqual(code, 0, output)
+        self.assertIn('OK (skipped=1)', output)
+
+    def test_a_worker_that_ends_before_it_connects_ends_the_run_with_an_error(self):
+        # Python imports `sitecustomize` from PYTHONPATH as it starts: this one ends each worker there.
+        site = self.folder / 'site'
+        site.mkdir()
+        (site / 'sitecustomize.py').write_text("import os, sys\nif '--worker' in sys.argv:\n    os._exit(7)\n",
+                                               encoding='utf-8')
+        self.module('test_fine', '''
+            import unittest
+            class Tests(unittest.TestCase):
+                def test_one(self):
+                    pass
+            ''')
+        code, output = self.run_tests(path=site)
+        self.assertEqual(code, 1, output)
+        self.assertIn('A worker process ended before it connected, with exit status 7', output)
 
     def test_a_module_that_cannot_be_imported_is_an_error(self):
         self.module('test_broken', 'import no_such_module_anywhere\n')
@@ -154,11 +205,14 @@ class RunnerTests(RunnerCase):
                 def test_one(self):
                     pass
             ''')
-        code, output = self.run_tests()
-        self.assertEqual(code, 1, output)
-        self.assertIn('test_broken', output)
-        self.assertIn('no_such_module_anywhere', output)
-        self.assertIn('FAILED (errors=1)', output)
+        # Named, or under a pattern that names none of its tests, it is still the error `python -m unittest` gives.
+        for arguments in ((), ('test_broken',), ('test_broken.Tests.test_one',), ('-k', 'one')):
+            with self.subTest(arguments=arguments):
+                code, output = self.run_tests(*arguments)
+                self.assertEqual(code, 1, output)
+                self.assertIn('ERROR: test_broken', output)
+                self.assertIn('no_such_module_anywhere', output)
+                self.assertIn('FAILED (errors=1)', output)
 
     def test_names_and_patterns_select_tests_as_unittest_names_and_matches_them(self):
         self.module('test_pick', '''

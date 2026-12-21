@@ -15,7 +15,8 @@ python -m build
 
 `tests/parallel.py` runs the tests `python -m unittest discover -s tests` finds, in worker processes, twice as many as
 the machine has processors (as many on Windows) unless `-j` says otherwise. Name a module, class or test to run only
-those, as `python tests/parallel.py test_serve.ServingTests`; `-v` gives a line for each test and `--durations N` the N slowest.
+those, as `python tests/parallel.py test_serve.ServingTests`; `-v` gives a line for each test and `--durations N`
+the N slowest.
 
 Scripted workers and device replies test contracts. Model runs require explicit selection and retain configuration, budgets, usage, failures and evidence hashes.
 

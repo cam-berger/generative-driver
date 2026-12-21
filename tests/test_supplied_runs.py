@@ -964,17 +964,16 @@ class FailedCleanupTests(ScriptedCase):
 
 
 class VerdictRefusalTests(ServiceCase):
-    def test_06_B10_a_run_started_without_a_token_records_no_evaluation(self):
-        started = self.held({'goal': 'Read the gauge', 'executor_config': {'command': ['never-launched']}})
-        with self.assertRaises(ValueError) as refused:
-            self.controller.call('record_evaluation', {**started, 'token': TOKEN, 'equivalence': VERDICT})
-        self.assertEqual(str(refused.exception), 'Only a run started with an evaluation token can record an evaluation')
-
-    def test_06_B10_a_supplied_run_that_is_not_completed_records_no_evaluation(self):
-        started = self.held(self.supplied())
-        with self.assertRaises(ValueError) as refused:
-            self.controller.call('record_evaluation', {**started, 'token': TOKEN, 'equivalence': VERDICT})
-        self.assertEqual(str(refused.exception), 'record_evaluation only for a completed run')
+    def test_06_B10_a_run_started_without_a_token_or_a_supplied_run_not_completed_records_no_evaluation(self):
+        for params, refusal in (
+                ({'goal': 'Read the gauge', 'executor_config': {'command': ['never-launched']}},
+                 'Only a run started with an evaluation token can record an evaluation'),
+                (self.supplied(), 'record_evaluation only for a completed run')):
+            with self.subTest(refusal):
+                started = self.held(params)
+                with self.assertRaises(ValueError) as refused:
+                    self.controller.call('record_evaluation', {**started, 'token': TOKEN, 'equivalence': VERDICT})
+                self.assertEqual(str(refused.exception), refusal)
 
 
 class SelfEvidenceTests(ScriptedCase):

@@ -50,27 +50,25 @@ class FramesCheckTests(unittest.TestCase):
         case = cases(report, 'set_level', 'BINARY')['error:1']
         self.assertEqual((case['negative_pass'], case['error']['code']), (True, 'execution_error'))
 
-    def test_05_F7_a_reject_prefix_that_states_bytes_before_a_length_field_keeps_its_case(self):
-        # The refusal here is `c2`, a code, a length and a check, and the entry names the code before the length.
-        model = devices.pump_model()
-        step = model['operations']['read_level']['steps'][0]
-        step['rx']['frames'][1] = {'sync_hex': 'c2', 'check': devices.CHECK,
-                                   'length': {'offset': 2, 'size': 1, 'byteorder': 'big', 'add': 5}}
-        step['expect']['reject_prefix_hex'] = ['c290']
-        self.assertTrue(validate_model(model)['ok'])
-        case = cases(qualify(model, devices.pump_replies()), 'read_level', 'BINARY')['error:1']
-        self.assertEqual((case['negative_pass'], case['error']['code']), (True, 'execution_error'))
-
-    def test_05_F7_a_rejection_frame_whose_check_starts_beyond_its_length_field_keeps_its_case(self):
-        # The least frame of this shape has four bytes: with three, the check has no place after the byte it starts at.
-        model = devices.pump_model()
-        step = model['operations']['read_level']['steps'][0]
-        step['rx']['frames'][1] = {'sync_hex': 'bb', 'length': {'offset': 1, 'size': 1, 'byteorder': 'big', 'add': 0},
-                                   'check': {'algorithm': 'sum8', 'from': 3, 'byteorder': 'big'}}
-        step['expect']['reject_prefix_hex'] = ['bb']
-        self.assertTrue(validate_model(model)['ok'])
-        case = cases(qualify(model, devices.pump_replies()), 'read_level', 'BINARY')['error:1']
-        self.assertEqual((case['negative_pass'], case['error']['code']), (True, 'execution_error'))
+    def test_05_F7_a_reject_prefix_that_a_rejection_frame_with_a_length_field_starts_with_keeps_its_case(self):
+        for label, frame, prefix in (
+                # The refusal is `c2`, a code, a length and a check, and the entry names the code before the length.
+                ('bytes before the length field', {'sync_hex': 'c2', 'check': devices.CHECK,
+                                                   'length': {'offset': 2, 'size': 1, 'byteorder': 'big', 'add': 5}},
+                 'c290'),
+                # The least frame of this shape has four bytes: with three, the check has no place after the byte it
+                # starts at.
+                ('a check that starts beyond the length field',
+                 {'sync_hex': 'bb', 'length': {'offset': 1, 'size': 1, 'byteorder': 'big', 'add': 0},
+                  'check': {'algorithm': 'sum8', 'from': 3, 'byteorder': 'big'}}, 'bb')):
+            with self.subTest(label):
+                model = devices.pump_model()
+                step = model['operations']['read_level']['steps'][0]
+                step['rx']['frames'][1] = frame
+                step['expect']['reject_prefix_hex'] = [prefix]
+                self.assertTrue(validate_model(model)['ok'])
+                case = cases(qualify(model, devices.pump_replies()), 'read_level', 'BINARY')['error:1']
+                self.assertEqual((case['negative_pass'], case['error']['code']), (True, 'execution_error'))
 
     def test_05_F7_a_reject_prefix_whose_length_field_exceeds_the_bound_fails_its_case(self):
         # The header says 65540 bytes where 65536 are allowed. The lengths the declaration admits are billions of

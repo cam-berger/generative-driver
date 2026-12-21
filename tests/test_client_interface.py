@@ -60,8 +60,16 @@ class InterfaceModuleTests(unittest.TestCase):
 
 
 class VerdictRecordTests(unittest.TestCase):
-    def test_03_B2_a_well_formed_verdict_record_has_no_fault(self):
-        self.assertEqual(client_interface.verdict_errors(GOOD), [])
+    def test_03_B2_a_well_formed_graded_unknown_or_unscored_verdict_record_has_no_fault(self):
+        # An unknown grade's difference names its undecided check; an unscored record has no check and no evidence,
+        # and its difference names the reason.
+        unknown = {**GOOD, 'status': 'unknown', 'equivalent': None, 'checks': [{'id': 'c1', 'passed': None}],
+                   'passed': 0, 'diff': [{'id': 'c1', 'reason': 'The device state could not be read'}]}
+        unscored = {**GOOD, 'status': 'unscored', 'equivalent': None, 'checks': [], 'passed': 0, 'total': 0,
+                    'evidence_sha256': None, 'diff': [{'id': 'evaluator', 'reason': 'The evaluator host failed'}]}
+        for label, record in (('graded', GOOD), ('unknown', unknown), ('unscored', unscored)):
+            with self.subTest(label):
+                self.assertEqual(client_interface.verdict_errors(record), [])
 
     def test_03_B2_a_record_with_one_more_field_and_a_value_that_is_no_dict_give_the_fields_message_alone(self):
         for record in ({**GOOD, 'expected': 21.5}, 'equivalent', None, [GOOD]):
@@ -80,16 +88,6 @@ class VerdictRecordTests(unittest.TestCase):
     def test_03_B2_names_a_grade_without_its_evidence(self):
         self.assertEqual(client_interface.verdict_errors({**GOOD, 'evidence_sha256': None}),
                          ['a grade names the evidence it was sealed in'])
-
-    def test_03_B2_an_unknown_grade_whose_difference_names_its_undecided_check_has_no_fault(self):
-        unknown = {**GOOD, 'status': 'unknown', 'equivalent': None, 'checks': [{'id': 'c1', 'passed': None}],
-                   'passed': 0, 'diff': [{'id': 'c1', 'reason': 'The device state could not be read'}]}
-        self.assertEqual(client_interface.verdict_errors(unknown), [])
-
-    def test_03_B2_an_unscored_record_with_no_check_no_evidence_and_a_named_reason_has_no_fault(self):
-        unscored = {**GOOD, 'status': 'unscored', 'equivalent': None, 'checks': [], 'passed': 0, 'total': 0,
-                    'evidence_sha256': None, 'diff': [{'id': 'evaluator', 'reason': 'The evaluator host failed'}]}
-        self.assertEqual(client_interface.verdict_errors(unscored), [])
 
 
 # A well-formed descriptor of a device a client supplies.

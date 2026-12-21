@@ -4544,20 +4544,28 @@ class ConfiguratorTests(unittest.TestCase):
         self.assertEqual(result['accepted_handoffs'], [])
         self.assertEqual(stages, ['acquire'])
 
-    def test_runtime_that_cannot_start_stops_for_the_operator_and_resumes(self):
+    def test_a_runtime_that_cannot_start_or_exits_with_an_error_stops_the_run_for_its_fault_and_it_resumes(self):
         from generative_driver.configurator import Controller
-        with tempfile.TemporaryDirectory() as directory:
-            controller = Controller(Path(directory))
-            try:
-                run = controller.call('start', {'goal': 'Missing executor contract',
-                    'executor_config': {'command': ['missing-contract-runtime']}})
-                result = wait_stopped(controller, run)
-                self.assertEqual((result['status'], result['outcome_category']), ('blocked', 'operator'))
-                self.assertIn('Cannot start configured runtime', result['reason'])
-                self.assertIn(resume_when_idle(self, controller, run)['status'], ('queued', 'running', 'blocked'))
-                self.assertEqual(len([e for e in controller.call('events', run)['events'] if e['kind'] == 'run.resumed']), 1)
-            finally:
-                controller.close()
+        for goal, command, stopped, reason in (
+                # A command that cannot start is the operator's to fix; one that starts and fails is the host's.
+                ('Missing executor contract', ['missing-contract-runtime'], {'status': 'blocked',
+                 'outcome_category': 'operator'}, 'Cannot start configured runtime'),
+                ('Crashing executor contract', [sys.executable, '-c', 'import sys; sys.exit(3)'], {
+                 'status': 'failed', 'outcome_category': 'host', 'stage': 'acquire', 'accepted_handoffs': []},
+                 'exited with an error')):
+            with self.subTest(goal), tempfile.TemporaryDirectory() as directory:
+                controller = Controller(Path(directory))
+                try:
+                    run = controller.call('start', {'goal': goal, 'executor_config': {'command': command}})
+                    result = wait_stopped(controller, run)
+                    self.assertEqual({key: result.get(key) for key in stopped}, stopped, result)
+                    self.assertIn(reason, result['reason'])
+                    self.assertIn(resume_when_idle(self, controller, run)['status'],
+                                  ('queued', 'running', stopped['status']))
+                    self.assertEqual(len([e for e in controller.call('events', run)['events']
+                                          if e['kind'] == 'run.resumed']), 1)
+                finally:
+                    controller.close()
 
     def test_codex_is_the_default_even_with_an_old_executor_configuration(self):
         from generative_driver.configurator import Controller
@@ -4602,22 +4610,6 @@ class ConfiguratorTests(unittest.TestCase):
                         controller.call('resume', run)
                     device.assert_not_called()
                 self.assertEqual(controller.call('result', run), saved)
-            finally:
-                controller.close()
-
-    def test_runtime_that_exits_with_an_error_stops_for_the_host_and_resumes(self):
-        from generative_driver.configurator import Controller
-        with tempfile.TemporaryDirectory() as directory:
-            controller = Controller(Path(directory))
-            try:
-                run = controller.call('start', {'goal': 'Crashing executor contract',
-                    'executor_config': {'command': [sys.executable, '-c', 'import sys; sys.exit(3)']}})
-                result = wait_stopped(controller, run)
-                self.assertEqual((result['status'], result['outcome_category'], result['stage']), ('failed', 'host', 'acquire'))
-                self.assertIn('exited with an error', result['reason'])
-                self.assertEqual(result['accepted_handoffs'], [])
-                self.assertIn(resume_when_idle(self, controller, run)['status'], ('queued', 'running', 'failed'))
-                self.assertEqual(len([e for e in controller.call('events', run)['events'] if e['kind'] == 'run.resumed']), 1)
             finally:
                 controller.close()
 

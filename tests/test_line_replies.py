@@ -44,10 +44,14 @@ def with_receive(**rx):
 class KeyedValueTests(unittest.TestCase):
     """Gap 1: a number that follows its key after a blank, as in `+CPAS: 5`."""
 
-    def test_a_number_that_follows_its_key_after_a_blank_is_read(self):
-        result = reading({'kind': 'kv_number', 'key': '+CPAS:', 'skip_blank': True}, 'AT+CPAS', '+CPAS:')
-        self.assertTrue(result['ok'], result)
-        self.assertEqual(result['outputs'], {'value': 5})
+    def test_a_number_or_text_that_follows_its_key_after_a_blank_is_read(self):
+        for decoder, request, prefix, value in (
+                ({'kind': 'kv_number', 'key': '+CPAS:', 'skip_blank': True}, 'AT+CPAS', '+CPAS:', 5),
+                ({'kind': 'kv_text', 'key': '+COPS:', 'skip_blank': True}, 'AT+COPS?', '+COPS:', '0,0,"RADIOLINJA"')):
+            with self.subTest(decoder['kind']):
+                result = reading(decoder, request, prefix)
+                self.assertTrue(result['ok'], result)
+                self.assertEqual(result['outputs'], {'value': value})
 
     def test_a_number_directly_after_its_key_is_read_with_or_without_skip_blank(self):
         replies = {**REPLIES, b'AT+CPAS': information('+CPAS:5')}
@@ -71,10 +75,6 @@ class KeyedValueTests(unittest.TestCase):
                 result = reading({'kind': 'kv_number', 'key': '+CPAS:', 'skip_blank': True}, 'AT+CPAS', '+CPAS:',
                                  replies)
                 self.assertEqual((result['ok'], result['error']['message']), (False, 'invalid ASCII number'))
-
-    def test_text_that_follows_its_key_after_a_blank_is_read(self):
-        result = reading({'kind': 'kv_text', 'key': '+COPS:', 'skip_blank': True}, 'AT+COPS?', '+COPS:')
-        self.assertEqual(result['outputs'], {'value': '0,0,"RADIOLINJA"'}, result)
 
     def test_a_number_at_the_start_of_a_prefixed_line_is_read(self):
         for prefix in ('+CPAS:', '+CPAS: '):
@@ -306,20 +306,18 @@ class BlankLineTests(unittest.TestCase):
         self.assertEqual(result['outputs'], {'text': '+CPAS: 5\r\nOK\r\n', 'bytes': b'+CPAS: 5\r\nOK\r\n'.hex()})
         self.assertEqual(result['transcript'][-1]['rx_hex'], b'\r\n+CPAS: 5\r\n\r\nOK\r\n'.hex())
 
-    def test_a_lines_read_without_the_option_still_counts_its_blank_lines(self):
-        step = lines('AT+CPAS', 'activity', 2, {'line_prefix_present': '+CPAS: '}, skip_blank_lines=False)
-        step['timeout_ms'] = 300
-        candidate = model(read=operation(step, {'text': {'from': 'activity', 'kind': 'utf8'}}, 'Read the activity.'))
-        with v250_modem.serving() as binding:
-            result = execute(candidate, 'read', binding=binding)
-        self.assertEqual((result['ok'], result['error']['code']), (False, 'limit'))
-
-    def test_more_lines_than_the_bound_are_still_a_limit(self):
-        step = lines('AT+CPBR=1,99', 'entries', 3, {'first_line_prefix': '+CPBR: '})
-        candidate = model(read=operation(step, {'text': {'from': 'entries', 'kind': 'utf8'}}, 'Read the entries.'))
-        with v250_modem.serving() as binding:
-            result = execute(candidate, 'read', binding=binding)
-        self.assertEqual((result['ok'], result['error']['code']), (False, 'limit'))
+    def test_more_lines_than_the_bound_are_a_limit_and_without_the_option_blank_lines_count(self):
+        # Without the option, the blank lines before `+CPAS: 5` and `OK` count against its bound of two.
+        uncounted = lines('AT+CPAS', 'activity', 2, {'line_prefix_present': '+CPAS: '}, skip_blank_lines=False)
+        uncounted['timeout_ms'] = 300
+        for label, step, capture in (
+                ('blank lines without the option', uncounted, 'activity'),
+                ('more lines than the bound', lines('AT+CPBR=1,99', 'entries', 3, {'first_line_prefix': '+CPBR: '}),
+                 'entries')):
+            candidate = model(read=operation(step, {'text': {'from': capture, 'kind': 'utf8'}}, 'Read the lines.'))
+            with self.subTest(label), v250_modem.serving() as binding:
+                result = execute(candidate, 'read', binding=binding)
+                self.assertEqual((result['ok'], result['error']['code']), (False, 'limit'))
 
     def test_the_declared_newline_holds_for_blank_lines_too(self):
         step = lines('AT+CPAS', 'activity', 2, {'first_line_prefix': '+CPAS: '}, newline='crlf')

@@ -309,6 +309,20 @@ smokes of `tests/test_service_smoke.py` ran three scenarios over again for tests
 - Under that load three tests failed on their own clocks. Two waits in `tests/test_service.py` for a run to reach a
   stage now allow 60 s (they end when the stage comes); the smoke test of a service that stops answering bounds the
   time after acquire and interpret by 15 s, not the whole smoke, with a 60 s run budget it must not wait for.
+- On the owner's second ask the same day, to consolidate tests while keeping their intent, tests that check one rule
+  with different data became one test whose table names each case as a subtest, and smokes that differed only in
+  their setting became one. `KeptSmokeTests` runs its smoke with three operator homes and a `codex` on `PATH` (03-B4)
+  and with the package copied to a folder that only `PYTHONPATH` names (03-B8), and holds 02-B12 from the deleted
+  `tests/test_smoke_contract.py`; `SpentBudgetSmokeTests` holds 03-B6's spent budget and 03-B7's failing smoke, which
+  hung in ground and now hangs in probe. 15 smokes became 11; on the Windows runners the four took 32 to 95 s each.
+  Twelve tables replaced 25 tests: `test_dispatch_record` 01-B5, 01-B6 and 01-B10 for a run and a session,
+  `test_client_interface`'s 03-B2 records with no fault (three), `test_line_replies`' value after a blank and line
+  bound, `test_reply_shapes_checks`' 05-F7 prefixes before a length field, `test_shared_helpers`' 02-B1 digests,
+  `test_configurator`'s runtime that cannot start or exits with an error, `test_rejection_framing`'s one-line
+  rejection, `test_supplied_runs`' 06-B10 refusals and `test_engine_protocols`' toy store. 1,377 tests became 1,364.
+  Left as they were: tests that look alike but check different rules (a scan of same-shape tests in one class found
+  44, most of them such), and whole runs on different devices, which the runner runs side by side only as separate
+  tests.
 
 Left open: `STANDARDS.md`'s test command, which only the owner changes, still runs one process per module with
 `xargs`; the slowness of `tests/test_configurator.py` on Windows is an open note.

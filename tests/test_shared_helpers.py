@@ -57,16 +57,14 @@ class IntegrityTests(TemporaryDirectoryCase):
         self.assertEqual(sorted(integrity.__all__), ['IntegrityError', 'digest'])
         self.assertEqual(own_names(integrity), ['IntegrityError', 'digest'])
 
-    def test_02_B1_the_digest_of_a_file_is_the_hash_the_tool_records_today(self):
-        path = self.directory() / 'a.txt'
-        path.write_bytes(b'abc')
-        self.assertEqual(integrity.digest(path), ABC)
-
-    def test_02_B1_the_digest_of_a_directory_is_the_hash_the_tool_records_today(self):
+    def test_02_B1_the_digest_of_a_file_or_a_directory_is_the_hash_the_tool_records_today(self):
         root = self.directory()
-        self.assertEqual(integrity.digest(fixed_tree(root / 'tree')), FIXED_TREE)
+        (root / 'a.txt').write_bytes(b'abc')
         (root / 'nothing').mkdir()
-        self.assertEqual(integrity.digest(root / 'nothing'), EMPTY_DIRECTORY)
+        for label, path, digest in (('a file', root / 'a.txt', ABC), ('a tree', fixed_tree(root / 'tree'), FIXED_TREE),
+                                    ('an empty directory', root / 'nothing', EMPTY_DIRECTORY)):
+            with self.subTest(label):
+                self.assertEqual(integrity.digest(path), digest)
 
     def test_02_B1_digest_refuses_a_symlink_at_the_path_and_under_a_directory(self):
         root = self.directory()

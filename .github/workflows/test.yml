@@ -39,6 +39,12 @@ jobs:
           import glob, subprocess, sys
           wheel, = glob.glob('dist/*.whl')
           subprocess.run([sys.executable, '-m', 'pip', 'install', wheel], check=True)
+      # Windows keeps temporary files on C:, where the suite's many small SQLite commits are slow to flush; the runner's
+      # own temporary folder is on D:, with the workspace (test-speed ticket 01).
+      - name: Keep temporary files on the workspace's disk
+        if: runner.os == 'Windows'
+        shell: bash
+        run: printf 'TEMP=%s\nTMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Test outside the checkout
         shell: python
         run: |

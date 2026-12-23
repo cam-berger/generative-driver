@@ -10,7 +10,9 @@ Seams: benchmark corpus.
 in this order:
 
 1. **Criteria**, with a closing date: the public sources searched, the cells' axis values, an interface a host drives,
-   and that the image boots in the emulator and answers one request.
+   and that the image boots in the emulator and answers one request. They ask for nothing that only the kit needs, such
+   as a read that can serve as its identity request: an image without one stays on the list, and if it is drawn, the
+   kit's failure counts.
 2. **The list** of every image that meets them, each with its hash, its licence and whether its source is public. It is
    committed with its own hash before any image is chosen.
 3. **The entries**, for the images a release draws from the list (ticket 03). Confirm that the licence permits the use
@@ -23,8 +25,8 @@ than three images in each.
 
 ## Done when
 
-The list is committed with its hash, and every drawn image answers one identity request through the provider of ticket
-01 and is admitted.
+The list is committed with its hash, and every drawn image answers one request through the provider of ticket 01 and is
+admitted.
 
 ## Comments
 

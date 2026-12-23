@@ -8,13 +8,14 @@ Blocked by: 04
 A comparison by [ADR 0013](0013-how-a-generality-claim-is-measured.md) decision 6: a draw of its own, each device run
 once at each of two kit revisions with one model, effort and budget, and graded under one registered set of rules. The
 registration names both revisions and the number of devices. The report gives how many devices changed each way, the
-sign test's p, tokens per run at each revision, and the smallest change that number of devices would find nine times in
-ten.
+sign test's p, tokens per run at each revision, and the smallest gain that number of devices would find nine times in
+ten if one in twenty turned the other way.
 
-First use: `2e149be` against the first release's revision. Up to `6f56c2b` the code between them is PR 64's, so it asks
-whether that change raises the pass rate on devices it was not made from. The November fixes, this ticket's first
-subject (`2d94146^`, `0fd81e0`, `77fdcf6`), can be compared the same way if someone needs that claim; three revisions on
-30 devices are 90 runs.
+First use: `2e149be`, the revision of the last December runs, against the first release's. It asks whether the changes
+between them, all together, raise the pass rate on devices they were not made from. Up to `6f56c2b` those are PR 64 and
+one fix to `worker_tools.py` that PR 63 took from it; `203cf6d` against `ea67567` would ask about the rest of PR 64
+alone. The November fixes, this ticket's first subject (`2d94146^`, `0fd81e0`, `77fdcf6`), can be compared the same way
+if someone needs that claim; three revisions on 30 devices are 90 runs.
 
 ## Behaviours to test first
 

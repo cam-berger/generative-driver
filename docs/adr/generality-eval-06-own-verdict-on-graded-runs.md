@@ -21,8 +21,10 @@ does, from the package's probe bytes and the live probes the configurator record
 `own_verdict` is a claim of the kit and never the run's verdict. `equivalence` stays null until the client posts one,
 `record_evaluation` does not read it, and it is written after reuse, so no worker of the run can see it.
 
-Runs already made hold the same records. The rule can be asked over a service's stored runs, without a new run of a
-model, and gives the share of false claims for them.
+Runs already made hold the same records, without `verified_by`. It is worked out for them in the same way, from the
+stored package and the live probes in the run's events. The rule can then be asked over a service's stored runs, without
+a new run of a model. That gives the share of false claims among the runs it could judge; the runs it could not judge
+are counted beside it, never as correct.
 
 ## Behaviours to test first
 

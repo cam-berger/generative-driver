@@ -60,8 +60,9 @@ kit: benchmark and corpus code stay outside this repository, as the pilot rules 
    | 41 | **0.91** | **0.87** | **0.83** | **0.80** |
 4. **The kit is frozen before its test devices are drawn.** Everything run before this record is accepted is development
    material, which failure analysis, tickets and changes may use. A **release** freezes the kit's commit, writes its
-   registration (decision 5) and only then draws, with the registration's SHA-256 as the seed. So nobody can know the
-   devices while the kit or the rules can still change.
+   registration (decision 5) and only then draws, with the registration's SHA-256 as the seed. So a later change of the
+   kit or the rules draws other devices. This guards against convenience, not fraud: before the commit, an author could
+   try several registrations and keep the one whose devices look easy.
 
    A generated test set is spent by its release. Its devices are then opened, their failures studied, and they join the
    development material, sealed types included; the next release draws anew. Real images cannot be drawn anew, so they
@@ -88,8 +89,9 @@ kit: benchmark and corpus code stay outside this repository, as the pilot rules 
    device runs again. A third fault on one device counts as a failure.
 9. **A device is admitted before it counts.** Without any run of the kit, its reference driver passes the grader, named
    wrong drivers fail it, and each required answer has been derived, by hand or by a script, from what a worker is
-   given. No worker can reach the answer key, the generator or another run's records. The kit does not isolate what its
-   workers read (`AGENTS.md`), so the benchmark enforces this with file permissions or a separate machine, not with an
+   given. A device is not left out because the kit's model cannot express it: it counts as a failure (decision 8). No
+   worker can reach the answer key, the generator or another run's records. The kit does not isolate what its workers
+   read (`AGENTS.md`), so the benchmark enforces this with file permissions or a separate machine, not with an
    instruction.
 
 ## Choices
@@ -118,8 +120,10 @@ kit: benchmark and corpus code stay outside this repository, as the pilot rules 
   over TCP); 5 held-out devices, one run each, 5 equivalent, 95% interval 0.48 to 1.00; not registered". It is not
   quoted as "10 of 10".
 - A finished run took about 1 M tokens and five minutes in December. A release is 45 runs (30 devices, five of a sealed
-  type, ten repeats): about 45 M tokens and four hours. A comparison on 30 devices is 60 runs. It finds a change that
-  turns 30% of them from fail to pass nine times in ten, and one that turns 20% little more than half the time.
+  type, ten repeats): about 45 M tokens and four hours. A comparison on 30 devices is 60 runs. If no device turns from
+  pass to fail, it finds a change that turns 30% of them from fail to pass nine times in ten, and one that turns 20%
+  little more than half the time. If one device in twenty turns the other way, by the change or by chance, it finds them
+  57% and 24% of the time; about 60 devices then find the first nine times in ten.
 - Bad results are published with the good ones.
 - A verdict of the kit alone, on a physical device too, is not counted as an equivalent driver. Such a device needs a
   check that does not come from the kit: the vendor's software or a reference instrument.

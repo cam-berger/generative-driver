@@ -25,10 +25,11 @@ $ python .scratch/generality-eval/experiment/intervals.py
    0.073  0.126  passes all three 0.80  0.8 of devices always pass, the rest never
 6. Sign test on the devices whose result changed (better, worse): p
    (5, 0): 0.062  (6, 0): 0.031  (7, 1): 0.070  (8, 1): 0.039  (10, 2): 0.039
-7. Chance of finding a change that turns 0.2, 0.3 of devices to a pass and none to a failure, by devices
-   18  0.13  0.47
-   30  0.57  0.92
-   48  0.94  1.00
+7. Chance of finding a change that turns 0.2, 0.3 of devices to a pass, by devices: none turns to a failure, 0.05 do
+   18  0.13  0.47   0.07  0.26
+   30  0.57  0.92   0.24  0.57
+   48  0.94  1.00   0.46  0.84
+   60  0.99  1.00   0.58  0.92
 8. Agreement of a second run: all of m devices agree, half of them do
     5  0.48 to 1.00   0.05 to 0.85
    10  0.69 to 1.00   0.19 to 0.81

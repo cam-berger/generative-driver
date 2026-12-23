@@ -94,9 +94,12 @@ def main():
     changes = (5, 0), (6, 0), (7, 1), (8, 1), (10, 2)
     print('   ' + '  '.join(f'({better}, {worse}): {sign_test(better, worse):.3f}' for better, worse in changes))
 
-    print('7. Chance of finding a change that turns 0.2, 0.3 of devices to a pass and none to a failure, by devices')
-    for devices in (18, 30, 48):
-        print(f'   {devices}  ' + '  '.join(f'{detected(devices, better, 0.0):.2f}' for better in (0.2, 0.3)))
+    print('7. Chance of finding a change that turns 0.2, 0.3 of devices to a pass, by devices: none turns to a failure,'
+          ' 0.05 do')
+    for devices in (18, 30, 48, 60):
+        none, some = ('  '.join(f'{detected(devices, better, worse):.2f}' for better in (0.2, 0.3))
+                      for worse in (0.0, 0.05))
+        print(f'   {devices}  {none}   {some}')
 
     print('8. Agreement of a second run: all of m devices agree, half of them do')
     for m in (5, 10, 20):

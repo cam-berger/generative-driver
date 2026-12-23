@@ -11,7 +11,8 @@ interface.
 [ADR 0013](0013-how-a-generality-claim-is-measured.md#workstream-generality-eval) interface 5. A run that no one
 grades ends with the verdict of `_self_evidence`. A run on a supplied device ends with `"equivalence": "pending"` and
 that rule is never asked, so nobody can say how often it is wrong. Ask it at the end of a supplied run too, and record
-the answer as `own_verdict` in `progress`: `{equivalent, basis, diff}`, with basis `self-evidence`.
+the answer as `own_verdict` in `progress`: `{equivalent, basis, diff}`, with basis `self-evidence`, and `equivalent`
+null where the rule leaves a run unscored.
 
 [The experiment](../../.scratch/generality-eval/experiment/results.txt) shows the one thing in the way. The records of a
 supplied run hold what the rule reads, except that its emit check does not say how it verified the package
@@ -23,8 +24,8 @@ does, from the package's probe bytes and the live probes the configurator record
 
 Runs already made hold the same records, without `verified_by`. It is worked out for them in the same way, from the
 stored package and the live probes in the run's events. The rule can then be asked over a service's stored runs, without
-a new run of a model. That gives the share of false claims among the runs it could judge; the runs it could not judge
-are counted beside it, never as correct.
+a new run of a model. That gives the share of the kit's `equivalent` verdicts that were false. The runs the rule could
+not judge are counted beside it, never as correct.
 
 ## Behaviours to test first
 

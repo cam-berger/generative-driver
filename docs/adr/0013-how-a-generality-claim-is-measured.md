@@ -35,9 +35,9 @@ kit: benchmark and corpus code stay outside this repository, as the pilot rules 
    | **Real firmware**: unmodified images the kit's authors did not write, drawn at random from a written list of every image that meets stated criteria | image | The pass rate over that list |
    | **Curated**: picked by hand, physical devices included | none | Each device's own result, with its record; no rate and no interval |
 
-   A result on generated devices is never a claim about real firmware. The word "general" is used only with the count of
-   sealed types or real images beside it. A model may already know an image whose source is public, so the report counts
-   those images apart.
+   Each rate covers only devices that can be admitted (decision 9). A result on generated devices is never a claim about
+   real firmware. The word "general" is used only with the count of sealed types or real images beside it. A model may
+   already know an image whose source is public, so the report counts those images apart.
 3. **The device is the sample, and one registered run on each gives the headline**: the share of drawn devices whose
    registered run ended in an equivalent driver, with its Clopper-Pearson interval over devices. This estimates what a
    user meets, the chance that one run on another device of P works. Runs on one device are not independent, so they
@@ -76,12 +76,13 @@ kit: benchmark and corpus code stay outside this repository, as the pilot rules 
    that comparison. Each runs once with the change and once without, and an exact two-sided sign test counts the devices
    whose result changed; six, all for the better, are the fewest that reach p < 0.05. A release's test set is never used
    for this. A change that claims only to be correct needs its tests and no ablation.
-7. **False claims are counted.** Every graded run records the kit's own verdict beside the grader's, and the report says
-   how often the kit said `equivalent` and the grader did not. On a physical device the kit's verdict is the only one
-   there is (ADR 0016). A [scripted run](../../.scratch/generality-eval/experiment/results.txt) on the path such a
-   device takes ends "Final verdict: equivalent" for a driver that reads 7 where the device's level is 42. How often
-   that happens with real workers is unknown, because a graded run records `pending` in the verdict's place. A
-   **negative control**, a device the kit should refuse (cell N), must end with the kit saying so.
+7. **False claims are counted.** Every graded run records the kit's own verdict beside the grader's, and the report
+   gives the share of the kit's `equivalent` verdicts that the grader rejects, with its interval. On a physical device
+   the kit's verdict is the only one there is (ADR 0016). A
+   [scripted run](../../.scratch/generality-eval/experiment/results.txt) on the path such a device takes ends "Final
+   verdict: equivalent" for a driver that reads 7 where the device's level is 42. How often that happens with real
+   workers is unknown, because a graded run records `pending` in the verdict's place. A **negative control**, a device
+   the kit should refuse (cell N), must end with the kit saying so.
 8. **Every registered run counts.** An equivalent driver is the only pass. A driver that is not equivalent, a driver
    without a valid mapping of the mission's tasks, no driver, a refusal and a spent budget are failures, each counted
    under its own name. A **fault** is a stop whose recorded cause lies outside the system, such as an account limit, a
@@ -89,10 +90,10 @@ kit: benchmark and corpus code stay outside this repository, as the pilot rules 
    device runs again. A third fault on one device counts as a failure.
 9. **A device is admitted before it counts.** Without any run of the kit, its reference driver passes the grader, named
    wrong drivers fail it, and each required answer has been derived, by hand or by a script, from what a worker is
-   given. A device is not left out because the kit's model cannot express it: it counts as a failure (decision 8). No
-   worker can reach the answer key, the generator or another run's records. The kit does not isolate what its workers
-   read (`AGENTS.md`), so the benchmark enforces this with file permissions or a separate machine, not with an
-   instruction.
+   given. A device that is refused is replaced before any run, and the report counts it with the reason. None is refused
+   because the kit's model cannot express it: that is a failure (decision 8). No worker can reach the answer key, the
+   generator or another run's records. The kit does not isolate what its workers read (`AGENTS.md`), so the benchmark
+   enforces this with file permissions or a separate machine, not with an instruction.
 
 ## Choices
 

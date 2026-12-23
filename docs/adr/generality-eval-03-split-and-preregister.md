@@ -25,11 +25,11 @@ Registrations section of ADR 0013. Draw. Admit each device. Run.
 
 **Draw.** `h` is the SHA-256 of the registration's bytes, in lowercase hex. Device `i` of type `t`, counted from 0, has
 as its seed the SHA-256 of the UTF-8 text `h:t:i`; a generator that takes a shorter seed reads its first bytes,
-big-endian. The devices that run twice are the first `repeats` in the order of the SHA-256 of `h:repeat:t:i`. Real
-images are the first on the list in the order of the SHA-256 of `h:image:<the image's SHA-256>`; a registration cannot
-ask for more of them than the list holds. A device that is not admitted is replaced, before any run, by the next index
-of its type, and an image by the next in its order. The report lists each one, and how many images are missing if the
-list runs out.
+big-endian. Real images are the first on the list in the order of the SHA-256 of `h:image:<the image's SHA-256>`; a
+registration cannot ask for more of them than the list holds. A device that is not admitted is replaced, before any run,
+by the next index of its type, and an image by the next in its order. The report counts them with the reasons, names the
+generated ones, and says how many images are missing if the list runs out. The devices that run twice are the first
+`repeats` of the admitted ones, in the order of the SHA-256 of `h:repeat:t:i`.
 
 This guards against convenience, not fraud: someone could write several registrations and commit the one whose devices
 look easy. A public source of randomness read after the commit would close that; it is not proposed.
@@ -43,7 +43,7 @@ look easy. A public source of randomness read after the commit would close that;
 - R3. The draw is refused while the registration's hash is not in the record on the main branch, or when the installed
   kit is not the registered commit.
 - R4. A device that is not admitted is replaced by the next index of its type, and an image by the next in its order.
-  Each is listed, and so is the number missing once the list has run out.
+  Each is counted with its reason, and so is the number missing once the list has run out.
 - R5. A registration that asks for more images than its list holds is refused when it is written, before its hash can
   reach the record.
 

@@ -10,23 +10,24 @@ Seams: benchmark corpus.
 in this order:
 
 1. **Criteria**, with a closing date: the public sources searched, the cells' axis values, an interface a host drives,
-   and that the image boots in the emulator and answers one request. They ask for nothing that only the kit needs, such
-   as a read that can serve as its identity request: an image without one stays on the list, and if it is drawn, the
-   kit's failure counts.
+   that the image boots in the emulator and answers one request, that its licence permits the use, and that its source
+   code or its vendor's documents say what it answers. So what admission needs is asked before the draw, and few images
+   are refused after it. The criteria ask for nothing that only the kit needs, such as a read that can serve as its
+   identity request: an image without one stays on the list, and if it is drawn, the kit's failure counts.
 2. **The list** of every image that meets them, each with its hash, its licence and whether its source is public. It is
    committed with its own hash before any image is chosen.
-3. **The entries**, for the images a release draws from the list (ticket 03). Confirm that the licence permits the use
-   and record where the image came from, or its pinned source revision, toolchain and flags. Write a mission whose
-   tasks the firmware serves. Write the answer key from the source code, or from the vendor's documents and tools where
-   the source is closed, never from a run of the kit. Then admit the device (ADR 0013 decision 9).
+3. **The entries**, for the images a release draws from the list (ticket 03). Record where the image came from, or its
+   pinned source revision, toolchain and flags. Write a mission whose tasks the firmware serves. Write the answer key
+   from the source code, or from the vendor's documents and tools where the source is closed, never from a run of the
+   kit. Then admit the device (ADR 0013 decision 9).
 
 Six images that all pass put the lower end at 0.54, and 17 put it at 0.80. So one list over the four cells says more
 than three images in each.
 
 ## Done when
 
-The list is committed with its hash, and every drawn image answers one request through the provider of ticket 01 and is
-admitted.
+The list is committed with its hash, and every image that a release runs has been admitted and answers one request
+through the provider of ticket 01.
 
 ## Comments
 

@@ -17,7 +17,7 @@ The registration is one JSON file:
 | `population` | The generator's revision and its `types`, each `{id, devices, sealed}`; for real images, the list's SHA-256 and how many are drawn |
 | `grading_rules` | The rules in full, the scaling rule of 2026-11-28 among them, stated as a rule |
 | `sealed_type_works` | How many of a sealed type's devices must pass for the type to count, for example 4 of 5 |
-| `repeats` | How many devices run a second time |
+| `repeats` | How many generated devices run a second time: ten in a release, none in a comparison |
 | `comparisons` | Each comparison the report will make; may be empty |
 
 **Order.** Commit the generator with its sealed type, and freeze the kit. Write the registration. Commit its hash to the

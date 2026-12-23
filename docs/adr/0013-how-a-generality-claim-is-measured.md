@@ -137,9 +137,10 @@ set.
 
 ## Workstream `generality-eval`
 
-Its tickets are `needs-triage` until this record is accepted. The corpus, runner and grader live with the benchmark,
-outside this repository. Ticket 06 is the one change to the kit; ticket 01's provider is a client of
-`docs/client-interface.md`. The pilot rules still hold: no corpus device, firmware or command word in kit text or tests.
+Its tickets wait until this record is accepted, except 02: every choice above needs its list. The corpus, runner and
+grader live with the benchmark, outside this repository. Ticket 06 is the one change to the kit; ticket 01's provider is
+a client of `docs/client-interface.md`. The pilot rules still hold: no corpus device, firmware or command word in kit
+text or tests.
 
 ### Registrations
 

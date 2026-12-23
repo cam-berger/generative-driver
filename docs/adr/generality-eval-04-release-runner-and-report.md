@@ -6,8 +6,8 @@ Blocked by: 03, 06
 ## What to build
 
 [ADR 0013](0013-how-a-generality-claim-is-measured.md#workstream-generality-eval) interface 4. On the registered
-system, run every drawn device once and then the repeats of decision 3; grade under the registered rules; write
-`generality-report/1`.
+system, run every drawn device once, then the registered `repeats`, and each real image twice more (decision 3); grade
+under the registered rules; write `generality-report/1`.
 
 ## Behaviours to test first
 
@@ -28,6 +28,7 @@ On scripted outcomes, without a model. The intervals are those of `.scratch/gene
   alike.
 - G5. A table sets the kit's own verdict (ticket 06: equivalent, not equivalent or unscored) against the grader's, over
   the registered runs. False claims are a share of the kit's `equivalent` verdicts alone, with its interval: one of two
-  is 50%, however many runs the kit judged otherwise. Each generated device with a false claim is named.
+  is 50%, however many runs the kit judged otherwise. With no `equivalent` verdict, the counts are printed without a
+  share. Each generated device with a false claim is named.
 - G6. A release whose runs observed two versions of the runtime prints both, with the count under each.
 - G7. A run's minutes leave out the time it stood still, and its tokens include those from before a resume.

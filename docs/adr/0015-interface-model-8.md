@@ -146,5 +146,5 @@ Order: 01 first. Then 02 to 05 in any order, 06, 07, and 08 last (08 needs 07's 
 
 ### Check after
 
-On the development set of ADR 0013: count models that use each capability and their pass rate; on stored revisions
-of the 2026-11-30 rerun, confirm every `/7` model converts and replays unchanged.
+On the development material of ADR 0013 (decision 4): count the models that use each capability, and those of them that
+pass; on stored revisions of the 2026-11-30 rerun, confirm every `/7` model converts and replays unchanged.

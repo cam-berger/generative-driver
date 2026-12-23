@@ -1,4 +1,4 @@
-# Emulated device provider
+# Emulated device provider for real firmware
 
 Status: needs-triage
 Blocked by: ADR 0013 accepted
@@ -7,8 +7,10 @@ Seams: client interface (control endpoint). Lives with the benchmark.
 
 ## What to build
 
-[ADR 0013](0013-how-a-generality-claim-is-measured.md#workstream-generality-eval) interface 1, for Renode first. One provider process per run; it never sees the evaluation token's
-plaintext beyond what the client interface already allows.
+[ADR 0013](0013-how-a-generality-claim-is-measured.md#workstream-generality-eval) interface 1, for Renode first.
+The benchmark already serves its generated devices through the client interface; this does the same for an image the
+generator did not make. One provider process per run; it never sees the evaluation token's plaintext beyond what the
+client interface already allows.
 
 ## Behaviours to test first
 

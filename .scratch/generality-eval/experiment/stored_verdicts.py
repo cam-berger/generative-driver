@@ -37,13 +37,28 @@ def claim(own):
 
 
 def copied(home, folder):
-    """Copy the records of the service at `home` into `folder`. A service that has them open keeps a `-wal` file beside
-    them. Without one they are opened as unchanging, so that SQLite leaves no file of its own in the home."""
+    """Copy the records of the service at `home`, as they were at one moment, into `folder`.
+
+    A copy under SQLite's lock is of one moment, but SQLite then leaves files of its own in a home whose records no one
+    has open. A `-wal` file beside them shows that a service has. Without one they are read as unchanging, with no lock,
+    and that copy counts only when nothing wrote to them meanwhile."""
     stored = Path(home).expanduser().resolve() / 'runs.sqlite3'
-    how = '?mode=ro' if Path(f'{stored}-wal').exists() else '?immutable=1'
-    with contextlib.closing(sqlite3.connect(stored.as_uri() + how, uri=True)) as source:
-        with contextlib.closing(sqlite3.connect(Path(folder) / stored.name)) as copy:
-            source.backup(copy)
+
+    def state():
+        return Path(f'{stored}-wal').exists(), stored.stat().st_mtime_ns
+
+    def copy(how):
+        with contextlib.closing(sqlite3.connect(stored.as_uri() + how, uri=True)) as source:
+            with contextlib.closing(sqlite3.connect(Path(folder) / stored.name)) as target:
+                source.backup(target)
+
+    before = state()
+    if not before[0]:
+        with contextlib.suppress(sqlite3.DatabaseError):
+            copy('?immutable=1')
+            if state() == before:
+                return
+    copy('?mode=ro')
 
 
 def graded_runs(home):

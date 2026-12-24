@@ -327,6 +327,31 @@ smokes of `tests/test_service_smoke.py` ran three scenarios over again for tests
 Left open: `STANDARDS.md`'s test command, which only the owner changes, still runs one process per module with
 `xargs`; the slowness of `tests/test_configurator.py` on Windows is an open note.
 
+### generality-eval, ticket 06
+
+The kit's own verdict on graded runs, [ADR 0013](../docs/adr/0013-how-a-generality-claim-is-measured.md) decision 7. A
+run on a supplied device ended with `"equivalence": "pending"`, and the rule that ends every other run
+(`_self_evidence`) was never asked, so nobody could say how often it is wrong. Removed 2026-12-24, from `docs/adr/`.
+
+- `progress` of a finished supplied run holds `own_verdict`, `{equivalent, basis, diff}`: the rule's answer over that
+  run's records, asked after reuse, so no worker of the run sees it. Posting a verdict neither reads nor changes it (V1
+  to V5). Grants that permit no function of the driver leave it null (V6).
+- The supplied emit check states `verified_by` and `candidates` as the generic one does. `_verified_by` is the one
+  rule for both, and `_judged` gathers the records for both verdicts.
+- A run whose emit check did not state it, made by an earlier version, gets the same answer: the rule compares the
+  package's probe bytes with the live probes in the run's events. So a service that starts on a run whose stages were
+  done records it too, and a package in a format this version does not read leaves it null (V7).
+- It never stops a run. Where a file of the run changed or cannot be read, `equivalent` is null, `diff` says why and
+  the service log has the error (V8).
+- Client interface version 6 (V9).
+- `generality-eval/experiment/stored_verdicts.py` asks the rule over the graded runs a service holds, without a new
+  run, and prints counts alone. The [experiment](generality-eval/experiment/results.txt) tries it on scripted runs.
+
+Left open: no home of the benchmark was read, so the share of false claims among the runs already made is not known
+here; whoever holds those homes can run `stored_verdicts.py` on them. The experiment also shows that the verdict
+follows the order of the worker's probes, and not in the same way on the two paths, which is an
+[open note](open-notes/noticed.md#source).
+
 ## Removed earlier
 
 - 2026-12-20, pull request 64: every `spec.md`, every `issues/` folder and the map of plans left `.scratch/`. Open

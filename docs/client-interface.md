@@ -1,4 +1,4 @@
-# Client interface, version 5
+# Client interface, version 6
 
 A client that brings its own device, firmware and mission asks five things of the tool: start a run on a device it supplies, replace that device, post one final verdict, read the run's records and its frozen driver, and stop or seal a run. This page says what the client sends, what it gets back and when the tool refuses. The module `generative_driver.client_interface` holds the same in code, and its `VERSION` is the number in the title.
 
@@ -132,6 +132,14 @@ driver = frozen_driver(result['accepted_handoffs'])  # {'path': ..., 'sha256': .
 ```
 
 `path` is where the service keeps the driver. The client reads the files there, on the same machine. `sha256` is `generative_driver.integrity.digest` of that path.
+
+Once the stages are done, `progress` also holds `own_verdict`, what the tool itself says of the driver: `{equivalent, basis, diff}`. The rule is the one that ends a run without a supplied device, so `basis` is `self-evidence`. It is a claim of the tool and never the run's verdict: `equivalence` stays null until the client posts one, and posting neither reads nor changes the claim. A client that grades its runs can count how often the claim was wrong.
+
+- `equivalent` is true when the driver passed the tool's check and its probe record is one the tool itself made with the device, of an operation beyond the identity. It does not show that a value means what its name says: a driver that reads one quantity under the name of another passes too.
+- It is false when the run froze no driver, or one whose probe record is not of that kind. That need not mean that the driver is wrong.
+- It is null when the granted effects or the connection kept the tool from making such a record. It is null too when the rule could not be asked, because a file of the run had changed or the tool does not read the format of the driver.
+
+`diff` is a list of `{id, reason}`: why `equivalent` is false or null, and empty when it is true. A run that an earlier version of the tool completed has no `own_verdict`.
 
 The frozen driver is a folder of data in the format `interface-package/3`. It holds five files and no code:
 

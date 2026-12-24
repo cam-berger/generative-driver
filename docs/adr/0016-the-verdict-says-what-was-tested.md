@@ -37,7 +37,7 @@ more a firmware's conditions fall outside the table's grammar, the more rows lan
 ## Consequences
 
 - Fewer `true` verdicts on generic runs; the change is visible in `status`, the dashboard and the client interface.
-  `docs/client-interface.md` gains `coverage` in its version 6.
+  `docs/client-interface.md` gains `coverage` in its next version.
 - Ledger summaries and ADR 0013 reports can track the share of hidden rows per cell.
 
 ## Workstream `honest-ledger`
@@ -62,7 +62,7 @@ Seams: configurator (ledger, verdict), client interface (verdict fields), dashbo
 2. (ADR 0016.) Every verdict gains `coverage: {counts, operations_agreed, operations_without_agreed_row}`. The
    self-evidence rule adds the coverage condition; a replay pass without coverage yields `equivalent: null` with one
    `diff` entry per uncovered operation and per `differed` row.
-3. `docs/client-interface.md` version 6 documents `coverage`; `client_interface.VERSION` becomes 6.
+3. The next version of `docs/client-interface.md` documents `coverage`, and `client_interface.VERSION` goes up.
 
 ### Tickets
 

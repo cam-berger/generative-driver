@@ -900,6 +900,15 @@ class VerdictTests(FullRunCase):
         self.assertEqual([h['stage'] for h in result['accepted_handoffs']],
                          ['acquire', 'interpret', 'probe', 'ground', 'emit', 'reuse'])
 
+    def test_eval06_V1_the_tools_own_verdict_on_the_right_driver_stands_beside_the_pending_one(self):
+        self.assertEqual(self.result['progress']['own_verdict'],
+                         {'equivalent': True, 'basis': 'self-evidence', 'diff': []})
+        self.assertEqual((self.result['progress']['equivalence'], self.result['equivalence']), ('pending', None))
+        # The emit check states what the rule asks of it, as that of a run no one grades does.
+        [check] = self.fixture.handoffs(self.result, 'emit')[0]['checks']
+        self.assertEqual(check, {'name': 'package_integrity_and_replay', 'passed': True, 'candidates': 1,
+                                 'verified_by': ['replay of the recorded device exchanges']})
+
     def test_06_B10_record_evaluation_records_the_one_final_verdict_and_asks_for_no_method(self):
         controller, run = self.fixture.controller, self.fixture.run
         driver = client_interface.frozen_driver(self.result['accepted_handoffs'])
@@ -924,6 +933,151 @@ class VerdictTests(FullRunCase):
                  'diff': [{'id': 'reads the level', 'reason': 'the level differs'}]}
         with self.assertRaisesRegex(ValueError, '^A different evaluation is already recorded for this run$'):
             post(other)
+
+
+class OwnVerdictTests(ScriptedCase):
+    """What the tool itself says of a supplied run's driver, beside the verdict its client posts (generality-eval
+    ticket 06). The right driver is judged in `VerdictTests`."""
+
+    def own(self):
+        """What `result` gives as the run's own verdict now."""
+        return self.controller.call('result', self.run)['progress']['own_verdict']
+
+    def post(self, result, equivalent):
+        """Post the client's verdict on the run's driver: `equivalent`, or not. Its status then gives that verdict."""
+        record = {**VERDICT, 'frozen_artifact_sha256':
+                  client_interface.frozen_driver(result['accepted_handoffs'])['sha256']}
+        if not equivalent:
+            record.update(equivalent=False, checks=[{'id': 'reads the level', 'passed': False}], passed=0,
+                          diff=[{'id': 'reads the level', 'reason': 'the level differs'}])
+        status = self.controller.call('record_evaluation', {**self.run, 'token': TOKEN, 'equivalence': record})
+        self.assertIs(status['equivalence']['equivalent'], equivalent)
+
+    def test_eval06_V2_V5_a_driver_that_reads_another_value_is_equivalent_to_the_tool_whatever_the_client_posts(self):
+        def interpret(worker):
+            model, table = gauge_model(), gauge_table()
+            model['operations']['level']['steps'] = copy.deepcopy(model['operations']['status']['steps'])
+            model['operations']['level']['outputs']['level']['prefix'] = 'S:'
+            table['operations']['level']['rows'][0]['replies'] = {'steps': [['S:7']]}
+            worker.write('model.json', model)
+            worker.write('behaviour.json', table)
+        result = self.run_with({**WORKERS, 'interpret': interpret}, **self.supplied())
+        # The gauge's level is 42. The driver gives its status, 7, under the name of the level.
+        [level] = [reply['outputs'] for reply in self.workers('reuse')[0].reused if 'level' in reply['outputs']]
+        self.assertEqual(level, {'level': 7})
+        claimed = {'equivalent': True, 'basis': 'self-evidence', 'diff': []}
+        self.assertEqual(result['progress']['own_verdict'], claimed)
+        self.post(result, equivalent=False)
+        self.assertEqual(self.own(), claimed)
+
+    def test_eval06_V3_V5_a_package_with_a_probe_record_the_tool_did_not_record_is_not_equivalent_to_it(self):
+        def rewritten(worker):
+            context = worker.task['context']
+            worker.write('rewritten.json', json.loads(Path(context['probe']).read_text(encoding='utf-8')))
+            context['probe'] = str(worker.workspace / 'rewritten.json')
+            return emit(worker)
+        result = self.run_with({**WORKERS, 'emit': rewritten}, **self.supplied())
+        [check] = self.handoffs(result, 'emit')[0]['checks']
+        self.assertEqual((check['passed'], check['verified_by']),
+                         (True, ['replay of supplied exchanges, not recorded from the device']))
+        denied = {'equivalent': False, 'basis': 'self-evidence', 'diff': [{
+            'id': 'emitted_package_replay',
+            'reason': 'the emitted package passed emit_check without a replay of the recorded device exchanges '
+                      '(replay of supplied exchanges, not recorded from the device)'}]}
+        self.assertEqual(result['progress']['own_verdict'], denied)
+        self.post(result, equivalent=True)
+        self.assertEqual(self.own(), denied)
+
+    def test_eval06_V4_a_run_that_froze_no_driver_is_not_equivalent_to_the_tool(self):
+        def of_another_model(worker):
+            """Packages a model the run never accepted, with a probe record that names it."""
+            context = worker.task['context']
+            model = json.loads((Path(context['model_dir']) / 'model.json').read_text(encoding='utf-8'))
+            model['provenance'][0]['source'] = 'another text'
+            worker.write('other/model.json', model)
+            record = json.loads(Path(context['probe']).read_text(encoding='utf-8'))
+            other = worker.workspace / 'other'
+            worker.write('other.probe.json', {
+                **record, 'model_sha256': hashlib.sha256((other / 'model.json').read_bytes()).hexdigest()})
+            context.update(model_dir=str(other), probe=str(worker.workspace / 'other.probe.json'))
+            return emit(worker)
+        rejected = 'the emitted package did not pass emit_check: package integrity failed'
+        for emits, reason in ((None, 'no driver emitted'), (of_another_model, rejected)):
+            with self.subTest(reason=reason):
+                result = self.run_with({**WORKERS, 'emit': emits, 'reuse': None},
+                                       **self.supplied(self.device('device-' + str(len(self.homes)))))
+                self.assertIsNone(client_interface.frozen_driver(result['accepted_handoffs']))
+                self.assertEqual((result['status'], result['progress']['equivalence']), ('completed', 'pending'),
+                                 result)
+                self.assertEqual(result['progress']['own_verdict'], {
+                    'equivalent': False, 'basis': 'self-evidence',
+                    'diff': [{'id': 'emitted_package_replay', 'reason': reason}]})
+
+    def test_eval06_V6_grants_that_permit_no_function_of_the_driver_leave_the_run_unscored(self):
+        def interpret(worker):
+            model = gauge_model()
+            for name in ('level', 'status'):
+                model['operations'][name]['effect'] = 'write'
+            worker.write('model.json', model)
+            worker.write('behaviour.json', gauge_table())
+
+        def probe(worker):
+            context = worker.task['context']
+            Path(context['capabilities_output']).write_text(json.dumps(MAPPING), encoding='utf-8')
+            worker.tool('probe_run', model_dir=context['model_dir'], operation='identify', n=1)
+        # The client grants reads alone.
+        result = self.run_with({**WORKERS, 'interpret': interpret, 'probe': probe, 'reuse': None}, **self.supplied())
+        own = result['progress']['own_verdict']
+        self.assertEqual((own['equivalent'], own['basis']), (None, 'self-evidence'))
+        [row] = own['diff']
+        self.assertIn("the operator's grants permit no function of the frozen package", row['reason'])
+
+    def test_eval06_V7_a_run_an_earlier_version_left_before_its_end_is_judged_from_its_records(self):
+        from generative_driver.configurator import Controller
+        result = self.run_with(WORKERS, **self.supplied())
+        progress = without(without(result['progress'], 'equivalence'), 'own_verdict')
+        [emitted] = self.handoffs(result, 'emit')
+        # That version's emit check said only that a package passed.
+        emitted['checks'] = [{'name': 'package_integrity_and_replay', 'passed': True}]
+
+        def restarted():
+            """The run's progress after a service starts on its records, as they were when reuse was accepted."""
+            with self.controller._db() as db:
+                db.execute('UPDATE handoffs SET payload=? WHERE id=?', (json.dumps(emitted), emitted['assignment_id']))
+                db.execute('UPDATE progress SET payload=?', (json.dumps({**progress, 'next_stage': 'finalize'}),))
+                db.execute("UPDATE runs SET status='running'")
+            self.controller.close()
+            self.controller = Controller(self.controller.home)
+            self.addCleanup(self.controller.close)
+            again = self.controller.call('result', self.run)
+            self.assertEqual((again['status'], again['reason']), (result['status'], result['reason']))
+            return again['progress']
+        self.assertEqual(restarted(), result['progress'])
+        # A package in a format this version does not read says nothing about its driver.
+        [package] = emitted['artifacts']
+        manifest = Path(package['path']) / 'manifest.json'
+        manifest.write_text(json.dumps({**json.loads(manifest.read_text(encoding='utf-8')),
+                                        'schema': 'interface-package/2'}), encoding='utf-8')
+        package['sha256'] = integrity.digest(package['path'])
+        unread = ("the rule could not be asked: ValueError: package format is not one this kit knows: "
+                  "'interface-package/2'; it reads interface-package/3")
+        self.assertEqual(restarted()['own_verdict'], {'equivalent': None, 'basis': 'self-evidence',
+                                                      'diff': [{'id': 'own_verdict', 'reason': unread}]})
+
+    def test_eval06_V8_a_record_that_changed_leaves_no_verdict_of_the_tools_own_and_the_run_awaits_its_clients(self):
+        def changing(worker):
+            reuse(worker)
+            run = {'run_id': worker.identity['run_id']}
+            frozen = client_interface.frozen_driver(worker.controller.call('result', run)['accepted_handoffs'])
+            (Path(frozen['path']) / 'README.md').write_text('Another text.\n', encoding='utf-8')
+        result = self.run_with({**WORKERS, 'reuse': changing}, **self.supplied())
+        self.assertEqual((result['status'], result['reason'], result['progress']['equivalence']),
+                         ('completed', 'Frozen driver awaits independent evaluation', 'pending'), result)
+        own = result['progress']['own_verdict']
+        self.assertEqual((own['equivalent'], own['basis']), (None, 'self-evidence'))
+        [row] = own['diff']
+        self.assertTrue(row['reason'].startswith('the rule could not be asked: IntegrityError: Stale handoff: '), row)
+        self.assertIn('own_verdict', self.controller.log.path.read_text(encoding='utf-8'))
 
 
 class FailedCleanupTests(ScriptedCase):

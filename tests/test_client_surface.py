@@ -1,4 +1,4 @@
-"""What a client may import and read at version 5 of the client interface, and what the service no longer knows.
+"""What a client may import and read at version 6 of the client interface, and what the service no longer knows.
 
 The interface lists every tool name a client may import and names the records on disk a client on the same machine
 may read.
@@ -63,7 +63,7 @@ def backticked(text):
 
 
 class ImportListTests(unittest.TestCase):
-    """The interface is version 5, and its module lists what a client may import (08-B9)."""
+    """The interface is version 6, and its module lists what a client may import (08-B9)."""
 
     def test_08_B9_imports_maps_each_module_to_the_names_a_client_may_take_from_it(self):
         self.assertEqual(dict(client_interface.IMPORTS), IMPORTS)

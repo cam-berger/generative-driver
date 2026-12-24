@@ -44,7 +44,7 @@ recommended: operator-supplied only).
 | --- | --- | --- | --- | --- |
 | [analysis-front-end](analysis-front-end-01-seed-every-vector.md) | Correction and extension | 4 | open parts of 01, 03, 04 (02 done) | none |
 | [effect-labels](effect-labels-01-observe-read-state-changes.md) | Measurement integrity | 1 | none | triage |
-| [generality-eval](0013-how-a-generality-claim-is-measured.md#workstream-generality-eval) | Measurement (lives with the benchmark, but for 06) | 6 | 01, 02 (human), 03 (human), 06 | none |
+| [generality-eval](0013-how-a-generality-claim-is-measured.md#workstream-generality-eval) | Measurement (lives with the benchmark) | 5 | 01, 02 (human), 03 (human); 06 done | none |
 | [honest-ledger](0016-the-verdict-says-what-was-tested.md#workstream-honest-ledger) | Measurement integrity | 1 | none (01 done) | ADR 0016 |
 | [interface-model-8](0015-interface-model-8.md#workstream-interface-model-8) | Gap: protocols the model language cannot express | 8 | none | ADR 0015 |
 | [interface-triage](0014-interpretation-classifies-the-host-interface.md#workstream-interface-triage) | Gap: firmware without a dispatcher | 7 | none | ADR 0014, analysis-front-end 01 |
@@ -59,7 +59,7 @@ recommended: operator-supplied only).
 flowchart LR
     subgraph P1["Phase 1: correct and measure honestly"]
       F1[analysis-front-end 01-04]
-      G[generality-eval 03, 04, 06<br/>first registered release]
+      G[generality-eval 03, 04<br/>first registered release]
       GR[generality-eval 01, 02<br/>real firmware, cells A-D, N]
     end
     subgraph P2["Phase 2: widen reach"]
@@ -80,8 +80,8 @@ flowchart LR
     M --> G2
 ```
 
-1. **Phase 1.** Fix what is wrong and make results comparable. None of it waits for a decision. Beside the correction
-   workstream, record the kit's own verdict on graded runs and run the first registered release on devices the
+1. **Phase 1.** Fix what is wrong and make results comparable. None of it waits for a decision. A graded run now
+   records the kit's own verdict. Beside the correction workstream, run the first registered release on devices the
    generator draws, so there is a baseline before any larger change lands. The list of real firmware can start at the
    same time and holds nothing up.
 2. **Phase 2.** Widen what the kit can read and grade: interface triage, the bus bridge, and the stronger verdict.

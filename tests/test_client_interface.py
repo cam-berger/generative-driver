@@ -1,7 +1,7 @@
 """The client interface: what a client that brings its own device and mission can ask of the tool.
 
 The interface module is tested by what it offers and returns, and the service through `generative_driver.client.call`.
-The values it pins are those of version 5, and the page `docs/client-interface.md` is read for what it says of the
+The values it pins are those of version 6, and the page `docs/client-interface.md` is read for what it says of the
 frozen driver.
 
 Temporary homes only; no model and no hardware.
@@ -48,8 +48,8 @@ class InterfaceModuleTests(unittest.TestCase):
     def test_03_B1_the_version_the_protocol_the_calls_and_the_verdict_fields_have_their_values(self):
         self.assertIs(type(client_interface.VERSION), int)
         # Version 3 added `cancel` and `seal` to the calls (07-B6). Version 4 added no call (08-B9), and neither did
-        # version 5 (Spec 03 of the package-format Run, 03-B17).
-        self.assertEqual(client_interface.VERSION, 5)
+        # version 5 (Spec 03 of the package-format Run, 03-B17) or 6 (generality-eval ticket 06).
+        self.assertEqual(client_interface.VERSION, 6)
         self.assertEqual(client_interface.PROTOCOL, 'assistive/1')
         self.assertEqual(client_interface.CALLS, ('ping', 'start', 'resume', 'status', 'events', 'result',
                                                   'attach_device', 'record_evaluation', 'cancel', 'seal'))
@@ -214,7 +214,7 @@ class ServiceCallTests(ServiceCase):
 
 
 DOCUMENT = Path(__file__).resolve().parents[1] / 'docs' / 'client-interface.md'
-# The interface as version 4 had it: version 5 changes no call, no field of the verdict record and no import.
+# The interface as version 4 had it: versions 5 and 6 change no call, no field of the verdict record and no import.
 CALLS = ['ping', 'start', 'resume', 'status', 'events', 'result', 'attach_device', 'record_evaluation', 'cancel',
          'seal']
 IMPORTS = {
@@ -261,11 +261,12 @@ def backticked(text):
 class FrozenDriverPageTests(unittest.TestCase):
     """The client interface says what a client now reads (Spec 03 of the package-format Run, 03-B17)."""
 
-    def test_03_B17_the_page_and_the_module_are_version_5(self):
-        self.assertEqual(page()[0], '# Client interface, version 5')
-        self.assertEqual(client_interface.VERSION, 5)
-        self.assertTrue(client_interface.__doc__.startswith('The client interface, version 5:'),
+    def test_eval06_V9_the_page_and_the_module_are_version_6_and_the_page_names_the_tools_own_verdict(self):
+        self.assertEqual(page()[0], '# Client interface, version 6')
+        self.assertEqual(client_interface.VERSION, 6)
+        self.assertTrue(client_interface.__doc__.startswith('The client interface, version 6:'),
                         client_interface.__doc__.splitlines()[0])
+        self.assertIn('`own_verdict`', said('Read the records and the frozen driver'))
 
     def test_03_B17_the_page_says_the_frozen_driver_is_a_folder_of_data_and_names_its_five_files(self):
         read = said('Read the records and the frozen driver')

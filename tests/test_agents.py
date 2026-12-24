@@ -179,12 +179,15 @@ assert any(a.startswith('developer_instructions=') and 'Do not read personal ski
 
     def test_budget_stops_descendants_after_the_runtime_leader_exits(self):
         from generative_driver.agents import StageRequest, execute
+        from interpret_task_fixtures import delete_once_free
         with tempfile.TemporaryDirectory() as root:
             started=time.monotonic()
             result=execute(StageRequest(stage='interpret',workspace=Path(root)/'work',prompt='',budget_seconds=.2,report_required=False),
-                {'runtime':'codex','command':[sys.executable,'-c',"import subprocess,sys; subprocess.Popen([sys.executable,'-c','import time;time.sleep(3)'])"]})
+                {'runtime':'codex','command':[sys.executable,'-c',"import subprocess,sys; subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)'])"]})
             self.assertIn(result['status'],('blocked','completed'))
             self.assertLess(time.monotonic()-started,2,'A child kept the output pipe open past the run budget')
+            # On Windows a child that outlived the budget would hold the workspace for its 30 s.
+            delete_once_free(Path(root)/'work')
 
     def test_unsupported_worker_is_refused_before_workspace_creation(self):
         from generative_driver.agents import StageRequest, execute
@@ -272,6 +275,7 @@ time.sleep(30)
     def test_02_B8_unbounded_single_line_without_newlines_hits_output_limit_without_buffering_whole_line(self):
         from unittest.mock import patch
         from generative_driver import agents
+        from interpret_task_fixtures import delete_once_free
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             flood = root / 'flood.py'
@@ -292,9 +296,11 @@ time.sleep(30)
                     {'runtime': 'codex', 'command': [sys.executable, str(flood)]})
             self.assertEqual((result['status'], result['cause']), ('failed', 'output_limit'), result)
             self.assertLess(time.monotonic() - started, 5, 'single line without newline waited instead of hitting limit')
+            delete_once_free(root / 'flood')
 
     def test_large_prompt_never_deadlocks_chatty_worker_and_honors_budget(self):
         from generative_driver import agents
+        from interpret_task_fixtures import delete_once_free
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             big_prompt = 'P' * (512 * 1024)
@@ -343,6 +349,7 @@ print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 't
             self.assertEqual((outcome2['result']['status'], outcome2['result']['cause']),
                              ('blocked', 'run_budget'), outcome2['result'])
             self.assertLess(time.monotonic() - started, 4)
+            delete_once_free(root / 'deaf')
 
     @unittest.skipIf(os.name == 'nt', 'POSIX process-group teardown after leader exit')
     def test_exited_leader_with_live_posix_descendant_is_terminated_on_callback_error(self):

@@ -15,6 +15,7 @@
 | Supplementary document | A datasheet, protocol specification or operator-supplied file acquired beside the firmware. Interpreters read it as evidence of meanings, units and framing; where it disagrees with the firmware or the device, the firmware or the device wins. |
 | Device-first interpretation | Interpretation in a generic run with no single firmware image: the interpret worker writes the model from the device's replies to operations it declares read-only, and hands it on as usual. |
 | Equivalence | One final verdict: the configurator's own, with basis `self-evidence`, or the one posted through the client interface for a run on a supplied device, with basis `evaluator`. Completion alone does not mean success. |
+| Own verdict | What the configurator's rule says of the driver of a run on a supplied device, kept as `own_verdict` beside the verdict the client posts. A claim whose errors are counted, never the run's verdict. |
 | Interface model / binding | The driver document a worker writes for one controller: for each operation its meaning, effect, wire steps and decoding / operator-selected host connection. |
 | Driver contract | The public part of an interface model: operations, meanings, value schemas, units, scoped caveats and preconditions. A view, not a file of its own. |
 | Declarative protocol | The wire part of an interface model: exchanges and decoders, executed by the installed runtime. |

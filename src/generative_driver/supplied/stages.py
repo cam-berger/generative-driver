@@ -387,8 +387,9 @@ def observe_stage(stage, run_dir, workspace, report, accepted=None, options=None
     the host could not run raises (a resumable host stop). Probe and ground device evidence (the worker's probe records
     and the device diff) is the configurator's own; `options['observed_records']` names the records it hands on, and
     emit hands on only a package `options['emit_builds']` records an emit_package of the assignment building
-    (`_emitted`). Fresh reuse hands on its package copy with no check: its calls are recorded and not judged. `firmware`
-    and `mission` are the supplied inputs, as `prepare_stage` takes them."""
+    (`_emitted`), and says whether it replays one of the run's live probe records, `options['live_probes']`. Fresh reuse
+    hands on its package copy with no check: its calls are recorded and not judged. `firmware` and `mission` are the
+    supplied inputs, as `prepare_stage` takes them."""
     options = options or {}
     ws = Path(workspace)
     readings = offers_readings(options.get('device'))
@@ -507,9 +508,10 @@ def observe_stage(stage, run_dir, workspace, report, accepted=None, options=None
                          + ': device evidence, not a grade')
     if stage == 'emit':
         from ..toolkit import call_tool
-        from ..configurator import _emit_check_failure
+        from ..configurator import _emit_check_failure, _verified_by
         packages, not_handed_off, dropped = _emitted(ws, report, options)
-        rejected, noted = [], {'not_handed_off': not_handed_off} if not_handed_off else {}
+        rejected, live_probes = [], options.get('live_probes') or ()
+        noted = {'candidates': len(packages), **({'not_handed_off': not_handed_off} if not_handed_off else {})}
         for package in packages:
             manifest_path = package/'manifest.json'
             result = call_tool('emit_check', {'run_dir': str(Path(run_dir)/'supplied/package-checks'),
@@ -521,6 +523,7 @@ def observe_stage(stage, run_dir, workspace, report, accepted=None, options=None
                 state.update(package_sha256=digest(package), package_manifest_sha256=hashlib.sha256(manifest_path.read_bytes()).hexdigest())
                 _write(path, state)
                 return _observed([package], [{'name': 'package_integrity_and_replay', 'passed': True,
+                                              'verified_by': [_verified_by(package, result, live_probes)],
                                               **({'rejected': rejected} if rejected else {}), **noted}], dropped)
             rejected.append({'package': package.name, 'reason': _emit_check_failure(result)})
         return _observed([], [{'name': 'package_integrity_and_replay', 'passed': False,

@@ -926,6 +926,18 @@ def _recorded_live_probes(events):
     return shas
 
 
+def _verified_by(package, result, live_probes):
+    """How emit_check verified the package in the folder `package`, which it passed with `result`: REPLAYED only when
+    the probe record the package holds is, byte for byte, one of `live_probes` (`_recorded_live_probes`), never a
+    relabelled probe file, else SUPPLIED. The emit check of every run states it."""
+    evidence_sha = result.get('evidence_sha256')
+    if evidence_sha is None:
+        evidence_sha = _frozen_package({'path': str(package), 'sha256': digest(package)}).get('evidence_sha256')
+    recorded_live = (result.get('source_evidence_kind') == 'live'
+                     and isinstance(evidence_sha, str) and evidence_sha in live_probes)
+    return REPLAYED if recorded_live else SUPPLIED
+
+
 def _fixed_parameters(op):
     """Parameter values for any parameter of `op` whose schema admits only one value."""
     params = op.get('parameters') if isinstance(op, dict) else None
@@ -1210,8 +1222,9 @@ def _fresh_reuse(package, events, started=(), grants=None, unreachable=None):
 
 
 def _self_evidence(accepted, events, started=(), assignments=(), grants=None, unreachable=None):
-    """A generic run's final verdict, from the configurator's own records only, judging the emitted driver alone
-    (Decision D2).
+    """The tool's own verdict on a run, from the configurator's own records only, judging the emitted driver alone
+    (Decision D2). It is a generic run's final verdict. A run on a supplied device records it beside the verdict its
+    client posts (`Controller._own_verdict`).
 
     `events` are tool.finished payloads; `started` are tool.started payloads with their dispatch ids; `assignments`
     are the run's reuse assignments as {id, inputs}, with the input hashes the configurator recorded; `grants` are the
@@ -1281,7 +1294,7 @@ def _self_evidence(accepted, events, started=(), assignments=(), grants=None, un
             reason = ('the emitted package has no passed emit_check' if frozen else
                       str(len(packages)) + ' emitted packages; no single driver to judge')
         else:
-            # Generic emit hands off only packages that passed; the check counts the ones it ran emit_check on.
+            # An emit hands off only packages that passed; the check counts the ones it ran emit_check on.
             latest = check_of(emits[-1] if emits else None)
             candidates = latest.get('candidates') if isinstance(latest.get('candidates'), int) else 0
             why = next((r['reason'] for r in latest.get('rejected') or [] if isinstance(r, dict) and isinstance(r.get('reason'), str)), None)
@@ -1410,9 +1423,11 @@ class Controller:
                 else:
                     if progress['next_stage'] in ('finalize', None):
                         if spec.get('device') and not uncertain:
-                            # A supplied run's finalize only records that its frozen driver awaits its client's verdict.
+                            # A supplied run's finalize only records the tool's own verdict and that the frozen
+                            # driver awaits its client's.
                             db.execute('INSERT OR REPLACE INTO progress VALUES(?,?)', (row['id'], _json(
-                                {**progress, 'next_stage': None, 'equivalence': 'pending'})))
+                                {**progress, 'next_stage': None, 'equivalence': 'pending',
+                                 'own_verdict': self._own_verdict(row['id'])})))
                             db.execute("UPDATE runs SET status='completed',outcome_category='completed',reason=?,updated=? WHERE id=?",
                                        (PENDING, time.time(), row['id']))
                             db.execute("UPDATE assignments SET state='interrupted' WHERE run_id=? AND state='active'", (row['id'],))
@@ -2152,46 +2167,85 @@ class Controller:
                 with self._lock:
                     self._workers.pop(run_id, None)
 
+    def _judged(self, run_id, spec, accepted):
+        """The verdict of `_self_evidence` over the run's own records: its `accepted` handoffs, each hashed again
+        first, its tool calls and its attempts at fresh reuse. A record that changed raises."""
+        for handoff in accepted:
+            self._verify_handoff(handoff)
+        with self._db() as db:
+            rows = db.execute("SELECT seq,kind,payload FROM events WHERE run_id=? AND kind IN ('tool.started','tool.finished') "
+                              "ORDER BY seq", (run_id,)).fetchall()
+            # Every reuse attempt, including one that stopped before its handoff and was resumed.
+            reuses = db.execute("SELECT id,payload FROM assignments WHERE run_id=? AND stage='reuse'", (run_id,)).fetchall()
+            marks = db.execute("SELECT seq,kind,payload FROM events WHERE run_id=? AND kind IN "
+                               "('stage.assigned','stage.accepted','stage.skipped','tool.started','tool.finished','tool.refused')",
+                               (run_id,)).fetchall()
+        # Whether fresh reuse could reach the device is judged by the run's binding state as of its last event: an
+        # operator observation recorded after it never turns a connection the gateway refused into a driver verdict.
+        attempts = {row['id'] for row in reuses}
+        owner = lambda row, data: data.get('id') if row['kind'] == 'stage.assigned' else data.get('assignment_id')
+        until = max((row['seq'] for row in marks if owner(row, json.loads(row['payload'])) in attempts), default=None)
+        binding = (spec.get('device') or spec).get('binding')
+        return _self_evidence(accepted, [json.loads(row['payload']) for row in rows if row['kind'] == 'tool.finished'],
+                              [{**json.loads(row['payload']), 'dispatch_id': str(row['seq'])}
+                               for row in rows if row['kind'] == 'tool.started'],
+                              [{'id': row['id'], 'inputs': json.loads(row['payload']).get('inputs')} for row in reuses],
+                              spec.get('effects'),
+                              _unreachable(binding, self._binding_state(run_id, until), spec.get('effects')))
+
+    def _own_verdict(self, run_id):
+        """What the tool itself says of the driver a run on a supplied device froze, as {equivalent, basis, diff}: the
+        answer of the rule that ends a run no one grades, asked over this run's stored records (generality-eval ticket
+        06 in `.scratch/resolved.md`). It is a claim of the tool, never the run's verdict, so it never stops the run.
+        Where the rule cannot be asked, since a record changed or this version does not read the package, `equivalent`
+        is None, as it is where the rule leaves a run unscored, and `diff` says why.
+
+        An emit check of an earlier version did not say how it verified the package it passed. It is given here as a
+        replay of recorded device exchanges, which the rule itself holds to the package's probe bytes and the live
+        probes among the run's events."""
+        from interface_runtime.package import verify_package
+        try:
+            with self._db() as db:
+                accepted = [json.loads(row['payload']) for row in db.execute(
+                    'SELECT payload FROM handoffs WHERE run_id=? ORDER BY created', (run_id,))]
+            emits = [handoff for handoff in accepted if handoff['stage'] == 'emit']
+            for handoff in emits:
+                handoff['checks'] = [{'verified_by': [REPLAYED], **check} for check in handoff['checks']]
+            verdict = self._judged(run_id, json.loads(self._row(run_id)['spec']), accepted)
+            # An emit check passed each of these packages, so a refusal now is of its format, not of its driver.
+            refused = [defect['what'] for handoff in emits for package in _packages(handoff)
+                       for defect in verify_package(package['path'])['defects']]
+            if refused:
+                raise ValueError(refused[0])
+        except Exception as error:
+            self.log.error(error, step='own_verdict', run_id=run_id)
+            verdict = {'equivalent': None, 'basis': 'self-evidence', 'diff': [{
+                'id': 'own_verdict',
+                'reason': 'the rule could not be asked: ' + type(error).__name__ + ': ' + str(error)}]}
+        return {key: verdict[key] for key in ('equivalent', 'basis', 'diff')}
+
     def _finalize(self, run_id, spec, accepted):
         """Record the run's one final verdict after reuse, as `<run_id>:final`, and end the queue in the same
         transaction. A recorded verdict is returned as it is and never graded again.
 
         The verdict of a run without a supplied device is self-evidence. No evaluator is called here for a run on a
         supplied device, whose stages were observed without truth: it records `progress.equivalence = 'pending'` for
-        the independent grade after the run, which its client posts with record_evaluation."""
+        the independent grade after the run, which its client posts with record_evaluation, and beside it what the
+        tool itself would have said, as `progress.own_verdict` (`_own_verdict`)."""
         with self._db() as db:
             final = _final_verdict(db, run_id)
         if final is not None:
             return final
-        equivalence = None
-        if not spec.get('device'):
+        equivalence, awaiting = None, {}
+        if spec.get('device'):
+            awaiting = {'equivalence': 'pending', 'own_verdict': self._own_verdict(run_id)}
+        else:
             self._state(run_id, 'running', stage='finalize')
-            for handoff in accepted:
-                self._verify_handoff(handoff)
-            with self._db() as db:
-                rows = db.execute("SELECT seq,kind,payload FROM events WHERE run_id=? AND kind IN ('tool.started','tool.finished') "
-                                  "ORDER BY seq", (run_id,)).fetchall()
-                # Every reuse attempt, including one that stopped before its handoff and was resumed.
-                reuses = db.execute("SELECT id,payload FROM assignments WHERE run_id=? AND stage='reuse'", (run_id,)).fetchall()
-                marks = db.execute("SELECT seq,kind,payload FROM events WHERE run_id=? AND kind IN "
-                                   "('stage.assigned','stage.accepted','stage.skipped','tool.started','tool.finished','tool.refused')",
-                                   (run_id,)).fetchall()
-            # Whether fresh reuse could reach the device is judged by the run's binding state as of its last event: an
-            # operator observation recorded after it never turns a connection the gateway refused into a driver verdict.
-            attempts = {row['id'] for row in reuses}
-            owner = lambda row, data: data.get('id') if row['kind'] == 'stage.assigned' else data.get('assignment_id')
-            until = max((row['seq'] for row in marks if owner(row, json.loads(row['payload'])) in attempts), default=None)
-            equivalence = _self_evidence(accepted, [json.loads(row['payload']) for row in rows if row['kind'] == 'tool.finished'],
-                                         [{**json.loads(row['payload']), 'dispatch_id': str(row['seq'])}
-                                          for row in rows if row['kind'] == 'tool.started'],
-                                         [{'id': row['id'], 'inputs': json.loads(row['payload']).get('inputs')} for row in reuses],
-                                         spec.get('effects'),
-                                         _unreachable(spec.get('binding'), self._binding_state(run_id, until), spec.get('effects')))
+            equivalence = self._judged(run_id, spec, accepted)
         with self._db() as db:
             if db.execute('SELECT cancelled FROM runs WHERE id=?', (run_id,)).fetchone()['cancelled']:
                 return None
-            progress = {**self._workflow_progress(run_id, db), 'next_stage': None,
-                        **({'equivalence': 'pending'} if spec.get('device') else {})}
+            progress = {**self._workflow_progress(run_id, db), 'next_stage': None, **awaiting}
             db.execute('INSERT OR REPLACE INTO progress VALUES(?,?)', (run_id, _json(progress)))
             if equivalence is None:
                 return None
@@ -2847,8 +2901,10 @@ class Controller:
             options.update(assignment_id=assignment['id'], observed_records=device.get('artifacts', []))
             if stage == 'emit':
                 # The packages it saw emit_package build in this assignment, by the hash it recorded when the tool
-                # returned: the only bytes the emit of a supplied run may hand on.
-                options['emit_builds'] = _emit_builds(self._finished(run_dir.name, assignment))
+                # returned: the only bytes the emit of a supplied run may hand on. With them, the live probe records
+                # of the run, against which the emit check says how it verified one.
+                options.update(emit_builds=_emit_builds(self._finished(run_dir.name, assignment)),
+                               live_probes=_recorded_live_probes(self._finished(run_dir.name)))
             checked = observe_stage(stage, run_dir, workspace, report, accepted, options,
                                     firmware=spec['firmware'], mission=spec['mission'])
             if checked.get('stop') or not device:
@@ -2961,11 +3017,7 @@ class Controller:
             candidates, unobserved, gone = _observed_packages(
                 named, built, given, 'not built by emit_package or given to emit_check through the configurator')
             dropped += gone
-            with self._db() as db:
-                finished_rows = db.execute(
-                    "SELECT payload FROM events WHERE run_id=? AND kind='tool.finished' ORDER BY seq",
-                    (run_dir.name,)).fetchall()
-            live_probes = _recorded_live_probes([json.loads(row['payload']) for row in finished_rows])
+            live_probes = _recorded_live_probes(self._finished(run_dir.name))
             verified, rejected = [], []
             for package in candidates:
                 # The check's own records go outside the worker's workspace, so nothing the worker leaves there can
@@ -2992,14 +3044,7 @@ class Controller:
                 replayed=result.get('replay_status')=='passed'
                 if result.get('ok') and result.get('_exit',0)==0 and result.get('integrity_ok') and replayed:
                     selected.append(str(package))
-                    # A package replays recorded device exchanges only when its bundled probe bytes match a
-                    # successful live probe_run recorded by the configurator itself, never a relabelled probe file.
-                    evidence_sha = result.get('evidence_sha256')
-                    if evidence_sha is None:
-                        evidence_sha = _frozen_package({'path': str(package), 'sha256': digest(package)}).get('evidence_sha256')
-                    recorded_live = (result.get('source_evidence_kind') == 'live'
-                                     and isinstance(evidence_sha, str) and evidence_sha in live_probes)
-                    verified.append(REPLAYED if recorded_live else SUPPLIED)
+                    verified.append(_verified_by(package, result, live_probes))
                 else:
                     why = _emit_check_failure(result)
                     rejected.append({'package': package.name, 'reason': why})
@@ -3028,11 +3073,12 @@ class Controller:
                               {'reason':'; '.join(d['reason'] for d in live) or 'No live operation of the package'})})
         return handed(selected, checks, dropped)
 
-    def _finished(self, run_id, assignment):
-        """The configurator's tool.finished records of one assignment, in order."""
+    def _finished(self, run_id, assignment=None):
+        """The configurator's tool.finished records of one assignment, or of the whole run without one, in order."""
         with self._db() as db:
             rows = db.execute("SELECT payload FROM events WHERE run_id=? AND kind='tool.finished' ORDER BY seq", (run_id,)).fetchall()
-        return [event for event in (json.loads(row['payload']) for row in rows) if event.get('assignment_id') == assignment['id']]
+        events = [json.loads(row['payload']) for row in rows]
+        return [event for event in events if assignment is None or event.get('assignment_id') == assignment['id']]
 
     def _started(self, run_id, assignment):
         """The configurator's tool.started records of one assignment, in order, each with its dispatch id."""

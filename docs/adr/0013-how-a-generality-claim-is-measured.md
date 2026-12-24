@@ -139,9 +139,9 @@ set.
 
 ## Workstream `generality-eval`
 
-The corpus, runner and grader live with the benchmark, outside this repository. Ticket 06 is the one change to the kit;
-ticket 01's provider is a client of `docs/client-interface.md`. The pilot rules still hold: no corpus device, firmware
-or command word in kit text or tests.
+The corpus, runner and grader live with the benchmark, outside this repository. Ticket 06 was the one change to the kit
+and is built; ticket 01's provider is a client of `docs/client-interface.md`. The pilot rules still hold: no corpus
+device, firmware or command word in kit text or tests.
 
 ### Registrations
 
@@ -184,7 +184,8 @@ Cells E and G depend on esp-riscv-images (resolved, `.scratch/resolved.md`) and 
    agreement of the repeats; the kit's verdict against the grader's; the share of rows `condition_not_observed` (from
    `honest-ledger`).
 5. **Own verdict** on a graded run: `own_verdict` in the run's `progress`, a claim of the kit and never the run's
-   verdict.
+   verdict. For runs made before it was recorded, `stored_verdicts.py`, beside the scripts of the experiment, asks the
+   rule over the records a service holds and counts its answers against the grader's.
 
 ### Tickets
 
@@ -193,10 +194,11 @@ Cells E and G depend on esp-riscv-images (resolved, `.scratch/resolved.md`) and 
 3. [Register, then draw](generality-eval-03-split-and-preregister.md)
 4. [Release runner and report](generality-eval-04-release-runner-and-report.md)
 5. [Compare two revisions](generality-eval-05-compare-two-revisions.md)
-6. [Record the kit's own verdict on graded runs](generality-eval-06-own-verdict-on-graded-runs.md)
+6. Record the kit's own verdict on graded runs: resolved, see
+   [resolved work](../../.scratch/resolved.md#generality-eval-ticket-06)
 
-Order: 03, 04 and 06 give the first release, from the generator alone; 05 after 04. 01 and 02 together, at any time, for
-the first release with real images.
+Order: 03 and 04 give the first release, from the generator alone; 05 after 04. 01 and 02 together, at any time, for the
+first release with real images.
 
 ### Check after
 

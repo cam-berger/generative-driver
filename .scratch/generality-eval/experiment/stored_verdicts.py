@@ -27,7 +27,8 @@ CLAIMS = ('equivalent', 'not equivalent', 'identity alone', 'unscored', 'could n
 
 def claim(own):
     """The name of an own verdict in the table. `identity alone` is a "not equivalent" given because the one probe
-    record in the package is of the identity: that tells which record the emit stage took, and nothing of the driver.
+    record in the package is of the identity, which tells nothing of the driver: its worker recorded no function, or
+    the run is of an earlier version, whose emit stage could take the identity's record although there was a function's.
     A rule that could not be asked did not leave a run unscored."""
     if any(row['id'] == 'own_verdict' for row in own['diff']):
         return 'could not be asked'

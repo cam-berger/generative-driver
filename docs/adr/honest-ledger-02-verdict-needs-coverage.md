@@ -27,3 +27,6 @@ Seams: configurator (`_self_evidence`, `_emitted_ledger`), client interface.
   this change reaches `own_verdict` too. `.scratch/generality-eval/experiment/stored_verdicts.py` asks the installed
   rule about every graded run a service holds. Run it on the same runs before and after this change: it then shows how
   many false claims the stricter rule removes, and how many correct drivers it stops calling equivalent.
+- 2026-12-24, the same agent: coverage refuses a driver that was not tested, not one whose names are wrong. In the
+  [experiment](../../.scratch/generality-eval/experiment/results.txt) the wrong driver reads the status under the name
+  of the level, its table makes the same mistake, and the device agrees with every row: C1 would call it equivalent.

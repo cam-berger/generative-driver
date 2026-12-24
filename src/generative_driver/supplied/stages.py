@@ -121,6 +121,26 @@ def _table(handoff, what):
     return None if found is None else _verified(found, what)
 
 
+def _successful_records(accepted, model_sha):
+    """The successful probe records that workers made of the model with the hash `model_sha` in probe or ground, newest
+    first, each as its bytes, checked against their recorded hash, and its content."""
+    for handoff in reversed(accepted or []):
+        if handoff.get('stage') not in ('probe', 'ground'):
+            continue
+        for artifact in reversed(handoff.get('artifacts', [])):
+            candidate = Path(artifact['path'])
+            if candidate.suffix != '.json' or not candidate.is_file():
+                continue
+            raw = _verified((candidate, artifact['sha256']), handoff['stage'])
+            try:
+                probe = json.loads(raw)
+            except ValueError:
+                continue
+            if (isinstance(probe, dict) and probe.get('schema') == 'interface-probe/1' and probe.get('ok') is True
+                    and probe.get('model_sha256') == model_sha):
+                yield raw, probe
+
+
 def _observed(artifacts, checks, dropped=(), scope='Truth-free stage evidence; nothing here is graded'):
     """The configurator's checked contract: what the stage hands on, with its checks as notes."""
     artifacts = [str(path) for path in dict.fromkeys(artifacts)]
@@ -254,26 +274,15 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         table = _table(_handoff_with(accepted, ('probe',), 'model.json', model_sha), 'probe')
         if table is not None:
             (ws/'model'/BEHAVIOUR).write_bytes(table)
-        # The latest successful probe record a worker made of this model, from probe or ground.
-        for handoff in reversed(accepted or []):
-            if handoff.get('stage') not in ('probe', 'ground'):
-                continue
-            for artifact in handoff.get('artifacts', []):
-                candidate = Path(artifact['path'])
-                if candidate.suffix != '.json' or not candidate.is_file():
-                    continue
-                raw = _verified((candidate, artifact['sha256']), handoff['stage'])
-                try:
-                    probe = json.loads(raw)
-                except ValueError:
-                    continue
-                if (isinstance(probe, dict) and probe.get('schema') == 'interface-probe/1' and probe.get('ok') is True
-                        and probe.get('model_sha256') == model_sha):
-                    (ws/'probe.json').write_bytes(raw)
-                    return {'objective': 'Use emit_package with the supplied immutable model and successful probe, then emit_check. Report the complete package directory.',
-                            'inputs': [str(ws/'model'), str(ws/'probe.json')],
-                            'context': {'model_dir': str(ws/'model'), 'probe': str(ws/'probe.json')},
-                            'allowed_tools': ['emit_package', 'emit_check']}
+        from ..configurator import _packaged_record
+        raw = _packaged_record(json.loads(content), _successful_records(accepted, model_sha))
+        if raw is not None:
+            (ws/'probe.json').write_bytes(raw)
+            return {'objective': 'Use emit_package with the supplied immutable model and successful probe, then '
+                                 'emit_check. Report the complete package directory.',
+                    'inputs': [str(ws/'model'), str(ws/'probe.json')],
+                    'context': {'model_dir': str(ws/'model'), 'probe': str(ws/'probe.json')},
+                    'allowed_tools': ['emit_package', 'emit_check']}
         missing = 'No successful probe record of the model available'
         return {'objective': 'Use emit_package with the supplied immutable model, then emit_check. ' + missing +
                     '; emit_package needs one, so report what is missing.',

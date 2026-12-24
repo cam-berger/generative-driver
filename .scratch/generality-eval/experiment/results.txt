@@ -39,33 +39,41 @@ $ PYTHONPATH=src:tests python .scratch/generality-eval/experiment/own_verdict.py
 right driver on the operator's binding, identity probed first: reads the level as 42
   the run ends: Final verdict: equivalent
   the kit's own verdict: equivalent
+  the driver's behaviour table: the device agreed with 3 of 3 rows
 right driver on the operator's binding, identity probed last: reads the level as 42
-  the run ends: Final verdict: not equivalent: the replayed device exchanges ran no function of the frozen package beyond its identity operation
-  the kit's own verdict: identity alone
+  the run ends: Final verdict: equivalent
+  the kit's own verdict: equivalent
+  the driver's behaviour table: the device agreed with 3 of 3 rows
 wrong driver on the operator's binding, identity probed first: reads the level as 7
   the run ends: Final verdict: equivalent
   the kit's own verdict: equivalent
+  the driver's behaviour table: the device agreed with 3 of 3 rows
 wrong driver on the operator's binding, identity probed last: reads the level as 7
-  the run ends: Final verdict: not equivalent: the replayed device exchanges ran no function of the frozen package beyond its identity operation
-  the kit's own verdict: identity alone
+  the run ends: Final verdict: equivalent
+  the kit's own verdict: equivalent
+  the driver's behaviour table: the device agreed with 3 of 3 rows
 right driver on a supplied device, identity probed first: reads the level as 42
   the run ends: Final verdict: equivalent
-  the kit's own verdict: identity alone
+  the kit's own verdict: equivalent
+  the driver's behaviour table: the device agreed with 3 of 3 rows
 right driver on a supplied device, identity probed last: reads the level as 42
   the run ends: Final verdict: equivalent
   the kit's own verdict: equivalent
+  the driver's behaviour table: the device agreed with 3 of 3 rows
 wrong driver on a supplied device, identity probed first: reads the level as 7
   the run ends: Final verdict: not equivalent: the level differs
-  the kit's own verdict: identity alone
+  the kit's own verdict: equivalent
+  the driver's behaviour table: the device agreed with 3 of 3 rows
 wrong driver on a supplied device, identity probed last: reads the level as 7
   the run ends: Final verdict: not equivalent: the level differs
   the kit's own verdict: equivalent
+  the driver's behaviour table: the device agreed with 3 of 3 rows
 the runs on a supplied device, counted by stored_verdicts.py
 4 graded runs, on 1 firmware images
 the kit says              grader: equivalent  grader: not equivalent         grader: unknown
-equivalent                                 1                       1                       0
+equivalent                                 2                       2                       0
 not equivalent                             0                       0                       0
-identity alone                             1                       1                       0
+identity alone                             0                       0                       0
 unscored                                   0                       0                       0
 could not be asked                         0                       0                       0
-false claims: 1 of 2 "equivalent" of the kit that the grader decided
+false claims: 2 of 4 "equivalent" of the kit that the grader decided

@@ -998,18 +998,59 @@ def _operation_requests(op, parameters=None):
     return out
 
 
+def _functions(model):
+    """The identity operation of an interface model, what its steps ask the device (`_operation_requests`) and the
+    model's functions, by name: the operations beyond identity with a step that reaches the device (an exchange or a
+    USB control transfer) asking something identity's own steps do not. An operation of delays alone sends nothing,
+    and one that repeats identity's requests asks nothing identity does not, however it reads or checks the reply, so
+    running either is no evidence of function. A step is compared by what reaches the device: its op and tx, and for
+    a USB control transfer its setup and its rx, whose length the transfer requests. What a step accepts back (its
+    receive mode or bound on a stream, expect and match), its capture name and timeout ask the device nothing. The last
+    two are None for a model that lists no operations or names no identity."""
+    identity = model.get('identity') if isinstance(model, dict) else None
+    identity = identity.get('operation') if isinstance(identity, dict) else None
+    operations = model.get('operations') if isinstance(model, dict) else None
+    if not isinstance(operations, dict) or identity is None:
+        return identity, None, None
+    own = _operation_requests(operations.get(identity), {})
+    return identity, own, sorted(name for name, op in operations.items()
+                                 if name != identity and _operation_requests(op) - own)
+
+
+def _ran_function(model, record):
+    """Whether a probe record is of a function of `model` (`_functions`), called with parameters for which it asks the
+    device something identity's own steps do not."""
+    _, own, functions = _functions(model)
+    operation = record.get('operation') if isinstance(record, dict) else None
+    if functions is None or operation not in functions:
+        return False
+    parameters = record.get('parameters') if isinstance(record.get('parameters'), dict) else None
+    return bool(_operation_requests(model['operations'][operation], parameters) - own)
+
+
+def _packaged_record(model, records):
+    """The probe record a package of `model` holds, of the successful ones that model wrote: the newest of a function
+    beyond the identity (`_ran_function`), else the newest, or None without one. `records` gives them newest first,
+    each as what the caller hands on and the record's content; it is read only until a function is found.
+
+    A package holds one record and the verdict on its driver rests on it (`_self_evidence`). So an identity read
+    before or after the functions must not take their place: the verdict would follow the order in which a worker
+    probed. Nothing is lost, since each call of a function reads the identity first."""
+    newest = None
+    for handed, record in records:
+        if _ran_function(model, record):
+            return handed
+        newest = handed if newest is None else newest
+    return newest
+
+
 def _frozen_package(package, strict=False):
     """What judging a run of a frozen package needs, read from its bytes through the runtime's check of the package
     (`interface_runtime.package`): its content digest, its manifest's digest (which the proof of a generated call
     names), its tools, each with its operation, as the runtime renders them from its driver, its identity operation,
     each operation's declared effect (absent is actuate, as the gateway reads it), whether its channel declares that
-    opening it resets the device (the runtime then needs the reset grant for every operation) and its functions: the
-    operations beyond identity with a step that reaches the device (an exchange or a USB control transfer) asking
-    something identity's own steps do not. An operation of delays alone sends nothing,
-    and one that repeats identity's requests asks nothing identity does not, however it reads or checks the reply, so
-    running either is no evidence of function. A step is compared by what reaches the device: its op and tx, and for
-    a USB control transfer its setup and its rx, whose length the transfer requests. What a step accepts back (its
-    receive mode or bound on a stream, expect and match), its capture name and timeout ask the device nothing.
+    opening it resets the device (the runtime then needs the reset grant for every operation), its functions
+    (`_functions`), and whether its probe record is of one (`_ran_function`).
 
     A package the check refuses, such as one whose driver is absent or does not parse, has none of these but the
     digests: its tools, identity, effects and functions are None, and its manifest's digest is None when the manifest
@@ -1030,40 +1071,28 @@ def _frozen_package(package, strict=False):
     entry, model = the_driver(checked) if checked['ok'] else (None, None)
     tools = ({name: tool['operation'] for name, tool in render_mcp(checked['drivers'])['operations'].items()}
              if checked['ok'] else None)
-    identity = model.get('identity') if isinstance(model, dict) else None
-    identity = identity.get('operation') if isinstance(identity, dict) else None
+    identity, own, functions = _functions(model)
     operations = model.get('operations') if isinstance(model, dict) else None
     named = isinstance(operations, dict)
     effects = ({name: op.get('effect', 'actuate') if isinstance(op, dict) else None for name, op in operations.items()}
                if named else None)
-    own = _operation_requests(operations.get(identity), {}) if named and identity is not None else set()
-    functions = (sorted(name for name, op in operations.items() if name != identity and _operation_requests(op) - own)
-                 if named and identity is not None else None)
-    probed = None
-    probed_parameters = None
+    evidence = None
     evidence_sha256 = None
     if checked['ok'] and entry is not None:
         evidence_sha256 = (checked.get('manifest') or {}).get('files', {}).get(entry['evidence'])
         from interface_runtime.evidence import read_json
         try:
             evidence = read_json(root / entry['evidence'])
-            if isinstance(evidence, dict) and isinstance(evidence.get('operation'), str):
-                probed = evidence['operation']
-                if isinstance(evidence.get('parameters'), dict):
-                    probed_parameters = evidence['parameters']
         except ((ValueError, TypeError, RecursionError) if strict else (OSError, ValueError, TypeError, RecursionError)):
-            probed = None
-    replayed_function = bool(
-        probed is not None and isinstance(functions, list) and probed in functions
-        and bool(_operation_requests(operations.get(probed), probed_parameters) - own)
-    )
+            pass
+    probed = evidence.get('operation') if isinstance(evidence, dict) else None
     channel = model.get('channel') if isinstance(model, dict) else None
     return {'sha256': package['sha256'], 'manifest_sha256': checked['manifest_sha256'], 'tools': tools,
             'identity': identity, 'effects': effects, 'operations': operations if named else None,
-            'identity_requests': own if named and identity is not None else None,
+            'identity_requests': own,
             'resets_on_open': isinstance(channel, dict) and channel.get('resets_on_open') is True,
-            'functions': functions, 'probed_operation': probed, 'replayed_function': replayed_function,
-            'evidence_sha256': evidence_sha256}
+            'functions': functions, 'probed_operation': probed if isinstance(probed, str) else None,
+            'replayed_function': _ran_function(model, evidence), 'evidence_sha256': evidence_sha256}
 
 
 NEVER_RAN = 'fresh reuse never ran a tool of the frozen package'
@@ -2355,29 +2384,36 @@ class Controller:
 
     @staticmethod
     def _emit_inputs(accepted):
-        """Generic emit's inputs: an interpreted model and the newest successful probe record that model wrote, from a
-        probe or ground handoff, as the configurator bound each record to the digest of its writer in that handoff's
-        notes. The latest model is preferred; when it wrote no successful record, the newest model that did is taken,
-        so the model and its record always belong together. Without one, the latest model alone, with a note."""
+        """Generic emit's inputs: an interpreted model and the one of its successful probe records that its package
+        holds (`_packaged_record`), from a probe or ground handoff, as the configurator bound each record to the digest
+        of its writer in that handoff's notes. The latest model is preferred; when it wrote no successful record, the
+        newest model that did is taken, so the model and its record always belong together. Without one, the latest
+        model alone, with a note."""
         models = [a for h in reversed(accepted) if h['stage'] == 'interpret' for a in h['artifacts']
                   if (Path(a['path']) / 'model.json').is_file()]
         if not models:
             return [], ['No interpreted model available']
-        def successful(path):
+        def called(path):
+            """The operation and parameters of the successful record at `path`, or None for any other file."""
             try:
                 record = json.loads(Path(path).read_text(encoding='utf-8'))
             except (OSError, ValueError):
-                return False
-            return isinstance(record, dict) and record.get('ok') is True
-        written = []  # (record path, digests of the models that wrote it), newest first
+                return None
+            return ({key: record.get(key) for key in ('operation', 'parameters')}
+                    if isinstance(record, dict) and record.get('ok') is True else None)
+        written = []  # (record path, what it called, digests of the models that wrote it), newest first
         for handoff in reversed(accepted):
-            if handoff['stage'] in ('probe', 'ground'):
-                writers = _record_writers([handoff])
-                written += [(a['path'], writers[a['sha256']]) for a in reversed(handoff['artifacts'])
-                            if a['sha256'] in writers and successful(a['path'])]
+            if handoff['stage'] not in ('probe', 'ground'):
+                continue
+            writers = _record_writers([handoff])
+            for artifact in reversed(handoff['artifacts']):
+                call = called(artifact['path']) if artifact['sha256'] in writers else None
+                if call is not None:
+                    written.append((artifact['path'], call, writers[artifact['sha256']]))
         for rank, model in enumerate(models):
-            record = next((path for path, writers in written if model['sha256'] in writers), None)
-            if record:
+            records = [(path, call) for path, call, writers in written if model['sha256'] in writers]
+            if records:
+                record = _packaged_record(_model_json(Path(model['path']) / 'model.json'), records)
                 return [model['path'], record], ([] if rank == 0 else [
                     'No successful probe record of the latest interpreted model; emitting the latest model that wrote one'])
         return [models[0]['path']], ['No successful probe record of an interpreted model available']

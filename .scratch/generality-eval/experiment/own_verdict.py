@@ -5,9 +5,11 @@
 Scripted workers and the tests' invented gauge, whose level is 42 and whose status is 7; no model, no emulator, no
 password. The author of the wrong driver took the status command for the level command, in the model and in its
 behaviour table. Each driver runs on the operator's binding, as a physical device is run, where the kit's verdict ends
-the run; and on a supplied device, whose client grades it. The probe worker tries the identity first or last, since
-the emit stage packages one of its records and the kit's verdict rests on that one. `stored_verdicts.py` then counts
-the kit's verdicts against the grades, from the records the graded runs left. `results.txt` is the recorded output.
+the run; and on a supplied device, whose client grades it. The probe worker tries the identity first or last: the
+emit stage packages one of its records and the kit's verdict rests on that one, so the order must not show in the
+verdict. It names a row of the table with each call, to show what a verdict that asks for tested rows (ADR 0016) would
+say. `stored_verdicts.py` then counts the kit's verdicts against the grades, from the records the graded runs left.
+`results.txt` is the recorded output.
 """
 import copy
 import json
@@ -48,7 +50,8 @@ class OwnVerdict(supplied.ScriptedCase):
             if mapping:
                 Path(mapping).write_text(json.dumps(supplied.MAPPING), encoding='utf-8')
             for operation in order:
-                worker.tool('probe_run', model_dir=str(generic.given_model(worker)), operation=operation, n=1)
+                worker.tool('probe_run', model_dir=str(generic.given_model(worker)), operation=operation, n=1,
+                            row=operation + '.ok')
         return {'interpret': interpret, 'probe': probe}
 
     def show(self, name, where, when, result, verdict):
@@ -57,6 +60,8 @@ class OwnVerdict(supplied.ScriptedCase):
         print(f'{name} driver {where}, identity probed {when}: reads the level as {level:g}')
         print('  the run ends:', result['reason'].split(';')[0])
         print("  the kit's own verdict:", stored_verdicts.claim(verdict))
+        rows = self.handoffs(result, 'emit')[0]['notes']['inline']['configurator']['behaviour']['counts']
+        print(f"  the driver's behaviour table: the device agreed with {rows['agreed']} of {rows['listed']} rows")
 
     def test_both_drivers(self):
         for driver in (right, wrong):

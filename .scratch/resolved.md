@@ -329,9 +329,10 @@ Left open: `STANDARDS.md`'s test command, which only the owner changes, still ru
 
 ### generality-eval, ticket 06
 
-The kit's own verdict on graded runs, [ADR 0013](../docs/adr/0013-how-a-generality-claim-is-measured.md) decision 7. A
-run on a supplied device ended with `"equivalence": "pending"`, and the rule that ends every other run
-(`_self_evidence`) was never asked, so nobody could say how often it is wrong. Removed 2026-12-24, from `docs/adr/`.
+[PR 68](https://github.com/cam-berger/generative-driver/pull/68), merged 2026-12-24 (`89739c9`). The kit's own verdict
+on graded runs, [ADR 0013](../docs/adr/0013-how-a-generality-claim-is-measured.md) decision 7. A run on a supplied
+device ended with `"equivalence": "pending"`, and the rule that ends every other run (`_self_evidence`) was never asked,
+so nobody could say how often it is wrong. Removed 2026-12-24, from `docs/adr/`.
 
 - `progress` of a finished supplied run holds `own_verdict`, `{equivalent, basis, diff}`: the rule's answer over that
   run's records, asked after reuse, so no worker of the run sees it. Posting a verdict neither reads nor changes it (V1
@@ -348,9 +349,28 @@ run on a supplied device ended with `"equivalence": "pending"`, and the rule tha
   run, and prints counts alone. The [experiment](generality-eval/experiment/results.txt) tries it on scripted runs.
 
 Left open: no home of the benchmark was read, so the share of false claims among the runs already made is not known
-here; whoever holds those homes can run `stored_verdicts.py` on them. The experiment also shows that the verdict
-follows the order of the worker's probes, and not in the same way on the two paths, which is an
-[open note](open-notes/noticed.md#source).
+here; whoever holds those homes can run `stored_verdicts.py` on them. The experiment also showed that the verdict
+followed the order of the worker's probes, and not in the same way on the two paths: resolved in the next entry.
+
+### generality-eval, after ticket 06: the record a package holds
+
+[PR 69](https://github.com/cam-berger/generative-driver/pull/69). A package holds one probe record, and the kit's
+verdict rests on it. Emit took the newest record on the operator's binding and the first of the newest probe or ground
+handoff on a supplied device, so the order in which a worker probed decided the verdict of a right and of a wrong driver
+alike, and in opposite ways on the two paths. The user chose the rule on 2026-12-24.
+
+- Both paths package the newest record of a function beyond the identity, and the newest of all only when no function
+  was recorded (V10). `_packaged_record` chooses, and `_ran_function` says what a function is, there and in the verdict.
+- The model is chosen as before: a function that an earlier model ran does not put that model in the package (V11).
+- A worker that reads the identity before and after the functions gets a verdict on the last function, on both paths
+  (V12). The [experiment](generality-eval/experiment/results.txt) now gives every order and both paths one verdict.
+
+The change takes chance out of the verdict and removes no false claim: the wrong driver is "equivalent" in every order
+too, so on a physical device more runs end "equivalent", those of wrong drivers among them. The stricter rule of
+[ADR 0016](../docs/adr/0016-the-verdict-says-what-was-tested.md) would not refuse this driver either: its table makes
+the model's mistake, so the device agrees with every row. A check from outside the kit tells the two drivers apart. A
+package frozen before the change keeps the record it holds, so `stored_verdicts.py` can still count one as
+`identity alone`. The evidence is scripted runs, no model, emulator or device.
 
 ## Removed earlier
 

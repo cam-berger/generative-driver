@@ -194,14 +194,6 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   file. `STANDARDS.md` names no exception. (untangle)
 - `supplied/capabilities.py:6`, `read_mapping`: the check now says where a mapping file's bytes fail. Why the file of
   the benchmark's report failed is not established: the file was not at hand. Not re-checked. (run-faults)
-- `supplied/stages.py:261` and `configurator.py:2376`: a package holds one probe record, and the two paths choose it
-  differently. On a supplied device emit takes the first successful record of the newest probe or ground handoff; on the
-  operator's binding it takes the newest. The kit's own verdict rests on that one record, so on either path it follows
-  the order in which the worker probed and not the driver: in the
-  [experiment](../generality-eval/experiment/results.txt) the right and the wrong driver are both "equivalent" when the
-  record is of a function and both "not equivalent" when it is of the identity. While the paths differ, the share of
-  false claims on graded runs is not the one a physical device would meet. Both could take the newest record of a
-  function beyond the identity. (generality-eval)
 - `supplied/stages.py:560`: `package-events.jsonl` is opened to append with no encoding, and `docs/client-interface.md`
   names this file for clients to read. (untangle)
 - `tool_process.py:24`: the service looks whether a tool call's limit has passed only every 0.05 seconds, so a tool

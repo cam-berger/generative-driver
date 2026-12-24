@@ -366,8 +366,8 @@ a corpus entry that needs it.
 
 - The experiment's model, restated with `modbus` steps, passes the engine run, the qualifier and the behaviour check
   with both exception rows; the word-swapped float reads 21.5 and the 64-bit float 1234.5678.
-- On the development set of ADR 0013, per cell: the pass rate with and without the profile (ADR 0013 decision 6), the
-  departures per device, and the share of outputs under each anchor.
+- On a draw of its own (ADR 0013 decision 6), per cell: the pass rate with and without the profile, the departures per
+  device, and the share of outputs under each anchor.
 - On devices with a planted disagreement (ticket 02): the share whose driver follows the document and not the device,
   and among those the share whose planted output the kit's own `coverage` calls confirmed. That false-confirmation rate
   is reported beside every pass rate.
@@ -390,7 +390,7 @@ a corpus entry that needs it.
 - Whether a model written from firmware needs the warning of interface 10 as well. This workstream asks for it in device-first
   interpretation only.
 - Whether the device generator can emit Modbus slaves with random register maps. If it can, a cell can be drawn and not
-  curated (ADR 0013 decision 3).
+  curated (ADR 0013 decision 2).
 
 ### Not verified
 

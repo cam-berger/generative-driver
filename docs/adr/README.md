@@ -20,7 +20,7 @@ noticed and left open is in [the open notes](../../.scratch/open-notes/noticed.m
 | [0010](0010-a-package-is-data-in-one-format.md) | A package is data in one format | Accepted |
 | [0011](0011-what-leaves-an-effect-uncertain.md) | What leaves an effect uncertain | Accepted |
 | [0012](0012-firmware-alone-yields-an-untested-driver.md) | Firmware alone yields a driver marked untested | Proposed |
-| [0013](0013-how-a-generality-claim-is-measured.md) | How any generality claim is measured: cells, real firmware, three seeds, held-out test set, pre-registered grading, ablation | Proposed |
+| [0013](0013-how-a-generality-claim-is-measured.md) | How any generality claim is measured: a named population, one registered run per device, a draw after the kit is frozen, every run counted, the kit's own verdict checked against the grader's | Accepted |
 | [0014](0014-interpretation-classifies-the-host-interface.md) | Interpretation records a host-interface kind before the inventory, with a strategy per kind | Proposed |
 | [0015](0015-interface-model-8.md) | TX from captures, bounded poll, 24-bit and `i8`, COBS/SLIP, session mode, relative effects, rows with setup | Proposed |
 | [0016](0016-the-verdict-says-what-was-tested.md) | The configurator's `equivalent: true` needs ledger coverage; every verdict reports coverage | Proposed |
@@ -44,7 +44,7 @@ recommended: operator-supplied only).
 | --- | --- | --- | --- | --- |
 | [analysis-front-end](analysis-front-end-01-seed-every-vector.md) | Correction and extension | 4 | open parts of 01, 03, 04 (02 done) | none |
 | [effect-labels](effect-labels-01-observe-read-state-changes.md) | Measurement integrity | 1 | none | triage |
-| [generality-eval](0013-how-a-generality-claim-is-measured.md#workstream-generality-eval) | Measurement (lives with the benchmark) | 5 | 02 (human) | ADR 0013 |
+| [generality-eval](0013-how-a-generality-claim-is-measured.md#workstream-generality-eval) | Measurement (lives with the benchmark, but for 06) | 6 | 01, 02 (human), 03 (human), 06 | none |
 | [honest-ledger](0016-the-verdict-says-what-was-tested.md#workstream-honest-ledger) | Measurement integrity | 1 | none (01 done) | ADR 0016 |
 | [interface-model-8](0015-interface-model-8.md#workstream-interface-model-8) | Gap: protocols the model language cannot express | 8 | none | ADR 0015 |
 | [interface-triage](0014-interpretation-classifies-the-host-interface.md#workstream-interface-triage) | Gap: firmware without a dispatcher | 7 | none | ADR 0014, analysis-front-end 01 |
@@ -59,8 +59,8 @@ recommended: operator-supplied only).
 flowchart LR
     subgraph P1["Phase 1: correct and measure honestly"]
       F1[analysis-front-end 01-04]
-      A13{{ADR 0013}}
-      G[generality-eval 01-04<br/>cells A-D, N]
+      G[generality-eval 03, 04, 06<br/>first registered release]
+      GR[generality-eval 01, 02<br/>real firmware, cells A-D, N]
     end
     subgraph P2["Phase 2: widen reach"]
       A16{{ADR 0016}} --> L2[honest-ledger 02]
@@ -73,21 +73,21 @@ flowchart LR
     end
     M -->|ticket 01| MB
     MB --> G3[cell D again<br/>cells H, K, P]
-    A13 --> G
     F1 --> T
-    G --> G5[generality-eval 05<br/>ablation]
+    G --> G5[generality-eval 05<br/>two revisions compared]
     ST --> G2[cells E, G]
     T --> G2
     M --> G2
 ```
 
-1. **Phase 1.** Fix what is wrong and make results comparable. The correction workstream needs no decision. In
-   parallel, accept ADR 0013 and build the provider and corpus for cells A to D and N, so the first release run gives
-   a baseline before any larger change lands.
+1. **Phase 1.** Fix what is wrong and make results comparable. None of it waits for a decision. Beside the correction
+   workstream, record the kit's own verdict on graded runs and run the first registered release on devices the
+   generator draws, so there is a baseline before any larger change lands. The list of real firmware can start at the
+   same time and holds nothing up.
 2. **Phase 2.** Widen what the kit can read and grade: interface triage, the bus bridge, and the stronger verdict.
-   Measure each change on the development set. Before stating its gain, run each change on the test set with and
-   without it, as ADR 0013 decision 6 requires, since changes landing in sequence make a comparison with the Phase 1
-   baseline unable to isolate any one of them.
+   Try each change on development material. Before stating its gain, compare the kit with and without it on devices
+   drawn for that comparison, as ADR 0013 decision 6 requires, since changes landing in sequence make a comparison with
+   the Phase 1 baseline unable to isolate any one of them.
 3. **Phase 3.** Widen what a model can say. This is the largest change and the one most worth ablating, so it goes
    after the evaluation can show its effect. The Modbus RTU profile belongs here. Two of its tickets wait for
    nothing: 01 (someone other than the designer seals the test devices) and 03 (a defect of the qualifier).
@@ -95,7 +95,6 @@ flowchart LR
 ## Not verified
 
 The plan of phases was drafted on 2026-12-04 from the generality critique and extended on 2026-12-10 from
-`docs/research/2026-12-10-modbus-rtu.md`. The benchmark, generator and pilot report live outside the repository, so
-cell A's description and the claim that the generator produces only Cortex-M command dispatchers are inferences. ESP
-chip ids, Ghidra language ids and the Renode capabilities named are from memory, and each ticket says to confirm them
-against a pinned source first.
+`docs/research/2026-12-10-modbus-rtu.md`. The benchmark, its generator and its reports live outside the repository, so
+the cell given for the 2026-11-30 result in ADR 0013 is an inference. ESP chip ids, Ghidra language ids and the Renode
+capabilities named are from memory, and each ticket says to confirm them against a pinned source first.

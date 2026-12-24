@@ -50,4 +50,4 @@ Tickets 03, 04 and 05 keep them too.
 - Synthetic images built in tests. The default suite never runs Ghidra; real-Ghidra checks go in the native lane.
 - `skills_revision` / `toolchain_revision` digests change with the scripts; update pinned digests only where a test
   requires it.
-- Report the effect on a development-set cell of ADR 0013 when one exists; until then, report none.
+- Report an effect on the pass rate only from a draw of its own (ADR 0013 decision 6); until there is one, report none.

@@ -179,8 +179,9 @@ class WorkerTests(StatusCase):
         run, assignment = self.assigned(controller, [sys.executable, '-c', self.PRINTING, str(first), str(second)])
         with controller._db() as db:
             began = db.execute('SELECT created FROM assignments WHERE id=?', (assignment['id'],)).fetchone()[0]
-        # Before the worker prints or calls anything, its last activity is its start.
-        self.assertEqual(controller.call('status', run)['worker'], {
+        # Before the worker prints or calls anything, its last activity is its start. A stage is assigned a moment
+        # before its worker counts as running, so the first status may still name none.
+        self.assertEqual(self.worker(controller, run, 'started'), {
             'stage': 'acquire', 'started': began, 'last_activity': began, 'last_activity_kind': 'started'})
         first.write_text('print', encoding='utf-8')
         printed = self.worker(controller, run, 'output')

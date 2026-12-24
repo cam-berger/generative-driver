@@ -115,5 +115,5 @@ requires it.
 
 ### Check after
 
-On the development set of ADR 0013: the proposed and triaged kind per entry against the kind the corpus records, and
-the pass rate per kind before and after.
+On the development material of ADR 0013 (decision 4): the proposed and triaged kind per device against the kind the
+benchmark records. The pass rate per kind before and after, only on a draw of its own (decision 6).

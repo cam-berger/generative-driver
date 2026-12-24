@@ -1,6 +1,7 @@
 # 13. How a generality claim is measured
 
-Status: Proposed, 2026-12-04; revised 2026-12-23, before any registered run.
+Status: Accepted, 2026-12-24, before any registered run. The owner accepted the revision of 2026-12-23 with each choice
+as recommended.
 
 The kit has been measured on devices from one generator, on an emulator, one run per device:
 
@@ -58,11 +59,11 @@ kit: benchmark and corpus code stay outside this repository, as the pilot rules 
    | 17 | **0.80** | 0.71 | 0.64 | 0.57 |
    | 30 | **0.88** | **0.83** | 0.78 | 0.73 |
    | 41 | **0.91** | **0.87** | **0.83** | **0.80** |
-4. **The kit is frozen before its test devices are drawn.** Everything run before this record is accepted is development
-   material, which failure analysis, tickets and changes may use. A **release** freezes the kit's commit, writes its
-   registration (decision 5) and only then draws, with the registration's SHA-256 as the seed. So a later change of the
-   kit or the rules draws other devices. This guards against convenience, not fraud: before the commit, an author could
-   try several registrations and keep the one whose devices look easy.
+4. **The kit is frozen before its test devices are drawn.** Everything run before 2026-12-24, when this record was
+   accepted, is development material, which failure analysis, tickets and changes may use. A **release** freezes the
+   kit's commit, writes its registration (decision 5) and only then draws, with the registration's SHA-256 as the seed.
+   So a later change of the kit or the rules draws other devices. This guards against convenience, not fraud: before the
+   commit, an author could try several registrations and keep the one whose devices look easy.
 
    A generated test set is spent by its release. Its devices are then opened, their failures studied, and they join the
    development material, sealed types included; the next release draws anew. Real images cannot be drawn anew, so they
@@ -97,22 +98,23 @@ kit: benchmark and corpus code stay outside this repository, as the pilot rules 
 
 ## Choices
 
-1. **Generated devices support a claim about their generator (recommended).** They are the only devices that can be
-   drawn in numbers now, and the claim names the generator. *Alternative:* real firmware only, as this record first
+1. **Generated devices support a claim about their generator (recommended, chosen).** They are the only devices that can
+   be drawn in numbers now, and the claim names the generator. *Alternative:* real firmware only, as this record first
    said; no claim is then possible until a real corpus exists.
-2. **One registered run per device, repeats beside it (recommended).** Thirty runs on thirty devices never say less
-   about the pass rate than three on each of ten, and say as much only if every device passes equally often.
+2. **One registered run per device, repeats beside it (recommended, chosen).** Thirty runs on thirty devices never say
+   less about the pass rate than three on each of ten, and say as much only if every device passes equally often.
    *Alternative:* three runs on every device, with "passes all three" as the headline. That is stricter, triples the
    cost of a device, and depends on the number three: a device that passes 80% of its runs passes all three with
    probability 0.51.
-3. **"Supported" from a lower end of 0.8 (recommended).** Met by 17 of 17 or 29 of 30. A kit whose true rate is under
-   0.8 earns the word in at most one release of forty. One that works 95% of the time earns it from 30 devices a little
-   over half the time, and from 41 devices in 85%. *Alternatives:* 0.5, met by 6 of 6, which says only "more often than
-   not"; 0.9, which needs 36 of 36.
-4. **A spent generated test set is opened (recommended).** Its failures are what the next change learns from, and a new
-   draw costs only its runs. *Alternative:* sealed for good, as this record first said.
-5. **A sealed type in every release (recommended).** It costs the benchmark one new device type a release, and it is the
-   only generated evidence about types nobody tuned for. *Alternative:* known types only, and no use of "general".
+3. **"Supported" from a lower end of 0.8 (recommended, chosen).** Met by 17 of 17 or 29 of 30. A kit whose true rate is
+   under 0.8 earns the word in at most one release of forty. One that works 95% of the time earns it from 30 devices a
+   little over half the time, and from 41 devices in 85%. *Alternatives:* 0.5, met by 6 of 6, which says only "more
+   often than not"; 0.9, which needs 36 of 36.
+4. **A spent generated test set is opened (recommended, chosen).** Its failures are what the next change learns from,
+   and a new draw costs only its runs. *Alternative:* sealed for good, as this record first said.
+5. **A sealed type in every release (recommended, chosen).** It costs the benchmark one new device type a release, and
+   it is the only generated evidence about types nobody tuned for. *Alternative:* known types only, and no use of
+   "general".
 
 ## Consequences
 
@@ -137,10 +139,9 @@ set.
 
 ## Workstream `generality-eval`
 
-Its tickets wait until this record is accepted, except 02: every choice above needs its list. The corpus, runner and
-grader live with the benchmark, outside this repository. Ticket 06 is the one change to the kit; ticket 01's provider is
-a client of `docs/client-interface.md`. The pilot rules still hold: no corpus device, firmware or command word in kit
-text or tests.
+The corpus, runner and grader live with the benchmark, outside this repository. Ticket 06 is the one change to the kit;
+ticket 01's provider is a client of `docs/client-interface.md`. The pilot rules still hold: no corpus device, firmware
+or command word in kit text or tests.
 
 ### Registrations
 

@@ -1,6 +1,6 @@
 # Release runner and report
 
-Status: needs-triage
+Status: ready-for-agent
 Blocked by: 03, 06
 
 ## What to build

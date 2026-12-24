@@ -1,7 +1,7 @@
 # Emulated device provider for real firmware
 
-Status: needs-triage
-Blocked by: ADR 0013 accepted
+Status: ready-for-agent
+Blocked by: none
 
 Seams: client interface (control endpoint). Lives with the benchmark.
 

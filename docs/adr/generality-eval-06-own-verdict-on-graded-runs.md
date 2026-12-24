@@ -1,7 +1,7 @@
 # Record the kit's own verdict on graded runs
 
-Status: needs-triage
-Blocked by: ADR 0013 accepted
+Status: ready-for-agent
+Blocked by: none
 
 Seams: configurator (`_finalize`, `_self_evidence`), the emit check of a supplied run (`supplied/stages.py`), client
 interface.

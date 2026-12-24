@@ -1,7 +1,7 @@
 # Register, then draw
 
 Status: ready-for-human
-Blocked by: ADR 0013 accepted
+Blocked by: none
 
 ## What to build
 

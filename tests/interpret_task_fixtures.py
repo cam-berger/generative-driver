@@ -11,6 +11,7 @@
 Temporary homes only; no model, no device."""
 import json
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -162,6 +163,20 @@ def gone(pid, seconds=10):
             return False
         time.sleep(.05)
     return True
+
+
+def delete_once_free(folder, seconds=10):
+    """Delete `folder`, where a process worked that has been killed. On Windows it ends a moment after the kill returns,
+    and until then Windows refuses to delete its folder and the files it holds open. A process that outlived the kill
+    holds them on: after `seconds` the refusal is raised."""
+    until = time.monotonic() + seconds
+    while True:
+        try:
+            return shutil.rmtree(folder)
+        except PermissionError:
+            if time.monotonic() > until:
+                raise
+            time.sleep(.05)
 
 
 def cortex_m_image(header=0):

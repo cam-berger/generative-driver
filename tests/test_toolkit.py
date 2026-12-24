@@ -4,10 +4,8 @@ import hashlib
 import json
 import tempfile
 import os
-import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 from stand_in_modules import stand_in_modules
@@ -559,6 +557,7 @@ print(json.dumps({'_exit': 0}))
 
     def test_analyzer_records_native_launch_policy_and_kills_a_timed_out_launcher(self):
         from generative_driver.toolkit import call_tool
+        from interpret_task_fixtures import delete_once_free
         with tempfile.TemporaryDirectory(prefix="gdghidra-") as temp:
             root = Path(temp).resolve()
             support = root / "ghidra/support"; support.mkdir(parents=True)
@@ -588,17 +587,8 @@ print(json.dumps({'_exit': 0}))
                 "windows-process-group" if os.name == "nt" else "posix-session", record)
             self.assertEqual(record.get("shell"), False)
             self.assertLess(result["t_wall_s"], 10)
-            # On Windows a killed process ends a moment after the kill returns. Until then Windows refuses to delete its
-            # workspace and the logs it holds open. An analyzer that outlived the kill would hold them for its 30 s.
-            deadline = time.monotonic() + 10
-            while True:
-                try:
-                    shutil.rmtree(root / "analysis")
-                    break
-                except PermissionError:
-                    if time.monotonic() > deadline:
-                        raise
-                    time.sleep(.05)
+            # An analyzer that outlived the kill would hold its workspace and logs for its 30 s.
+            delete_once_free(root / "analysis")
 
     def test_missing_optional_analyzer_is_an_explicit_host_diagnostic(self):
         from generative_driver.toolkit import call_tool

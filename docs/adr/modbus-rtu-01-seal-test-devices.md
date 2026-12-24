@@ -10,23 +10,22 @@ the test entries or their answer keys.
 
 - **The development list.** Every device, document and library the
   [research note](../research/2026-12-10-modbus-rtu.md) names (its section 8 lists them) may be a development
-  entry and never a test entry. Cell D of ADR 0013's workstream `generality-eval` names one of them as a candidate; it is now
-  a development entry. For this cell that replaces the random split of `generality-eval` ticket 03: what the
-  design has seen fixes the development entries.
+  entry and never a test entry.
 - **Test entries of cell D**, chosen from outside that list: at least two firmware images. Inclusion criteria, written
   before the choice: an unmodified image that the kit's authors did not write; a Modbus RTU server on a UART that the
   emulator serves; a register description that comes with the image. Across the cell's entries: at least one library
   that applies a non-zero address bias, one device with two or more tables, one value that spans registers, and one
-  write the firmware range-checks.
+  write the firmware range-checks. Entries chosen this way are curated (ADR 0013 decision 2): each is listed with its
+  own result and no rate. `generality-eval` ticket 02 uses the same criteria for the list a release draws from.
 - **Cell H**: the entries of cell D with what the kit was given set to `documents` (ADR 0017 decision 10). The same
   devices run with firmware, with documents and with both, so the three results compare on one device.
 - **Cell K**: two or three physical RS-485 devices with their vendor documents and no firmware. They run as generic runs
   until ticket 15 exists, and a person grades each driver against the vendor's own software or a reference instrument.
-  The count is reported as it is, with its interval, and labelled `curated`.
+  They are curated too.
 - **Cell P** (diagnostic, as cell N is the negative control): the simulated devices of ticket 02, each with a planted
-  disagreement between its documents and what it does. Generated devices never make up a claimed cell (ADR 0013 decision
-  2), so no pass rate of cell P is a claim about register-map devices.
-- **Grading rules**, added to `grading-rules/1` before any test-set run. The answer key is the device, never its
+  disagreement between its documents and what it does. A result on them is a claim about their generator only (ADR 0013
+  decision 2), so no pass rate of cell P is a claim about register-map devices.
+- **Grading rules**, added to the registration's before any test-set run. The answer key is the device, never its
   document. A driver that reads a planted item as the document states it is not equivalent. The rules also say how the
   scaling rule of 2026-11-28 applies when a document states a scale that the firmware never uses, which is where cells D
   and H can differ on one device.

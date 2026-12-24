@@ -1,7 +1,7 @@
 # A simulated register-map device with planted disagreements
 
 Status: needs-triage
-Blocked by: ADR 0013 accepted. A graded run on it needs 15.
+Blocked by: ADR 0017 accepted. A graded run on it needs 15.
 
 Seams: client interface (control endpoint). Lives with the benchmark, beside the provider of `generality-eval`
 ticket 01.

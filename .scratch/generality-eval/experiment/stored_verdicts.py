@@ -39,26 +39,27 @@ def claim(own):
 def copied(home, folder):
     """Copy the records of the service at `home`, as they were at one moment, into `folder`.
 
-    A copy under SQLite's lock is of one moment, but SQLite then leaves files of its own in a home whose records no one
-    has open. A `-wal` file beside them shows that a service has. Without one they are read as unchanging, with no lock,
-    and that copy counts only when nothing wrote to them meanwhile."""
+    Two readings of its files that agree show them as they were between the two. A service that stopped there would have
+    left the same, so SQLite recovers the records from the copy, and it leaves no file of its own in the home. When the
+    readings differ, a service is writing, and the records are copied under SQLite's lock."""
     stored = Path(home).expanduser().resolve() / 'runs.sqlite3'
 
-    def state():
-        return Path(f'{stored}-wal').exists(), stored.stat().st_mtime_ns
+    def read():
+        files = {stored.name: stored.read_bytes()}
+        # A service that has the records open keeps its last writes in this file.
+        log = stored.with_name(stored.name + '-wal')
+        with contextlib.suppress(FileNotFoundError):
+            files[log.name] = log.read_bytes()
+        return files
 
-    def copy(how):
-        with contextlib.closing(sqlite3.connect(stored.as_uri() + how, uri=True)) as source:
-            with contextlib.closing(sqlite3.connect(Path(folder) / stored.name)) as target:
-                source.backup(target)
-
-    before = state()
-    if not before[0]:
-        with contextlib.suppress(sqlite3.DatabaseError):
-            copy('?immutable=1')
-            if state() == before:
-                return
-    copy('?mode=ro')
+    files = read()
+    if files == read():
+        for name, content in files.items():
+            (Path(folder) / name).write_bytes(content)
+        return
+    with contextlib.closing(sqlite3.connect(stored.as_uri() + '?mode=ro', uri=True)) as source:
+        with contextlib.closing(sqlite3.connect(Path(folder) / stored.name)) as copy:
+            source.backup(copy)
 
 
 def graded_runs(home):

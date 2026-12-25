@@ -4,10 +4,8 @@ Every tool in this toolchain records one event. An event says who acted, what to
 what came back, how long it took, and the sha256 of every file it read or wrote. The log is the product:
 a run is interpretable if a reader who was not there can replay what happened from `events.jsonl` alone.
 """
-import datetime, hashlib, json, os, subprocess, time, sys, sqlite3
+import datetime, hashlib, json, os, subprocess, time, sys
 from pathlib import Path
-from contextlib import contextmanager
-from contextvars import ContextVar
 from functools import wraps
 
 BENCH = str(Path(__file__).resolve().parents[1] / "resources")
@@ -17,35 +15,6 @@ VENV_PY = sys.executable
 def label(path):
     """Artifact references cross directories and Windows volumes unchanged."""
     return str(Path(path).resolve())
-
-
-@contextmanager
-def file_lock(path):
-    """Cross-process ownership for an append-only evidence file on either host OS.
-
-    SQLite's native locks release when a crashed owner exits. Keep the sidecar
-    file permanently; deleting lock files can create two concurrent owners.
-    """
-    connection = sqlite3.connect(str(path) + ".lock.sqlite3", timeout=30)
-    try:
-        connection.execute("BEGIN EXCLUSIVE")
-        yield
-    finally:
-        connection.rollback()
-        connection.close()
-
-
-_CALLER = ContextVar("toolchain_caller", default=None)
-
-
-@contextmanager
-def event_context(actor, client):
-    """Attribute nested events to a remote caller without changing local callers."""
-    token = _CALLER.set((actor, dict(client)))
-    try:
-        yield
-    finally:
-        _CALLER.reset(token)
 
 
 def now():
@@ -58,21 +27,6 @@ def sha256(path):
             return hashlib.sha256(fh.read()).hexdigest()
     except (IsADirectoryError, FileNotFoundError, PermissionError):
         return None
-
-
-def sha_tree(root, limit=None):
-    """Hash the full inventory. An explicit caller limit fails instead of silently truncating."""
-    out = {}
-    for dirpath, dirnames, names in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in ("__pycache__", ".git", "work", ".venv"))
-        for n in sorted(names):
-            if n == ".DS_Store":
-                continue
-            p = os.path.join(dirpath, n)
-            out[Path(p).relative_to(root).as_posix()] = sha256(p)
-            if limit is not None and len(out) > limit:
-                raise ValueError("file inventory exceeds explicit limit")
-    return out
 
 
 def resolve_run(run_dir):
@@ -102,9 +56,6 @@ def log_event(run, tool, args=None, result=None, exit_code=0, t_wall_s=None, act
           "exit": exit_code, "t_wall_s": None if t_wall_s is None else round(t_wall_s, 2),
           "result": result if result is not None else {}, "files": files or {}, "notes": notes or [],
           "stage": stage or tool_stage(tool)}
-    caller = _CALLER.get()
-    if caller is not None:
-        ev["actor"], ev["client"] = caller[0], dict(caller[1])
     with open(p, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(ev) + "\n")
     return ev
@@ -159,28 +110,3 @@ def sh(cmd, cwd=None, env=None, timeout=900):
     """Run a command, capture everything, never raise on a non-zero exit."""
     r = subprocess.run(cmd, cwd=cwd or BENCH, env=env, capture_output=True, text=True, timeout=timeout)
     return r.returncode, r.stdout, r.stderr
-
-
-def render_log(run):
-    """The event log as a readable timeline."""
-    p = log_path(run)
-    if not os.path.exists(p):
-        return "no events"
-    lines = ["# Run log", "", f"`{label(run)}`", ""]
-    for raw in open(p, encoding="utf-8"):
-        e = json.loads(raw)
-        head = f"{e['seq']:>3}  {e['ts'][11:19]}  {e['actor']:<16} {e['tool']}"
-        if e.get("t_wall_s") is not None:
-            head += f"  ({e['t_wall_s']}s)"
-        if e["exit"]:
-            head += f"  EXIT {e['exit']}"
-        lines.append(head)
-        for k, v in (e.get("result") or {}).items():
-            v = json.dumps(v, default=str)
-            lines.append(f"       {k}: {v[:300]}")
-        for n in e.get("notes", []):
-            lines.append(f"       note: {n}")
-        for f, h in list((e.get("files") or {}).items())[:12]:
-            lines.append(f"       file: {f}  {str(h)[:16]}")
-        lines.append("")
-    return "\n".join(lines)

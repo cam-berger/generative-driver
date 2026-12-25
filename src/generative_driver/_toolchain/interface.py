@@ -18,16 +18,10 @@ from interface_runtime.evidence import (read_json, read_json_hashed, run_samples
                                         ReplayFactory, _evidence_bound)
 from interface_runtime.package import digest, package_files, text_defect, verify_package, the_driver
 from interface_runtime.package import SCHEMA as PACKAGE
-from interface_runtime.faults import classify_failure, LEGACY_TRANSPORT_CODES as TRANSPORT_CODES
+from interface_runtime.faults import classify_failure
 from interface_runtime.transports import TransportError, capabilities, validate_binding
 
 RUNTIME = Path(interface_runtime.__file__).resolve().parent
-
-
-def fault_class(code, identity_verified):
-    """Compatibility for older callers; new callers consume the runtime's classified failure result."""
-    fault = classify_failure({'ok':False, 'identity_verified':identity_verified, 'error':{'code':code}})
-    return 'model' if fault == 'model' else 'transport'
 
 
 def path(value):

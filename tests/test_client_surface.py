@@ -130,19 +130,22 @@ class ImportedToolTests(unittest.TestCase):
         assets = toolkit.resources_root()
         self.assertEqual(assets, Path(toolkit.__file__).resolve().parent / 'resources')
         self.assertTrue((assets / 'toolchain' / 'tools.json').is_file())
-        self.assertIn('usage_summary', {tool['name'] for tool in toolkit.list_tools()})
+        self.assertIn('model_validate', {tool['name'] for tool in toolkit.list_tools()})
         with tempfile.TemporaryDirectory() as temporary:
-            arguments = {'run_dir': str(Path(temporary).resolve() / 'tool-run')}
+            model = Path(temporary).resolve() / 'model'
+            model.mkdir()
+            (model / 'model.json').write_text(json.dumps(gauge_model()), encoding='utf-8')
+            arguments = {'run_dir': str(Path(temporary).resolve() / 'tool-run'), 'model_dir': str(model)}
             # No process is started for the call.
             with patch('subprocess.Popen', side_effect=AssertionError('a process was started')):
-                result = toolkit.call_tool('usage_summary', dict(arguments))
-            self.assertEqual((result['schema'], result['_exit']), ('inference-usage-summary/1', 0))
+                result = toolkit.call_tool('model_validate', dict(arguments))
+            self.assertEqual((result['ok'], result['_exit']), (True, 0), result)
             # `generative-driver tool` prints what `call_tool` gives for the same tool and arguments.
             given = Path(temporary) / 'arguments.json'
             given.write_text(json.dumps(arguments), encoding='utf-8')
             printed = io.StringIO()
             with contextlib.redirect_stdout(printed):
-                status = cli.main(['tool', 'usage_summary', '--arguments', str(given)])
+                status = cli.main(['tool', 'model_validate', '--arguments', str(given)])
             self.assertEqual(status, 0)
             again = json.loads(printed.getvalue())
             self.assertEqual({key: again[key] for key in again if key != '_event'},

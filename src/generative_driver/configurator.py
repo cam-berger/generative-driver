@@ -38,7 +38,8 @@ STAGE_INPUTS = {'probe': (('interpret', 'interpreted model'),),
 STAGE_TOOLS = {
     'acquire': ['acquire_serial_listen','acquire_firmware_artifact','acquire_datasheet','acquire_protocol_spec',
                 'acquire_classify','acquire_document'],
-    'interpret': ['model_validate','ghidra_run','image_map_check'],
+    # Interpretation gets no tool of the kit: its helpers are files in its sealed workspace.
+    'interpret': [],
     # Probe and ground workers get no model_validate: the configurator validates each assigned model itself, on a copy
     # of the bytes it has just hashed, and notes the result.
     # `behaviour_status` is the assigned model's behaviour ledger: the gateway names the model and adds its own marks.

@@ -535,25 +535,17 @@ print(json.dumps({'_exit': 0}))
             self.assertIn("absolute", result.get("error", ""), result)
             self.assertFalse(run.exists())
 
-    def test_bus_preparation_requires_an_explicit_supported_controller(self):
-        from generative_driver.toolkit import call_tool
-        with tempfile.TemporaryDirectory() as temp:
-            result = call_tool("bus_prepare", {"run_dir": str(Path(temp).resolve()),
-                "backend": "unknown", "ports": ["not-a-device"]})
-            self.assertEqual(result["_exit"], 1, result)
-            self.assertEqual(result.get("controllers"), {}, result)
-            self.assertIn("esp32", result.get("reason", ""), result)
-
     def test_uninformative_firmware_does_not_claim_a_load_map(self):
-        from generative_driver.toolkit import call_tool
+        from generative_driver.toolkit import resources_root
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()
             image = root / "zeros.bin"; image.write_bytes(bytes(1024))
-            result = call_tool("image_map_check", {"run_dir": str(root / "run"), "image": str(image)})
-            self.assertEqual(result.get("vector_candidates"), [], result)
-            self.assertFalse(result["ok"], result)
-            self.assertEqual(result["_exit"], 1, result)
-            self.assertTrue(Path(result["report_path"]).is_absolute())
+            # As an interpret worker runs it, from its workspace.
+            checked = subprocess.run([sys.executable, str(resources_root() / "tools/workspace/image_map_check.py"),
+                                      str(image), "--json", str(root / "report.json")], capture_output=True, text=True,
+                                     timeout=60)
+            report = json.loads((root / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual((checked.returncode, report["decisive"], report["vector_candidates"]), (1, False, []), report)
 
     def test_analyzer_records_native_launch_policy_and_kills_a_timed_out_launcher(self):
         from generative_driver.toolkit import call_tool
@@ -603,34 +595,6 @@ print(json.dumps({'_exit': 0}))
             self.assertEqual(result["_exit"], 1, result)
             self.assertTrue(any("analyzeHeadless" in item for item in result.get("reasons", [])), result)
             self.assertFalse((root / "exports").exists())
-
-    def test_concurrent_usage_delivery_is_counted_once_without_unix_dependencies(self):
-        from generative_driver.toolkit import call_tool
-        with tempfile.TemporaryDirectory() as temp:
-            run = str(Path(temp).resolve() / "run")
-            args = {"run_dir": run, "stage": "interpret", "source": "contract-test", "model": "fixture",
-                    "record_id": "one-delivery", "usage": {"mode": "delta", "session_id": "session-1",
-                        "input_tokens": 10, "cached_input_tokens": 2, "output_tokens": 3, "reasoning_tokens": 1}}
-            script = '''import importlib.abc,sys,json,os
-class AbsentHardware(importlib.abc.MetaPathFinder):
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname.split('.')[0] in ('fcntl','serial','usb','pyftdi','mcp'):
-            raise ModuleNotFoundError(fullname)
-sys.meta_path.insert(0, AbsentHardware())
-if hasattr(os,'getuid'): del os.getuid
-from generative_driver.toolkit import call_tool
-print(json.dumps(call_tool('usage_record',json.loads(sys.argv[1]))))
-'''
-            env = {**os.environ, "PYTHONPATH": str(Path(__import__("generative_driver").__file__).resolve().parents[1])}
-            children = [subprocess.Popen([sys.executable, "-c", script, json.dumps(args)],
-                cwd=temp, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(4)]
-            completed = [(child, *child.communicate(timeout=30)) for child in children]
-            for child, stdout, stderr in completed:
-                self.assertEqual(child.returncode, 0, stderr)
-                self.assertEqual(json.loads(stdout)["_exit"], 0, stdout)
-            summary = call_tool("usage_summary", {"run_dir": run})
-            self.assertEqual(summary["_exit"], 0, summary)
-            self.assertEqual(summary["tokens"]["total_tokens"], 13)
 
     def test_serial_listen_records_capture_without_transmitting(self):
         import types
@@ -815,7 +779,31 @@ print(json.dumps(call_tool('usage_record',json.loads(sys.argv[1]))))
         listed = {tool["name"] for tool in list_tools()}
         unlisted = {stage: [name for name in tools if name not in listed] for stage, tools in STAGE_TOOLS.items()}
         self.assertEqual(unlisted, {stage: [] for stage in STAGE_TOOLS})
-        self.assertEqual(STAGE_TOOLS["interpret"], ["model_validate", "ghidra_run", "image_map_check"])
+        self.assertEqual(STAGE_TOOLS["interpret"], [])
+
+    # The tools no stage offers to a worker, and what uses each. A tool that is neither offered nor listed here is one
+    # that nothing uses.
+    UNOFFERED = {"acquire_bus_scan": "acquire_classify", "acquire_flash": "acquire_classify",
+                 "acquire_register_sweep": "acquire_classify", "acquire_selfdescription": "acquire_classify",
+                 "behaviour_check": "the configurator", "ghidra_run": "the configurator's own analysis",
+                 "interpret_collect": "the configurator", "interpret_run": "the configurator",
+                 "model_validate": "the configurator",
+                 "emit_test_live": "the command line, docs/extending-drivers-and-mcp.md"}
+
+    @staticmethod
+    def offered():
+        from generative_driver import debug_probe, device_first
+        from generative_driver.configurator import STAGE_TOOLS
+        return {name for tools in STAGE_TOOLS.values() for name in tools} | {*device_first.TOOLS, debug_probe.TOOL}
+
+    def test_dead_code_D1_a_tool_that_no_stage_offers_has_a_stated_use(self):
+        from generative_driver.toolkit import list_tools
+        self.assertEqual({tool["name"] for tool in list_tools()} - self.offered(), set(self.UNOFFERED))
+
+    def test_dead_code_D2_the_device_tools_a_stage_offers_are_the_ones_the_gateway_binds(self):
+        from generative_driver.toolkit import list_tools
+        device_tools = {tool["name"] for tool in list_tools() if "binding" in tool["inputSchema"]["properties"]}
+        self.assertEqual(device_tools & self.offered(), {"probe_run", "interface_execute"})
 
     def test_01_B6_no_text_of_the_installed_resources_and_no_tool_description_names_the_static_path(self):
         from generative_driver.toolkit import list_tools, resources_root

@@ -306,29 +306,16 @@ def _model_json(path):
     return read_json_hashed(path, 1048576)[0]
 
 
-def _model_channel(name, arguments):
-    model_dir = arguments.get('model_dir')
-    path = Path(model_dir)/'model.json' if model_dir else Path(arguments['package_dir'])/'driver/model.json'
-    return _model_json(path).get('channel', {})
+def _model_channel(arguments):
+    return _model_json(Path(arguments['model_dir']) / 'model.json').get('channel', {})
 
 
-def operation_effects(name, arguments, model=None):
-    """Read declared operation effects before opening an operator-owned binding, from `model` when the gateway has
-    already read the bytes that will run."""
-    if model is None:
-        model_dir=arguments.get('model_dir')
-        if model_dir:
-            model_path=Path(model_dir)/'model.json'
-        else:
-            model_path=Path(arguments['package_dir'])/'driver/model.json'
-        model=_model_json(model_path)
-    operations=model.get('operations',{})
-    names=arguments.get('operations') if name=='emit_test_live' else [arguments.get('operation')]
-    if names is None:
-        names=list(operations)
-    if not names or any(item not in operations for item in names):
+def operation_effects(arguments):
+    """Read the declared effects of the operation before opening an operator-owned binding."""
+    operations = _model_json(Path(arguments['model_dir']) / 'model.json').get('operations', {})
+    if arguments.get('operation') not in operations:
         raise ValueError('Select existing named operations before device dispatch')
-    return {operations[item].get('effect','actuate') for item in names}
+    return {operations[arguments['operation']].get('effect', 'actuate')}
 
 
 def _copy_model(source, target):
@@ -3573,21 +3560,6 @@ class Controller:
                     raise ValueError('The model in the workspace is not the one assigned, so it has no ledger. '
                                      'Restore the assigned model.json and behaviour.json')
             arguments['model_dir'] = str(copied)
-        classified = None
-        if name == 'emit_test_live' and not arguments.get('replay') and arguments.get('package_dir') is not None:
-            # The tool copies the package and verifies its copy against the package's own manifest. The gateway reads
-            # that manifest and the package's model once each and pins the manifest, so the package that runs has the
-            # model the gateway classified; a manifest that names no model verifies no package.
-            from interface_runtime.evidence import read_json_hashed
-            package = Path(arguments['package_dir'])
-            manifest, pin = read_json_hashed(package / 'manifest.json', 1048576)
-            classified = read_json_hashed(package / 'driver' / 'model.json', 1048576)
-            files = manifest.get('files') if isinstance(manifest, dict) else None
-            if isinstance(files, dict) and files.get('driver/model.json') not in (None, classified[1]):
-                raise ValueError('The package manifest names other model bytes than the gateway read; nothing was dispatched')
-            if arguments.get('expected_manifest_sha256') not in (None, pin):
-                raise ValueError('expected_manifest_sha256 is not the manifest of this package; nothing was dispatched')
-            arguments['expected_manifest_sha256'] = pin
         binding = assignment.get('binding') or {}
         selfdescribing = name == 'acquire_selfdescription' or (name == 'acquire_classify' and arguments.get('transports') is not None)
         if selfdescribing:
@@ -3601,16 +3573,14 @@ class Controller:
         serial_binding = _is_serial_binding(binding)
         # A USB identity can also identify a serial adapter, but an explicit descriptor request never opens its port.
         serial_tool = name in ('acquire_serial_listen','acquire_flash') or (name == 'acquire_classify' and serial_binding and not selfdescribing)
-        model_tool = name in ('probe_run','interface_execute','emit_test_live') and not arguments.get('replay')
-        if classified or (model_tool and arguments.get('model_dir') is not None):
+        model_tool = name in ('probe_run','interface_execute') and not arguments.get('replay')
+        if model_tool and arguments.get('model_dir') is not None:
             # Before anything is read from the model: its channel, its effects or the grants they need.
-            _refuse_unknown_format(classified[0] if classified
-                                   else _model_json(Path(arguments['model_dir']) / 'model.json'))
+            _refuse_unknown_format(_model_json(Path(arguments['model_dir']) / 'model.json'))
         if name in ('acquire_serial_listen','acquire_flash') and not serial_binding:
             raise ValueError('No operator-owned serial binding for this stage')
         if serial_binding and (serial_tool or model_tool):
-            model_channel = ((classified[0].get('channel', {}) if classified else _model_channel(name, arguments))
-                             if model_tool else None)
+            model_channel = _model_channel(arguments) if model_tool else None
             granted = 'reset' in assignment['effects']
             state = self._binding_state(run['id'])
             # A USB identity may name a native USB device whose transport never opens a serial port.
@@ -3641,13 +3611,13 @@ class Controller:
             # The operator's bridge is the only bus a worker's acquisition walks, as the bound port is the only serial
             # endpoint: a worker's own bus_url is refused above.
             arguments['bus_url'] = binding['url']
-        connected = name in ('probe_run', 'interface_execute', 'emit_test_live') and not arguments.get('replay')
+        connected = name in ('probe_run', 'interface_execute') and not arguments.get('replay')
         if connected:
             if not assignment.get('binding'):
                 raise ValueError('No operator-owned device binding for this stage')
             arguments['binding'] = assignment['binding']
             arguments['allow_effects'] = assignment['effects']
-        effects=operation_effects(name,arguments,classified and classified[0]) if connected else set()
+        effects=operation_effects(arguments) if connected else set()
         if connected and records:
             # Device-first interpretation runs only operations declared read, whatever the run's grants (07-B7).
             from . import device_first

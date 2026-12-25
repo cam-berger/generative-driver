@@ -699,7 +699,7 @@ def prepared_workspace(root, front_end):
     """The interpret workspace `interpret_run` prepares for `front_end`, with what the tool returned."""
     from generative_driver.toolkit import call_tool
     prepared = call_tool("interpret_run", {"run_dir": str(root / ("run-" + front_end)), "front_end": front_end,
-                                           "inputs": {}, "mode": "prepare"})
+                                           "inputs": {}})
     if not prepared.get("ok"):
         raise AssertionError(prepared)
     return Path(prepared["workspace"]), prepared

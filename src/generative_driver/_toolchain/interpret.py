@@ -6,7 +6,7 @@ kept on the host. The configured runtime controls its tools; the default seal re
 and instructions to stay within supplied evidence. It does not establish OS filesystem or network
 isolation. The agent writes the model for host collection and validation.
 """
-import collections, gzip, hashlib, json, os, re, shlex, shutil, tempfile
+import hashlib, json, os, shutil, tempfile
 from pathlib import Path
 
 from . import core
@@ -25,25 +25,6 @@ RESERVED = {"BRIEF.md", "INTERFACE_MODEL.md", "INPUT_HASHES.json", "validate.py"
 # defects.json is the control file the retry loop writes; a change to it is reported, never counted as tampering.
 CONTROL = {"defects.json"}
 SEAL_SCHEMA = "interpret-input-seal/1"
-SEAL_KINDS = {
-    "instruction": "sealed by instruction, not by tool restriction: the agent's tools, shell and file access "
-                   "were not limited, so the host seal shows only that the supplied inputs are byte-unchanged, "
-                   "not what the agent read, ran or reached elsewhere",
-    "enforced": "sealed by a boundary the harness enforced (tool restriction or sandbox): the host seal shows "
-                "that the supplied inputs are byte-unchanged; the boundary itself is the harness's claim and is "
-                "not checked here"}
-AGENT_SEAL = ("sealed by the Claude CLI tool allow-list: the agent had file tools and the listed commands only, "
-              "and file tools can still read any path; no OS sandbox")
-DEVICE_TERMS = ("usb", "ioreg", "system_profiler", "/dev/", "serial", "pyusb", "pyocd", "openocd", "probe-rs",
-                "esptool", "pyftdi")
-BENIGN_DEVICES = re.compile(r"/dev/(?:null|stdin|stdout|stderr|tty|fd/\d+)\b")
-NETWORK_COMMAND = re.compile(r"https?://|\b(?:curl|wget|ssh|scp|sftp|telnet|ncat|nmap|ping|ftp)\b|"
-                             r"\bpip3? install\b|\bgit (?:clone|fetch|pull)\b|\bnpm install\b|\bbrew\b")
-PATH_TOKEN = re.compile(r"(?<![\w.:/~$@%+\\-])((?:~|\$HOME|\$\{HOME\})?/[^\s'\"`;|&<>(){}\[\],]+)")
-INJECTED_TEXT = re.compile(r"Contents of (\S+?\.md) \(")
-# Text the agent wrote or searched for is data, not a location it touched.
-DATA_FIELDS = {"Write": {"content"}, "Edit": {"old_string", "new_string"}, "MultiEdit": {"edits"},
-               "NotebookEdit": {"new_source"}, "Grep": {"pattern"}}
 
 
 def _engine():
@@ -109,53 +90,6 @@ def _input_name(name):
     if name in RESERVED or parts[0] in RESERVED:
         return f"input name {name!r} is reserved for the workspace kit"
     return None
-
-
-def _agent(ws, prompt, allowed, timeout=7200, model=None):
-    """One sealed Claude Code session in `ws`. Returns the transcript events and a cost summary."""
-    cmd = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
-           "--permission-mode", "default", "--allowedTools", *allowed,
-           "--disallowedTools", "WebFetch", "WebSearch", "Task", "NotebookEdit"]
-    if model:
-        cmd[3:3] = ["--model", model]
-    rc, out, err = core.sh(cmd, cwd=ws, timeout=timeout)
-    events, cost = [], {}
-    for line in out.splitlines():
-        try:
-            ev = json.loads(line)
-        except Exception:
-            continue
-        if not isinstance(ev, dict):
-            continue
-        events.append(ev)
-        if ev.get("type") == "result":
-            cost = {"wall_s": round(ev.get("duration_ms", 0) / 1000.0, 1),
-                    "turns": ev.get("num_turns"), "usd": ev.get("total_cost_usd"),
-                    "tokens_in": (ev.get("usage") or {}).get("input_tokens"),
-                    "tokens_out": (ev.get("usage") or {}).get("output_tokens"),
-                    "is_error": ev.get("is_error")}
-    return rc, events, cost, err
-
-
-def _tool_uses(events):
-    """(event, tool name, input) for every tool_use block, in transcript order."""
-    for ev in events:
-        message = ev.get("message") if isinstance(ev, dict) else None
-        content = message.get("content") if isinstance(message, dict) else None
-        for blk in content if isinstance(content, list) else []:
-            if isinstance(blk, dict) and blk.get("type") == "tool_use":
-                inp = blk.get("input")
-                yield ev, str(blk.get("name")), inp if isinstance(inp, dict) else {}
-
-
-def _actions(events):
-    """The agent's actions, as a list a person can read: which tool, on what."""
-    acts = []
-    for _ev, name, inp in _tool_uses(events):
-        what = inp.get("file_path") or inp.get("pattern") or inp.get("command") or inp.get("url") or ""
-        extra = f" pages={inp['pages']}" if inp.get("pages") else ""
-        acts.append(f"{name}: {str(what)[:90]}{extra}")
-    return acts
 
 
 @core.tool("model_validate")
@@ -240,18 +174,16 @@ def behaviour_status(model_dir, **_):
     return {"ok": True, "behaviour": ledger, "defects": checked["defects"]}
 
 
-def _refusal(front_end, mode):
+def _refusal(front_end):
     if (not isinstance(front_end, str) or not front_end or front_end.startswith(".")
             or any(s in front_end for s in ("/", "\\", os.sep, "\x00"))):
         return f"front_end must be a skill name, not a path: {front_end!r}"
     if front_end not in FRONT_ENDS:
         return f"unknown front_end {front_end!r}; one of {sorted(FRONT_ENDS)}"
-    if mode not in ("agent", "prepare"):
-        return f"mode must be 'agent' or 'prepare', not {mode!r}"
     return None
 
 
-def _prompt(ws, mode):
+def _prompt(ws):
     """The agent's instructions. Generic by construction: the workspace path is the only variable in them."""
     where = f"Read {os.path.join(ws, 'BRIEF.md')}"
     check = ("Set the process working directory to this workspace and use the configured Python 3.11+ "
@@ -293,9 +225,8 @@ def _prompt(ws, mode):
 
 
 @core.tool("interpret_run")
-def interpret_run(run_dir, front_end, inputs, attempt=1, defects=None,
-                  budget_min=120, model=None, mode="agent", workspace_root=None, **_):
-    """Seal a workspace, run the front-end's skill in it as its own agent, and return the model it wrote.
+def interpret_run(run_dir, front_end, inputs, attempt=1, defects=None, workspace_root=None, **_):
+    """Seal a workspace for a front end's skill and return it with the prompt for the agent the caller starts in it.
 
     `front_end` is interpret-interface or interpret-selfdescribing. Each writes an executable interface model
     and gets the shared runtime with validate.py and qualify.py. `inputs` maps a relative name in the workspace
@@ -307,12 +238,8 @@ def interpret_run(run_dir, front_end, inputs, attempt=1, defects=None,
     neither. Every input is hashed into INPUT_HASHES.json and into a host seal the agent is not shown,
     runs/<run>/interpret/attempt<N>.seal.json; the prepare event logs the same hashes. An attempt is sealed
     once: a prepared attempt or a non-empty workspace is refused.
-
-    mode 'agent' runs the sealed agent itself with the Claude CLI and collects what it wrote. mode 'prepare'
-    only seals the workspace and hands back the workspace path and the prompt, for a caller whose own harness
-    spawns the agent; the caller then calls interpret_collect. Use 'prepare' when the CLI cannot authenticate.
     """
-    refused = _refusal(front_end, mode)
+    refused = _refusal(front_end)
     attempt = _attempt_no(attempt)
     run = core.resolve_run(run_dir)
     host = Path(run, "interpret")
@@ -375,8 +302,8 @@ def interpret_run(run_dir, front_end, inputs, attempt=1, defects=None,
         dirs_exist_ok=True, ignore=shutil.ignore_patterns("tests", "__pycache__", "*.pyc"))
     sealed = _tree(ws)
     (ws / "INPUT_HASHES.json").write_text(json.dumps(sealed, indent=1), encoding="utf-8")
-    prompt = _prompt(ws, mode)
-    seal = {"schema": SEAL_SCHEMA, "front_end": front_end, "attempt": attempt, "mode": mode,
+    prompt = _prompt(ws)
+    seal = {"schema": SEAL_SCHEMA, "front_end": front_end, "attempt": attempt,
             "workspace": str(ws), "outside_run": bool(workspace_root), "schema_document": model_doc,
             "files": sealed, "input_hashes_sha256": core.sha256(ws / "INPUT_HASHES.json"),
             "prompt": prompt, "sealed_at": core.now()}
@@ -393,32 +320,9 @@ def interpret_run(run_dir, front_end, inputs, attempt=1, defects=None,
     base = {"workspace": str(ws), "model_dir": core.label(record), "front_end": front_end,
             "attempt": attempt, "seal": str(seal_path), "seal_sha256": files[_label(seal_path)],
             "schema_document": model_doc}
-    if mode == "prepare":
-        return {"ok": True, "mode": "prepare", **base, "prompt_for_agent": prompt, "sealed_inputs": sorted(sealed),
-                "next": "keep seal_sha256 outside the agent's reach, spawn one agent with prompt_for_agent, then call "
-                        "interpret_collect with this run_dir, attempt and expected_seal_sha256", "_files": files}
-    allowed = ["Read", "Write", "Edit", "Glob", "Grep", "Bash(python3 validate.py:*)",
-               "Bash(python3 qualify.py:*)", "Bash(python3 behaviour_check.py:*)",
-               "Bash(python3 image_map_check.py:*)"]
-    rc, events, cost, err = _agent(ws, prompt, allowed, timeout=int(budget_min) * 60, model=model)
-    kept = host / f"attempt{attempt}.transcript.json"  # beside the seal, so it is not counted as agent output
-    kept.write_text(json.dumps(events), encoding="utf-8")
-    files[_label(kept)] = core.sha256(kept)
-    acts = _actions(events)
-    for a in acts:
-        core.log_event(run, "agent_action", {"attempt": attempt}, {"action": a}, actor=f"{front_end}#{attempt}")
-    try:
-        delivered = _deliver(run, attempt, seal)
-    except (OSError, ValueError) as exc:
-        delivered = {"ok": False, "reason": str(exc)}
-    files.update(delivered.pop("_files", {}))
-    ok = delivered.pop("ok")
-    audit = _audit(events, ws, prompt)
-    note = _isolation_note(AGENT_SEAL, audit)
-    return {**base, "ok": ok, **delivered, "agent": cost, "actions": len(acts), "sealed_inputs": len(sealed),
-            "seal_kind": "tool_allowlist", "isolation_note": note, "transcript_audit": audit,
-            "_exit": 0 if ok else 1,
-            "_notes": [note] + ([] if ok else [f"agent exit {rc}: {(err or '')[-200:]}"]), "_files": files}
+    return {"ok": True, **base, "prompt_for_agent": prompt, "sealed_inputs": sorted(sealed),
+            "next": "keep seal_sha256 outside the agent's reach, spawn one agent with prompt_for_agent, then call "
+                    "interpret_collect with this run_dir, attempt and expected_seal_sha256", "_files": files}
 
 
 def _read_seal(raw):
@@ -430,27 +334,6 @@ def _read_seal(raw):
             and isinstance(seal.get("input_hashes_sha256"), str)):
         raise ValueError("host seal is malformed")
     return seal
-
-
-def _logged_seal(run, key):
-    """The seal's hash as its prepare event logged it: the earliest successful interpret_run event that names the
-    seal, so a line appended later cannot replace it. None when no such event exists. The log is a plain file the
-    host writes; a caller-held expected_seal_sha256 is the stronger check."""
-    try:
-        with open(core.log_path(run), encoding="utf-8") as fh:
-            for line in fh:
-                try:
-                    ev = json.loads(line)
-                except ValueError:
-                    continue
-                if not (isinstance(ev, dict) and ev.get("tool") == "interpret_run" and ev.get("exit") == 0):
-                    continue
-                files = ev.get("files")
-                if isinstance(files, dict) and isinstance(files.get(key), str):
-                    return files[key]
-    except OSError:
-        return None
-    return None
 
 
 def _freeze(ws, record, now, keep):
@@ -583,233 +466,38 @@ def _deliver(run, attempt, seal):
     return out
 
 
-def _strings(value):
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for v in value.values():
-            yield from _strings(v)
-    elif isinstance(value, list):
-        for v in value:
-            yield from _strings(v)
-
-
-def _expand(token):
-    token = token.rstrip(".,:;!?")
-    for prefix in ("${HOME}", "$HOME", "~"):
-        if token.startswith(prefix + "/"):
-            return os.path.expanduser("~") + token[len(prefix):]
-    return token
-
-
-def _user_text(ev):
-    """The text of a user turn, or None for a turn that carries tool results."""
-    message = ev.get("message") if ev.get("type") == "user" else None
-    content = message.get("content") if isinstance(message, dict) else None
-    if isinstance(content, str):
-        return content
-    if not isinstance(content, list) or any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
-        return None
-    return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
-
-
-def _injected(events):
-    """Files the harness put into the agent's context before it acted: instructions (CLAUDE.md, memory),
-    attached files and skills, and any 'Contents of <file>' reminder."""
-    found, seen = [], set()
-
-    def add(path, kind):
-        if isinstance(path, str) and path and path not in seen:
-            seen.add(path)
-            found.append({"path": path, "kind": kind})
-    for ev in events:
-        att = ev.get("attachment")
-        if isinstance(att, dict):
-            kind = str(att.get("type"))
-            for f in att.get("files") or [] if kind == "instructions" or "memory" in kind.lower() else []:
-                if isinstance(f, dict):
-                    add(f.get("path"), f"{kind}:{f.get('type')}" if f.get("type") else kind)
-            if kind in ("file", "directory", "pdf_reference", "compact_file_reference") or "memory" in kind.lower():
-                for key in ("path", "filename", "filePath"):
-                    add(att.get(key), kind)
-            for s in att.get("skills") or [] if kind == "invoked_skills" else []:
-                if isinstance(s, dict):
-                    add(s.get("path"), "skill")
-            for text in _strings([att.get("rendered"), att.get("systemPrompt")]):
-                for path in INJECTED_TEXT.findall(text):
-                    add(path, "reminder")
-        text = _user_text(ev)
-        for path in INJECTED_TEXT.findall(text or ""):
-            add(path, "reminder")
-    return found
-
-
-def _audit(events, ws, prompt=None):
-    """What a transcript shows the agent asked its tools to do. Every tool input is searched in full; text the
-    agent wrote or searched for is data, not a location. This shows what was asked for, not what the tools could
-    have reached."""
-    calls, outside, network, device, shell_outside, delegated, seen = (
-        collections.Counter(), [], [], [], [], [], set())
-    for ev, name, inp in _tool_uses(events):
-        calls[name] += 1
-        cwd = ev.get("cwd") if isinstance(ev.get("cwd"), str) else None
-        texts = list(_strings({k: v for k, v in inp.items() if k not in DATA_FIELDS.get(name, ())}))
-        paths = sorted({_expand(m) for t in texts for m in PATH_TOKEN.findall(t)} - {""})
-        inside = [p for p in paths if _under(p, ws)]
-        for p in paths:
-            if p in inside or BENIGN_DEVICES.fullmatch(p):
-                continue
-            if (name, p) not in seen:
-                seen.add((name, p))
-                outside.append({"tool": name, "path": p})
-            if name != "Bash" and _canon(p).startswith("/dev/"):  # a shell command is judged whole below
-                device.append({"tool": name, "input": p, "terms": ["/dev/"]})
-        pattern = str(inp.get("pattern", ""))
-        if (name in ("Grep", "Glob") and not inp.get("path") and cwd and not _under(cwd, ws)
-                and not (name == "Glob" and pattern.startswith(("/", "~")))):
-            outside.append({"tool": name, "path": cwd, "why": "no path given: it searched the harness's working directory"})
-        if name == "Bash":
-            command = str(inp.get("command", ""))
-            terms = [t for t in DEVICE_TERMS if t in BENIGN_DEVICES.sub("", command.lower())]
-            if terms:
-                device.append({"tool": name, "input": command[:2000], "terms": terms})
-            if NETWORK_COMMAND.search(command):
-                network.append({"tool": name, "input": command[:2000]})
-            if not inside and cwd and not _under(cwd, ws):
-                shell_outside.append({"command": command[:2000], "cwd": cwd})
-        if name in ("WebFetch", "WebSearch") or name.startswith("mcp__"):
-            network.append({"tool": name, "input": json.dumps(inp, default=str)[:300]})
-        if name in ("Task", "Agent"):
-            delegated.append({"tool": name, "input": json.dumps(inp, default=str)[:300]})
-    first = next((t for t in map(_user_text, events) if t is not None), None)
-    delivered = extra = None
-    if prompt and first is not None:
-        p, u = " ".join(prompt.split()), " ".join(first.split())
-        delivered = p in u
-        extra = " ".join(u.replace(p, " ", 1).split())[:1000] if delivered else None
-    return {"tool_calls": dict(sorted(calls.items())), "outside_workspace_paths": outside,
-            "shell_outside_workspace": shell_outside, "network_tools_used": network,
-            "device_access_suspects": device, "delegated": delegated, "injected_context": _injected(events),
-            "harness_cwd": sorted({ev["cwd"] for ev in events if isinstance(ev.get("cwd"), str)}),
-            "prompt_delivered": delivered, "prompt_extra": extra or None}
-
-
-def _read_transcript(transcript, ws, prompt):
-    """Parse a JSONL transcript, gzip-compressed when it ends in .gz. An audit that parsed nothing is an error, and
-    one that skipped lines says so: zero findings from lines never read are not a clean audit."""
-    path = Path(os.path.expanduser(str(transcript)))
-    path = path if path.is_absolute() else Path(core.BENCH, path)
-    events, unparsed, lines = [], 0, 0
-    opener = gzip.open if path.suffix == ".gz" else open
-    try:
-        with opener(path, "rt", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                if not line.strip():
-                    continue
-                lines += 1
-                try:
-                    ev = json.loads(line)
-                except ValueError:
-                    ev = None
-                if isinstance(ev, dict):
-                    events.append(ev)
-                else:
-                    unparsed += 1
-    except (OSError, EOFError) as exc:
-        return {"transcript": str(path), "error": f"{type(exc).__name__}: {exc}"}, []
-    head = {"transcript": str(path), "sha256": core.sha256(path), "events": len(events), "lines": lines,
-            "unparsed_lines": unparsed, "complete": bool(events) and not unparsed}
-    if not events:
-        return {**head, "error": f"no transcript event could be parsed from {lines} nonblank lines; nothing was audited"}, []
-    return {**head, **_audit(events, ws, prompt)}, events
-
-
-def _isolation_note(base, audit):
-    if audit is None:
-        return base + "; no transcript was audited, so what the agent did outside the workspace is unknown"
-    if audit.get("error"):
-        return base + f"; the transcript could not be read ({audit['error']})"
-    counts = (f"{sum(audit['tool_calls'].values())} tool calls, {len(audit['outside_workspace_paths'])} paths "
-              f"outside the workspace, {len(audit['shell_outside_workspace'])} shell commands run outside it, "
-              f"{len(audit['network_tools_used'])} network uses, {len(audit['device_access_suspects'])} "
-              f"device-access suspects, {len(audit['delegated'])} delegations")
-    injected = [i["path"] for i in audit["injected_context"]]
-    return (base + "; transcript audited: " + counts
-            + (f"; {audit['unparsed_lines']} of {audit['lines']} transcript lines could not be parsed, so the audit is "
-               f"incomplete" if audit.get("unparsed_lines") else "")
-            + (f"; context the harness injected: {', '.join(injected)}" if injected else "")
-            + ("; the prepared prompt does not appear verbatim in the transcript"
-               if audit.get("prompt_delivered") is False else "")
-            + (f"; the first message carried {len(audit['prompt_extra'])} characters beyond the prepared prompt"
-               if audit.get("prompt_extra") else "")
-            + ". The audit shows what the agent asked its tools for, not what they could reach")
-
-
 @core.tool("interpret_collect")
-def interpret_collect(run_dir, attempt=1, agent_summary=None, seal_kind="instruction", transcript=None,
-                      expected_seal_sha256=None, **_):
-    """Take delivery of a model an externally spawned agent wrote into a prepared workspace.
+def interpret_collect(run_dir, expected_seal_sha256, attempt=1, **_):
+    """Take delivery of a model an agent wrote into a prepared workspace.
 
-    Verifies the workspace against the host seal written at prepare time, not against the workspace's own
-    INPUT_HASHES.json alone, which the agent could rewrite, and the host seal against `expected_seal_sha256`,
-    the seal_sha256 that prepare returned and the caller kept. Without that pin the seal is checked against the
-    earliest successful prepare event that logged it, and refused when no such event exists; the log is a plain
-    file, so the pin is the stronger check. When the workspace lies outside the run, copies what the agent wrote
-    into runs/<run>/interpret/attempt<N>/ once. The model's structural validation and a qualification the host
-    re-runs offline over the frozen model and replies are reported beside ok, with the agent's own qualification
-    result as a claim: ok means the seal held, the outputs were frozen and a model is present, not that the
-    model is right.
+    Verifies the host seal against `expected_seal_sha256`, the seal_sha256 that prepare returned and the caller kept,
+    and the workspace against that seal, not against the workspace's own INPUT_HASHES.json, which the agent could
+    rewrite. When the workspace lies outside the run, copies what the agent wrote into runs/<run>/interpret/attempt<N>/
+    once. The model's structural validation and a qualification the host re-runs offline over the frozen model and
+    replies are reported beside ok, with the agent's own qualification result as a claim: ok means the seal held, the
+    outputs were frozen and a model is present, not that the model is right.
 
-    `seal_kind` says how the agent was bounded: 'instruction' (a spawned agent told to stay inside) or
-    'enforced' (a harness that restricted its tools or sandboxed it). `transcript` is the agent's Claude Code
-    transcript (JSONL); when given, every tool call becomes an agent_action event and the calls are audited for
-    paths outside the workspace, network use, device access and injected context. Nothing here can prove what
-    an instruction-sealed agent did not do.
+    The seal is by instruction: the agent's tools, shell and file access were not limited, so it shows only that the
+    supplied inputs are byte-unchanged, not what the agent read, ran or reached elsewhere.
     """
-    if seal_kind not in SEAL_KINDS:
-        return {"ok": False, "reason": f"seal_kind must be one of {sorted(SEAL_KINDS)}", "_exit": 1}
     attempt = _attempt_no(attempt)
     run = core.resolve_run(run_dir)
     seal_path = Path(run, "interpret", f"attempt{attempt}.seal.json")
-    base = {"attempt": attempt, "seal_kind": seal_kind}
+    base = {"attempt": attempt}
     if not seal_path.is_file() or seal_path.is_symlink():
-        return {**base, "ok": False, "reason": f"attempt not prepared: no host seal interpret/{seal_path.name}",
-                "isolation_note": _isolation_note(SEAL_KINDS[seal_kind], None), "_exit": 1}
+        return {**base, "ok": False, "reason": f"attempt not prepared: no host seal interpret/{seal_path.name}", "_exit": 1}
     raw = seal_path.read_bytes()
     try:
         seal = _read_seal(raw)
     except ValueError as exc:
         return {**base, "ok": False, "reason": f"host seal unreadable: {exc}", "_exit": 1}
-    actual, logged = hashlib.sha256(raw).hexdigest(), _logged_seal(run, _label(seal_path))
-    if expected_seal_sha256 is not None and expected_seal_sha256 != actual:
+    if expected_seal_sha256 != hashlib.sha256(raw).hexdigest():
         return {**base, "ok": False, "reason": "host seal differs from the expected_seal_sha256 prepare returned",
                 "_exit": 1}
-    if expected_seal_sha256 is None and logged is None:
-        return {**base, "ok": False, "reason": "no successful prepare event logged this host seal; pass the "
-                "seal_sha256 prepare returned as expected_seal_sha256", "_exit": 1}
-    if expected_seal_sha256 is None and logged != actual:
-        return {**base, "ok": False, "reason": "host seal differs from the hash its prepare event logged",
-                "_exit": 1}
-    base["seal_pinned"] = expected_seal_sha256 is not None
-    files, audit = {}, None
-    if transcript:
-        audit, events = _read_transcript(transcript, seal["workspace"], seal.get("prompt"))
-        if audit.get("sha256"):
-            files[_label(audit["transcript"])] = audit["sha256"]
-        for a in _actions(events):
-            core.log_event(run, "agent_action", {"attempt": attempt}, {"action": a},
-                           actor=f"{seal.get('front_end', 'interpret')}#{attempt}")
     try:
         delivered = _deliver(run, attempt, seal)
     except (OSError, ValueError) as exc:
         delivered = {"ok": False, "reason": str(exc)}
-    files.update(delivered.pop("_files", {}))
-    ok = delivered.pop("ok")
-    note = _isolation_note(SEAL_KINDS[seal_kind], audit)
-    if agent_summary:
-        core.log_event(run, "agent_report", {"attempt": attempt}, {"summary": str(agent_summary)[:1500]},
-                       actor=f"interpret#{attempt}")
-    return {**base, "ok": ok, **delivered, "seal_logged": logged == actual, "isolation_note": note,
-            **({"transcript_audit": audit} if audit is not None else {}),
-            "_exit": 0 if ok else 1,
-            "_notes": [note] + ([delivered["reason"]] if delivered.get("reason") else []), "_files": files}
+    files, ok = delivered.pop("_files", {}), delivered.pop("ok")
+    return {**base, "ok": ok, **delivered, "_exit": 0 if ok else 1,
+            "_notes": [delivered["reason"]] if delivered.get("reason") else [], "_files": files}

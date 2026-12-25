@@ -2543,7 +2543,7 @@ class Controller:
                                     'addresses in NOTES.md.'}, indent=1), encoding='utf-8')
                 inputs['REPAIR_CONTEXT.json'] = str(context)
             prepared = call_tool('interpret_run',{'run_dir':str(tool_run),'front_end':'interpret-interface','inputs':inputs,
-                **({'defects':defects} if defects else {}),'mode':'prepare','workspace_root':tempfile.mkdtemp(prefix='gd-candidate-')})
+                **({'defects':defects} if defects else {}),'workspace_root':tempfile.mkdtemp(prefix='gd-candidate-')})
             if not prepared.get('ok'):
                 return {'skip':'Could not prepare a sealed interpretation workspace: '+
                         str(prepared.get('reason',prepared.get('error','unknown preparation error')))}
@@ -2970,8 +2970,7 @@ class Controller:
             if not prepared:
                 return handed([], [{'name':'sealed_model_collection','passed':False,'reason':'No pinned interpretation preparation record'}])
             result = self._check_tool(call_tool, run_dir.name, stage, 'interpret_collect', {
-                'run_dir':prepared['run_dir'],'expected_seal_sha256':prepared['expected_seal_sha256'],
-                'seal_kind':'instruction'})
+                'run_dir':prepared['run_dir'],'expected_seal_sha256':prepared['expected_seal_sha256']})
             reason = result.get('reason') or result.get('error')
             if not result.get('ok') and re.search(r'(?i)seal|changed|differ', str(result.get('reason') or '')):
                 return changed('Sealed interpretation evidence changed or is unverifiable: ' + str(reason))

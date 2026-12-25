@@ -209,8 +209,7 @@ class StageInputTests(StageCase):
         shutil.rmtree(arguments['workspace_root'], ignore_errors=True)
         self.assertEqual(arguments['inputs']['image.bin'], self.firmware['path'])
         self.assertEqual(Path(arguments['inputs']['image.bin']).read_bytes(), b'supplied firmware')
-        self.assertEqual((arguments['mode'], arguments['front_end'], arguments['attempt']),
-                         ('prepare', 'interpret-interface', 1))
+        self.assertEqual((arguments['front_end'], arguments['attempt']), ('interpret-interface', 1))
         self.assertEqual(prepared['work_dir'], str(self.root / 'sealed'))
         self.assertIn(str(self.root / 'sealed' / 'image.bin'), prepared['inputs'])
 

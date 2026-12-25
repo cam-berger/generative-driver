@@ -26,7 +26,7 @@ _MODULE_TOOLS = {
 _DISPATCH = {name: module for module, names in _MODULE_TOOLS.items() for name in names}
 _PATH_ARGUMENTS = {"run_dir", "source_path", "model_dir", "probe", "probe_json", "package_dir", "image",
                    "workspace", "workspace_root", "ghidra_path", "java_home", "export_dir", "script_path",
-                   "transcript", "replies", "replay"}
+                   "replies", "replay"}
 # Path arguments of one tool only: any other tool ignores an argument of that name, as it always did.
 _TOOL_PATH_ARGUMENTS = {"acquire_document": {"inputs_dir"}}
 # What an input argument must name before its tool runs: the file that must be in the folder it names (None when the
@@ -65,8 +65,6 @@ def list_tools() -> list[dict]:
         required = schema.setdefault("required", [])
         if "run_dir" not in required:
             required.append("run_dir")
-        if item["name"] == "interpret_run":
-            schema["properties"]["mode"] = {"type": "string", "enum": ["prepare"], "default": "prepare"}
         result.append({"name": item["name"], "description": item["description"], "inputSchema": schema})
     return result
 
@@ -108,10 +106,6 @@ def call_tool(name: str, arguments: dict) -> dict:
             if not isinstance(inputs, dict) or any(not isinstance(value, str) or not Path(value).is_absolute()
                                                    for value in inputs.values()):
                 raise ValueError("inputs must map workspace names to absolute paths")
-        if name == "interpret_run":
-            if arguments.get("mode", "prepare") != "prepare":
-                raise ValueError("The configurator launches agents; interpret_run supports mode='prepare' only")
-            arguments["mode"] = "prepare"
         absent = [{"where": named.get(key, key), "what": what} for key, (holds, what) in _INPUTS.get(name, {}).items()
                   if isinstance(arguments.get(key), str)
                   and not (Path(arguments[key]) / holds if holds else Path(arguments[key])).is_file()]

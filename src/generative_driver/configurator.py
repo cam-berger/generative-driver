@@ -15,16 +15,16 @@ import math
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 
 from .setup import SUPPORTED_EXECUTORS
 from .agents import StageRequest, execute, reported_version
-from . import (debug_probe, device_answers, device_evidence, dispatch_outcome, dispatch_record, handoffs,
-               run_status, service_log, start_request, tool_process, verdict)
+from . import (debug_probe, device_answers, device_evidence, dispatch_record, handoffs, run_status, service_log,
+               stage_check, start_request, tool_process, verdict)
 from .service_log import LOG_NAME, ServiceLog
 # Other modules take `digest`, `IntegrityError` and `equivalence_label` from the configurator, so it keeps these names.
 from .device_access import DeviceAccess, SafetyError, binding_identity, is_serial_binding, lease_key
-from .emitted_package import (emit_builds, emit_check_failure, frozen_package, observed_packages, packaged_record,
-                              packages_of, recorded_live_probes, verified_by)
+from .emitted_package import packaged_record, packages_of
 from .integrity import IntegrityError, digest
 from .verdict_labels import equivalence_label, verdict_reason as _verdict_reason
 # The client interface defines the protocol's label, the rules of a posted verdict and the driver it must name. Other
@@ -250,6 +250,9 @@ class Controller:
         self._closing = False
         self.kit = tool_process.KitTools(self.store, self.home, self.log, for_service=for_service,
                                          cancel_of=self._cancel_of, closing=lambda: self._closing)
+        # What the run loop asks of a stage, with the store and the kit's tools bound once: a test replaces it on one
+        # controller and leaves the others alone.
+        self._check = partial(stage_check.check_stage, self.store, self.kit)
         # The record looks `db` and `event` up at each call: a replacement of either on the store takes effect.
         self.dispatch_record = dispatch_record.DispatchRecord(lambda: self.store.db(), self._lock,
                                                               lambda *event: self.store.event(*event))
@@ -1489,18 +1492,6 @@ class Controller:
                                      {key: record[key] for key in ('equivalent', 'basis', 'diff')}, db)
         return self.call('status', {'run_id': run_id})
 
-    def _device_lost(self, run_id, assignment):
-        """A stop for the operator when the supplied device failed this assignment's live calls: before a call (it was
-        refused, nothing was dispatched) or after one (its result stands)."""
-        with self.store.db() as db:
-            rows = db.execute("SELECT payload FROM events WHERE run_id=? AND kind='device.unavailable' ORDER BY seq", (run_id,)).fetchall()
-        lost = [event for event in (json.loads(row['payload']) for row in rows) if event.get('assignment_id') == assignment['id']]
-        if not lost:
-            return None
-        first = lost[0]
-        return {'stop': {'category': 'operator', 'reason': 'Device control lost after a dispatched call: ' + first['reason']
-                         if first['phase'] == 'after' else first['reason'] + '; nothing was dispatched'}}
-
     def _device_call(self, run, assignment, name, arguments, device, invoke, *, condition_id=None,
                      expected_session_id=None):
         """One live call on the supplied device: the instrument reading before it, the call inside the device's window,
@@ -1544,197 +1535,6 @@ class Controller:
         if not offers_readings(spec.get('device')):
             return result, False
         return {**result, 'before_observation': before, **({'observation': after} if after else {})}, False
-
-    def _check(self, spec, stage, run_dir, workspace, report, accepted, assignment):
-        if spec.get('device'):
-            # Truth-free observation of a supplied run: the stage package's evidence and notes, and for probe and
-            # ground the configurator's own device evidence and diff. No evaluator runs and nothing is graded.
-            from .supplied.stages import observe_stage, stage_options
-            options = stage_options(spec)
-            lost = self._device_lost(run_dir.name, assignment)
-            if lost:
-                return lost
-            device = {}
-            mine = []
-            if stage in ('probe', 'ground'):
-                mine = self.store.finished(run_dir.name, assignment)
-                device = device_evidence.observe_device(self.kit, stage, assignment, mine, accepted,
-                                                        run_dir, workspace)
-                if device.get('stop'):
-                    return device
-            options.update(assignment_id=assignment['id'], observed_records=device.get('artifacts', []))
-            if stage == 'emit':
-                # The packages it saw emit_package build in this assignment, by the hash it recorded when the tool
-                # returned: the only bytes the emit of a supplied run may hand on. With them, the live probe records
-                # of the run, against which the emit check says how it verified one.
-                options.update(emit_builds=emit_builds(self.store.finished(run_dir.name, assignment)),
-                               live_probes=recorded_live_probes(self.store.finished(run_dir.name)))
-            checked = observe_stage(stage, run_dir, workspace, report, accepted, options,
-                                    firmware=spec['firmware'], mission=spec['mission'])
-            if checked.get('stop') or not device:
-                return checked
-            from .supplied.instrument_evidence import discrepancies
-            device['device_diff'].extend(discrepancies(spec['mission'], assignment, mine))
-            checks, notes = [*checked['checks'], *device['checks']], checked.get('notes') or {}
-            return {**checked, 'artifacts': list(dict.fromkeys([*checked['artifacts'], *device['artifacts']])),
-                    'checks': checks, 'notes': {'checks': checks, 'records': device['records'], **device['notes'],
-                                                'dropped_artifacts': [*notes.get('dropped_artifacts', []), *device['dropped']]},
-                    **({'device_diff': device['device_diff']} if device['device_diff'] else {})}
-        # Generic checks use only run evidence. Failures become notes and the stage hands off what was
-        # observed; only a recorded or observed hash that changed stops the run.
-        def handed(selected, checks, dropped=(), scope='Observed tool outputs and executable artifact contracts; '
-                   'physical meaning requires independent ground evidence', diff=None, records=(), notes=None):
-            return {'ok':True,'artifacts':list(dict.fromkeys(selected)),'checks':checks,
-                    'notes':{'checks':checks,'dropped_artifacts':list(dropped),'records':list(records),**(notes or {})},
-                    'validation_scope':scope, **({'device_diff':diff} if diff else {})}
-        def changed(reason):
-            return {'stop':{'category':'integrity','reason':reason}}
-        if stage == 'interpret':
-            # A model that exists behind an intact seal is handed off whether or not it validates; its validation
-            # is a note. Only a changed or unverifiable seal stops.
-            from .toolkit import call_tool
-            prepared = assignment.get('collection')
-            if not prepared:
-                return handed([], [{'name':'sealed_model_collection','passed':False,'reason':'No pinned interpretation preparation record'}])
-            result = self.kit.check(call_tool, run_dir.name, stage, 'interpret_collect', {
-                'run_dir':prepared['run_dir'],'expected_seal_sha256':prepared['expected_seal_sha256']})
-            reason = result.get('reason') or result.get('error')
-            if not result.get('ok') and re.search(r'(?i)seal|changed|differ', str(result.get('reason') or '')):
-                return changed('Sealed interpretation evidence changed or is unverifiable: ' + str(reason))
-            model = Path(prepared['model_dir'])
-            intact = bool(result.get('ok') or result.get('sealed_inputs_unchanged') is True)
-            present = intact and (model / 'model.json').is_file()
-            validation = self.kit.check(call_tool, run_dir.name, stage, 'model_validate',
-                                        {'run_dir':str(workspace/'checks'),'model_dir':str(model)}) if present else {}
-            return handed([str(model)] if present else [], [
-                {'name':'sealed_model_collection','passed':bool(result.get('ok')),**({} if result.get('ok') else {'reason':reason})},
-                {'name':'executable_model_contract','passed':bool(validation.get('ok')),
-                 **({'defects':validation['defects']} if validation.get('defects') else {}),
-                 **({'reason':validation['error']} if validation.get('unfinished') else {}),
-                 **({} if present else {'reason':'No model.json to validate'})}],
-                scope='Sealed-input integrity and executable model contract; meaning requires probe and independent ground evidence',
-                diff=device_evidence.absent_model() if intact and not present else None)
-        report = report if isinstance(report, dict) else {}
-        paths, dropped, named = [], [], []
-        for artifact in report.get('artifacts') if isinstance(report.get('artifacts'), list) else []:
-            # Worker artifacts are claims: the configurator hashes the bytes itself and drops mismatches.
-            raw = artifact.get('path') if isinstance(artifact, dict) else None
-            if not isinstance(raw, str):
-                continue
-            path = Path(raw) if Path(raw).is_absolute() else workspace / raw
-            if not path.resolve().is_relative_to(workspace):
-                dropped.append({'path':raw,'reason':'Reported artifact is outside the assigned workspace'})
-                continue
-            if stage == 'emit':
-                # An emit report names which package it means; the configurator's own record supplies its hash.
-                named.append(path.resolve())
-                continue
-            try:
-                observed_hash = digest(path)
-            except (OSError, ValueError) as error:
-                dropped.append({'path':raw,'reason':'Reported artifact is unreadable: '+str(error)})
-                continue
-            if observed_hash != artifact.get('sha256'):
-                dropped.append({'path':raw,'reason':'Worker artifact hash disagrees with observed bytes'})
-                continue
-            paths.append(path.resolve())
-        with self.store.db() as db:
-            rows = db.execute("SELECT payload FROM events WHERE run_id=? AND kind='tool.finished' ORDER BY seq", (run_dir.name,)).fetchall()
-        mine = [event for event in (json.loads(row['payload']) for row in rows) if event.get('assignment_id') == assignment['id']]
-        observed = [event for event in mine if event.get('ok')]
-        def unchanged(raw, expected):
-            path = Path(raw).resolve()
-            try:
-                return path.is_relative_to(workspace) and digest(path) == expected
-            except (OSError, ValueError):
-                return False
-        checks, selected = [], []
-        def check(name, reason, **evidence):
-            checks.append({'name':name,'passed':bool(selected),**({'evidence':selected} if selected else {'reason':reason}),**evidence})
-        if stage == 'acquire':
-            calls = [e for e in observed if e['name'].startswith('acquire_') and e.get('result',{}).get('available')]
-            for call in calls:
-                for raw, expected in call.get('artifacts',{}).items():
-                    if not unchanged(raw, expected):
-                        return changed('Observed acquisition artifact changed after the tool returned')
-                    selected.append(str(Path(raw).resolve()))
-            check('observed_acquisition_hashes', 'No observed acquisition with verifiable output artifacts',
-                  **({} if selected else {'unobserved':[str(p) for p in paths]}))
-        elif stage in ('probe', 'ground'):
-            device = device_evidence.observe_device(self.kit, stage, assignment, mine, accepted, run_dir, workspace)
-            if device.get('stop'):
-                return device
-            return handed(device['artifacts'], device['checks'], [*dropped, *device['dropped']], diff=device['device_diff'],
-                          records=device['records'], notes=device['notes'], **({} if stage == 'probe' else {'scope': 'Observed device tests of the '
-                          'model and their differences from it; physical meaning rests on operator observations where given'}))
-        elif stage == 'emit':
-            from .toolkit import call_tool
-            # A package is bytes the configurator observed, as probe records are: those of a package_dir an
-            # emit_package of this assignment built, hashed when the tool returned, or of a package an emit_check of
-            # this assignment was given, hashed before dispatch. The report may name which (a copy of those bytes
-            # elsewhere in the workspace too); without a named package the newest emit_package build is taken. A
-            # worker's claimed hash is never used.
-            built = emit_builds(observed)
-            given = ({(e.get('argument_sha256') or {}).get('package_dir') for e in mine if e['name'] == 'emit_check'}
-                     | set(built.values())) - {None}
-            candidates, unobserved, gone = observed_packages(
-                named, built, given, 'not built by emit_package or given to emit_check through the configurator')
-            dropped += gone
-            live_probes = recorded_live_probes(self.store.finished(run_dir.name))
-            verified, rejected = [], []
-            for package in candidates:
-                # The check's own records go outside the worker's workspace, so nothing the worker leaves there can
-                # make the configurator's check fail for the host.
-                result = self.kit.check(call_tool, run_dir.name, stage, 'emit_check',
-                                        {'package_dir':str(package),'run_dir':str(run_dir/'checks'/assignment['id'])})
-                # Decision D1: budget exhaustion stops for the operator; timeout, a process ending without a result,
-                # or a host fault stops for the host (resumable); MemoryError rejects the package.
-                unfinished = result.get('unfinished')
-                if unfinished in ('budget', 'cancelled', 'shutdown'):
-                    return {'stop': {'category': 'operator', 'reason': str(result.get('error'))}}
-                if unfinished == 'timeout' or (unfinished == 'raised' and (
-                        result.get('unfinished_kind') == tool_process._EXITED
-                        or (result.get('unfinished_kind') and dispatch_outcome.read('emit_check', {
-                            'ok': False, 'error': str(result['unfinished_kind']) + ': ' + str(result.get('error')),
-                            '_exit': 1}).host_fault))):
-                    raise RuntimeError('emit_check could not run on this host for ' + package.name + ': '
-                                       + str(result.get('error')))
-                if not unfinished and dispatch_outcome.read('emit_check', result).host_fault:
-                    # The host could not run the check, which says nothing about the package: stop for the host
-                    # (resumable) rather than reject the package.
-                    raise RuntimeError('emit_check could not run on this host for ' + package.name + ': '
-                                       + str(result.get('error')))
-                replayed=result.get('replay_status')=='passed'
-                if result.get('ok') and result.get('_exit',0)==0 and result.get('integrity_ok') and replayed:
-                    selected.append(str(package))
-                    verified.append(verified_by(package, result, live_probes))
-                else:
-                    why = emit_check_failure(result)
-                    rejected.append({'package': package.name, 'reason': why})
-                    dropped.append({'path': str(package), 'reason': 'emit_check did not pass: ' + why})
-            check('package_integrity_and_replay', 'No independently checked emitted package', candidates=len(candidates),
-                  **({'verified_by': verified} if verified else {}), **({'rejected': rejected} if rejected else {}),
-                  **({'not_handed_off': unobserved} if unobserved else {}))
-        elif stage == 'reuse':
-            # This attempt's live operations, judged by the final verdict's rule for the package it received.
-            package = next(({'path':raw,'sha256':sha} for raw, sha in (assignment.get('inputs') or {}).items()
-                            if (Path(raw) / 'manifest.json').is_file()), None)
-            with self.store.db() as db:
-                started = [{**json.loads(row['payload']), 'dispatch_id': str(row['seq'])} for row in db.execute(
-                    "SELECT seq,payload FROM events WHERE run_id=? AND kind='tool.started' ORDER BY seq", (run_dir.name,))]
-            operations, live = verdict.fresh_reuse(
-                frozen_package(package) if package else None, mine,
-                [e for e in started if e.get('assignment_id') == assignment['id']], spec.get('effects'),
-                verdict.why_unreachable(assignment.get('binding'), self.store.binding_state(run_dir.name),
-                                        spec.get('effects')))
-            executed = operations['passed'] is True
-            selected = [str(p) for p in paths] if executed else []
-            checks.append({'name':'fresh_package_execution','passed':operations['passed'],
-                           'operations':operations['operations'],
-                           'basis':"The final verdict's rule for fresh reuse, over this attempt's live operations",
-                           **({'evidence':selected} if executed else
-                              {'reason':'; '.join(d['reason'] for d in live) or 'No live operation of the package'})})
-        return handed(selected, checks, dropped)
 
     def _accept(self, run_id, assignment, checked, run_dir, workspace, progress, notes=None, *, revise=None, recovery=None):
         """Accept what the stage observed, even nothing, with hashed notes. A revise (its reason) commits the

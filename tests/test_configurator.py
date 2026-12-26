@@ -2438,11 +2438,12 @@ class FinalVerdictTests(unittest.TestCase):
 
     def test_01_B3_the_verdict_and_the_emit_check_ask_the_reading_and_hold_no_copy(self):
         import inspect
-        from generative_driver import configurator
+        from generative_driver import configurator, emitted_package, stage_check, verdict
         from generative_driver.supplied import stages
-        for name in ('_live_outcome', '_answered', '_host_fault', '_toolchain_fault'):
-            with self.subTest(name):
-                self.assertFalse(hasattr(configurator, name), 'the configurator holds ' + name)
+        for module in (configurator, emitted_package, stage_check, verdict):
+            for name in ('_live_outcome', '_answered', '_host_fault', '_toolchain_fault'):
+                with self.subTest(name, module=module.__name__):
+                    self.assertFalse(hasattr(module, name), module.__name__ + ' holds ' + name)
         self.assertNotIn('_host_fault', inspect.getsource(stages._host))
         self.assertIn('dispatch_outcome', inspect.getsource(stages._host))
 

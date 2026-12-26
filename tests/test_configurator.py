@@ -2453,12 +2453,13 @@ class FinalVerdictTests(unittest.TestCase):
         import inspect
         import re
         import generative_driver
-        from generative_driver import configurator, device_access
+        from generative_driver import configurator, device_access, worker_gateway
         # The last two copies of the success test were in the gateway's finish and in the device access's.
-        for holder in (configurator.Controller._dispatch, device_access):
+        for holder in (worker_gateway, device_access):
             self.assertNotIn("get('available'", inspect.getsource(holder))
-        for name in ('_before_contact', '_declared_refusal'):
-            self.assertFalse(hasattr(configurator, name), 'the configurator holds ' + name)
+        for holder in (configurator, worker_gateway):
+            for name in ('_before_contact', '_declared_refusal'):
+                self.assertFalse(hasattr(holder, name), holder.__name__ + ' holds ' + name)
         for name in ('begin', 'finish'):
             self.assertFalse(hasattr(device_access.DeviceAccess, name), 'the device access holds ' + name)
         # Only the record's SQL names the pending effects and writes the flag of a run or a session.
@@ -3291,7 +3292,8 @@ class FinalVerdictTests(unittest.TestCase):
         """The runtime reads a model with its strict bounded reader, which accepts a UTF-8 byte-order mark (as
         PowerShell 5.1 writes) or UTF-16. The configurator's readers of a frozen package and of a dispatched model read
         the same bytes the same way, so such a model keeps its identity, functions, effects and channel."""
-        from generative_driver.configurator import _model_channel, digest, operation_effects
+        from generative_driver.configurator import digest
+        from generative_driver.worker_gateway import _model_channel, operation_effects
         from generative_driver.emitted_package import frozen_package
         model = thermometer_model()
         model['channel'] = {'type': 'uart', 'baudrate': 115200, 'resets_on_open': True}

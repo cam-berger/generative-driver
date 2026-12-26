@@ -302,8 +302,9 @@ class FailureEventEntryTests(ControllerCase):
         class Device:
             def observe(self):
                 raise DeviceUnavailable('scripted provider silence')
-        refused, undispatched = controller._device_call({'id': run['run_id']}, assignment, 'interface_execute', {},
-                                                        Device(), lambda: self.fail('the call was made'))
+        refused, undispatched = controller.device_access.device_call(
+            {'id': run['run_id']}, assignment, 'interface_execute', {}, Device(),
+            lambda: self.fail('the call was made'))
         self.assertEqual(refused['error']['code'], 'device_unavailable')
         # The call never started: the second value says so, and no field of the result does.
         self.assertIs(undispatched, True)

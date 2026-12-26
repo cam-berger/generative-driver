@@ -63,8 +63,8 @@ def _ungranted(package, grants):
 
 
 def why_unreachable(binding, state, grants):
-    """Why the gateway refused every connection to the run's device (`_dispatch`), or None when it may have opened one.
-    UNBOUND when the operator bound no device. For a serial `binding`, while the operator's `grants` (None when not
+    """Why the gateway (`worker_gateway`) refused every connection to the run's device, or None when it may have opened
+    one. UNBOUND when the operator bound no device. For a serial `binding`, while the operator's `grants` (None when not
     known) hold no reset, by the run's binding `state` as of fresh reuse (`RunStore.binding_state`): UNREACHABLE when
     the run observed the device resetting on open; otherwise, when no listen succeeded, UNHEARD if one failed outside
     the worker's own arguments and UNLISTENED if no worker tried. Only UNLISTENED is the candidate pipeline's omission:
@@ -304,9 +304,7 @@ def own_verdict(store, log, run_id):
     probes among the run's events."""
     from interface_runtime.package import verify_package
     try:
-        with store.db() as db:
-            accepted = [json.loads(row['payload']) for row in db.execute(
-                'SELECT payload FROM handoffs WHERE run_id=? ORDER BY created', (run_id,))]
+        accepted = store.accepted(run_id)
         emits = [handoff for handoff in accepted if handoff['stage'] == 'emit']
         for handoff in emits:
             handoff['checks'] = [{'verified_by': [REPLAYED], **check} for check in handoff['checks']]

@@ -309,6 +309,50 @@ class DeviceAccess:
                           'message': completed['error_message'], 'fault': 'host'}}
             return result
 
+    def device_call(self, run, assignment, name, arguments, device, invoke, *, condition_id=None,
+                    expected_session_id=None):
+        """One live call on the supplied device: the instrument reading before it, the call inside the device's window,
+        the reading after it. A provider that fails before the call refuses it (nothing reached the device, so nothing
+        is uncertain); one that fails after the call leaves the call's own result to reconcile. Either is recorded and
+        stops the stage for the operator. The caller holds the run's operation lock (every tool call does), so one live
+        call at a time is inside the window and its readings are its own. A device that offers no readings is still
+        observed, since that refuses a call when its provider fails, but neither its result nor the journal holds
+        them.
+
+        The result comes with a second value that says whether the call never started. Only then did the configurator
+        write the result itself, and only that value says so: no field of a result does."""
+        from .device_client import DeviceUnavailable, offers_readings, reading
+        started, result, before, after, lost = False, None, None, None, None
+        try:
+            if condition_id is not None:
+                device.select_condition(condition_id, expected_session_id)
+            before = reading(device.observe())
+            with device.window():
+                started = True
+                result = invoke()
+            after = reading(device.observe())
+        except DeviceUnavailable as error:
+            if started and result is None:
+                raise  # The call's own outcome is unknown: its effect stays uncertain.
+            self.owner.log.error(error, tool=name, run_id=run['id'], stage=assignment['stage'])
+            lost = ('after' if started else 'before', str(error))
+        if lost:
+            self.owner.store.event(run['id'], 'device.unavailable', {
+                'stage': assignment['stage'], 'assignment_id': assignment['id'], 'name': name, 'phase': lost[0],
+                'reason': lost[1]})
+        if not started:
+            item = {'schema': 'interface-result/1', 'ok': False, 'transport_open_attempted': False, 'outputs': {},
+                    'units': {}, 'transcript': [], 'error': {'fault': 'operator', 'code': 'device_unavailable',
+                    'message': 'The device provider is unavailable; nothing was dispatched: ' + lost[1]}}
+            return ({'ok': False, 'results': [item], 'error': item['error']} if name == 'probe_run' else item), True
+        spec = json.loads(run['spec'])
+        from .supplied.stages import record_call
+        record_call(self.owner.home / 'runs' / run['id'], assignment['stage'], name, arguments, result, before, after,
+                    {'assignment_id': assignment['id'], 'device': spec.get('device')})
+        if not offers_readings(spec.get('device')):
+            return result, False
+        return {**result, 'before_observation': before, **({'observation': after} if after else {})}, False
+
     def worker_tool(self, method, params, run, assignment, marker=None):
         """Generated tool Adapter joins the run's existing lease and independent observer."""
         from interface_runtime.catalog import render_mcp
@@ -377,7 +421,7 @@ class DeviceAccess:
         undispatched = False
         if spec.get('device'):
             from .device_client import open_device
-            result, undispatched = self.owner._device_call(run, assignment, 'package_execute',
+            result, undispatched = self.device_call(run, assignment, 'package_execute',
                 {'package_dir': str(package), 'operation': operation, 'parameters': arguments, 'mcp': proof},
                 open_device(spec['device']), invoke, expected_session_id=(progress.get('device') or {}).get('session_id'))
         else:

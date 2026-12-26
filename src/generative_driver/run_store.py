@@ -160,6 +160,14 @@ class RunStore:
             raise ValueError('Run was created under the earlier gated protocol; start a new run')
         return progress
 
+    def accepted(self, run_id, db=None):
+        """The handoffs the run has accepted, in the order it accepted them."""
+        if db is None:
+            with self.db() as own:
+                return self.accepted(run_id, own)
+        return [json.loads(row['payload']) for row in
+                db.execute('SELECT payload FROM handoffs WHERE run_id=? ORDER BY created', (run_id,))]
+
     def finished(self, run_id, assignment=None):
         """The configurator's tool.finished records of one assignment, or of the whole run without one, in order."""
         with self.db() as db:

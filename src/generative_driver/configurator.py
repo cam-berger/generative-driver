@@ -16,10 +16,10 @@ import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-from .setup import SUPPORTED_EXECUTORS, resolve_executor
+from .setup import SUPPORTED_EXECUTORS
 from .agents import StageRequest, execute, reported_version
 from . import (debug_probe, device_answers, device_evidence, dispatch_outcome, dispatch_record, handoffs,
-               run_status, service_log, tool_process, verdict)
+               run_status, service_log, start_request, tool_process, verdict)
 from .service_log import LOG_NAME, ServiceLog
 # Other modules take `digest`, `IntegrityError` and `equivalence_label` from the configurator, so it keeps these names.
 from .device_access import DeviceAccess, SafetyError, binding_identity, is_serial_binding, lease_key
@@ -66,38 +66,6 @@ GROUND_OBJECTIVE = ('Test the meanings the interpreted model gives the device: u
 
 # A run on a supplied device is observed without truth: it completes awaiting its client's verdict after the run.
 PENDING = 'Frozen driver awaits independent evaluation'
-# The keys with which an earlier version started a run on a benchmark case. `start` takes none of them.
-CASE_KEYS = ('case', 'case_options', 'case_pin', 'admission', 'public_inputs')
-# The three things a client supplies for a run on its own device, which come together.
-SUPPLIED_RUN = ('device', 'firmware', 'mission')
-# The largest client record a run carries, in bytes as the service encodes it.
-CLIENT_RECORD_BYTES = 262144
-EARLIER_CASE_RUN = 'This run was started on a benchmark case by an earlier version; start a new run'
-
-
-def _earlier_case_run(spec):
-    """Whether an earlier version started the stored run of `spec` on a benchmark case. The service knows no case,
-    so such a run is neither resumed nor graded."""
-    return bool(spec.get('case'))
-
-
-def validate_scoped_approval(spec):
-    scope=spec.get('scoped_tool_approval')
-    if scope is None:
-        return
-    if scope=='bound-device':
-        if not spec.get('binding'):
-            raise ValueError('Bound-device approval requires an explicit operator binding')
-        binding_identity(spec['binding'])
-        if not spec.get('effects'):
-            raise ValueError('Bound-device approval requires nonempty operator effect grants')
-        return
-    if scope!='emulator':
-        raise ValueError('Unsupported scoped_tool_approval')
-    if not spec.get('device'):
-        raise ValueError('Emulator approval requires a supplied device')
-    if 'binding' in spec:
-        raise ValueError('Emulator tool approval cannot authorize an operator-supplied device binding')
 
 
 class _RuntimeAsked:
@@ -136,102 +104,6 @@ class _RuntimeAsked:
         self._stop.set()
         if self._thread is not None:
             self._thread.join()
-
-
-def _replay_config(params, config):
-    """A replay replays a saved candidate on a supplied device only: never a run without one, which would replay it on
-    an operator's device. Its configuration names the candidate and the hash of its files."""
-    from .replay import candidate_config
-    if not params.get('device'):
-        raise ValueError('The replay executor runs on a supplied device only; this start names none')
-    return candidate_config(config)
-
-
-def _copy_candidate(config, run_dir):
-    """The run's own copy of the replay candidate, taken at start in its run directory: every stage replays these bytes,
-    whatever happens to the saved candidate since."""
-    target = Path(run_dir) / 'replay-candidate'
-    shutil.copytree(config['candidate'], target)
-    if digest(target) != config['candidate_sha256']:
-        shutil.rmtree(target, ignore_errors=True)
-        raise ValueError('The replay candidate changed while the run copied it: ' + config['candidate'])
-    return {**config, 'candidate': str(target)}
-
-
-def _verify_candidate(config):
-    """Every replay stage runs the run's copy of the candidate, whose hash the run recorded: a copy that changed or
-    cannot be read, before the stage's worker starts or by the time it returns, stops the run for integrity."""
-    try:
-        current = digest(Path(config['candidate']))
-    except (OSError, ValueError):
-        current = None
-    if current != config['candidate_sha256']:
-        raise IntegrityError('The replay candidate changed since the run recorded its hash: ' + config['candidate'])
-
-
-def _refuse_secrets(request):
-    """The configurator never holds a password, a password file, an emulator executable or a set's root: the client
-    does. The request's own keys are checked, since the run keeps all of the request as its spec."""
-    if any('password' in str(key).lower() or str(key).lower() in ('renode', 'set_root') for key in request):
-        raise ValueError('The configurator takes no password, password file, emulator executable or set root; the '
-                         'client holds them')
-
-
-def _client_record(params):
-    """Refuse a `client_record` that is not a JSON object within `CLIENT_RECORD_BYTES`. The service stores the record
-    and gives it back with `result`; it reads none of it."""
-    if 'client_record' not in params:
-        return
-    record = params['client_record']
-    if not isinstance(record, dict) or len(json_text(record).encode('utf-8')) > CLIENT_RECORD_BYTES:
-        raise ValueError('client_record must be a JSON object of at most ' + str(CLIENT_RECORD_BYTES) + ' bytes')
-
-
-def _firmware_sha256(firmware):
-    """The SHA-256 of the bytes of the supplied firmware's file, or None when there is no file to read."""
-    try:
-        return hashlib.sha256(Path(firmware['path']).read_bytes()).hexdigest()
-    except OSError:
-        return None
-
-
-def _supplied_device(params):
-    """The device record of a supplied run, from what its client sends: the session and the binding of the descriptor,
-    with no receipt yet. It refuses a start without the hash of the client's token, a descriptor, a firmware or a
-    mission with a fault, a firmware whose file is missing or hashes otherwise, and a device that runs another
-    firmware. The configurator admits nothing itself and holds no truth."""
-    from .client_interface import firmware_errors, mission_errors
-    from .device_client import descriptor_errors
-    token = params.get('evaluation_token_sha256')
-    if not isinstance(token, str) or not re.fullmatch('[0-9a-f]{64}', token):
-        raise ValueError('A run on a supplied device requires evaluation_token_sha256, the sha256 of the client\'s '
-                         'token')
-    device, firmware = params['device'], params['firmware']
-    errors = descriptor_errors(device)
-    if errors:
-        raise ValueError('Invalid device descriptor: ' + '; '.join(errors))
-    errors = firmware_errors(firmware)
-    found = None if errors else _firmware_sha256(firmware)
-    if not errors and found is None:
-        errors = ['no file at path']
-    if errors:
-        raise ValueError('Invalid firmware: ' + '; '.join(errors))
-    errors = mission_errors(params['mission'])
-    if errors:
-        raise ValueError('Invalid mission: ' + '; '.join(errors))
-    if found != firmware['sha256']:
-        raise IntegrityError('The supplied firmware\'s bytes do not hash to its sha256')
-    if device['firmware_sha256'] != firmware['sha256']:
-        raise IntegrityError('The supplied device runs another firmware than the one supplied')
-    binding_identity(device['binding'])
-    return {'session_id': device['session_id'], 'binding': dict(device['binding']), 'receipts': []}
-
-
-def _verify_firmware(spec):
-    """Hold a supplied run to the firmware it was started with: its file still has the hash the start gave. A run
-    without a supplied device has none to check."""
-    if spec.get('device') and _firmware_sha256(spec['firmware']) != spec['firmware']['sha256']:
-        raise IntegrityError('The supplied firmware changed after the run started')
 
 
 def _model_channel(arguments):
@@ -571,8 +443,9 @@ class Controller:
         if method in ('attach_device', 'resume') and self.store.row(run_id)['sealed']:
             # Before anything asks the device, so a stray resume cannot turn a fault into an integrity failure.
             raise ValueError('A sealed run does not resume or take a device: ' + run_id)
-        if method in ('attach_device', 'record_evaluation', 'resume') and _earlier_case_run(json.loads(row['spec'])):
-            raise ValueError(EARLIER_CASE_RUN)
+        if (method in ('attach_device', 'record_evaluation', 'resume')
+                and start_request.earlier_case_run(json.loads(row['spec']))):
+            raise ValueError(start_request.EARLIER_CASE_RUN)
         if method == 'attach_device':
             return self._attach_device(run_id, params)
         if method == 'record_evaluation':
@@ -617,7 +490,7 @@ class Controller:
                 finalizing = progress.get('next_stage') in ('finalize', None)
                 try:
                     with _integrity_checked():
-                        _verify_firmware(spec)
+                        start_request.verify_firmware(spec)
                         # Accepted artifacts, notes.json and the recorded inline notes are all re-hashed.
                         for handoff in self.call('result',{'run_id':run_id})['accepted_handoffs']:
                             handoffs.verify_handoff(handoff)
@@ -642,7 +515,7 @@ class Controller:
                         spec['budget_seconds']=budget
                 if params.get('scoped_tool_approval') is not None:
                     spec['scoped_tool_approval']=params['scoped_tool_approval']
-                    validate_scoped_approval(spec)
+                    start_request.validate_scoped_approval(spec)
                 if not finalizing and time.time() >= row['created'] + spec['budget_seconds']:
                     raise ValueError('Run budget exhausted; supply an explicitly approved larger budget or start a new run')
                 with self.store.db() as db:
@@ -667,10 +540,6 @@ class Controller:
             return self.call('status',{'run_id':run_id})
         raise ValueError('Unknown method: ' + str(method))
 
-    def _configured_executors(self):
-        path = self.home / 'config.json'
-        return json.loads(path.read_text(encoding='utf-8')).get('executors', {}) if path.is_file() else {}
-
     def start(self, params):
         """Start a run of `params`, or find the run an earlier `start` with the same `request_id` and inputs
         started. The run keeps the params as the request it was started with, which `result` gives back."""
@@ -689,53 +558,8 @@ class Controller:
             return self._start_new(params)
 
     def _start_new(self, params):
-        goal = params.get('goal')
-        if not isinstance(goal, str) or not goal.strip():
-            raise ValueError('start requires a nonempty goal')
-        for key in CASE_KEYS:
-            if key in params:
-                raise ValueError('start takes no ' + key
-                                 + '; a client supplies the device, the firmware and the mission')
-        _refuse_secrets(params)
-        for key in ('ghidra_home', 'java_home'):
-            value = params.get(key)
-            if value is not None and (not isinstance(value, str) or not Path(value).is_absolute()):
-                raise ValueError(key + ' must be an absolute path to the selected installation')
-        tables = self._vector_tables(params)
-        if tables is not None:
-            params = {**params, 'vector_tables': tables}
-        from .interpret_tasks import MODES
-        if params.get('interpretation') is not None and params['interpretation'] not in MODES:
-            raise ValueError('interpretation must be single or tasks: ' + repr(params['interpretation'])[:60])
-        executor = resolve_executor(params.get('executor'))
-        budget = params.get('budget_seconds', 10800)
-        if type(budget) not in (int, float) or not 0 < budget <= 7 * 86400:
-            raise ValueError('budget_seconds must be positive and no more than seven days')
-        effects = params.get('effects', ['read'])
-        if not isinstance(effects, list) or not set(effects) <= {'read', 'write', 'actuate', 'reset'}:
-            raise ValueError('effects must contain only read, write, actuate, reset')
-        lacking = [key for key in SUPPLIED_RUN if key not in params]
-        if 0 < len(lacking) < len(SUPPLIED_RUN):
-            raise ValueError('A supplied run needs a device, a firmware and a mission together; this start lacks '
-                             + ', '.join(lacking))
-        supplied = not lacking
-        refused = debug_probe.refusal(params.get('binding'), supplied, self.home)
-        if refused:
-            raise ValueError(refused)
-        _client_record(params)
-        # On a supplied run a given `executor_config` is the whole configuration: its client settled it, and what
-        # the operator configured since is not laid under it.
-        whole = supplied and 'executor_config' in params
-        config = {} if whole else self._configured_executors().get(executor, {})
-        config = {**config, **params.get('executor_config', {}), 'runtime': executor}
-        if executor == 'replay':
-            config = _replay_config(params, config)
-        # The spec keeps the request as it came beside what the service settled from it.
-        spec = {**params, 'executor': executor, 'executor_config': config, 'budget_seconds': budget, 'effects': effects,
-                '_submitted_intent': params}
-        debug_probe.settle(spec, self.home)
-        validate_scoped_approval(spec)
-        device = _supplied_device(spec) if supplied else None
+        spec, device = start_request.settled(params, self.home)
+        executor, config = spec['executor'], spec['executor_config']
         encoded = json_text(spec)
         with self._lock:
             if self._closing:
@@ -752,8 +576,8 @@ class Controller:
                     # Never fall back to whatever program of that name is on PATH: it may be something else entirely.
                     raise ValueError('codex is not configured. Run '
                                      '`generative-driver configure --executor codex --command <path>`.')
-                if supplied and executor == 'replay':
-                    config = spec['executor_config'] = _copy_candidate(config, self.home / 'runs' / run_id)
+                if device and executor == 'replay':
+                    config = spec['executor_config'] = start_request.copy_candidate(config, self.home / 'runs' / run_id)
                     encoded = json_text(spec)
                 self._claim_binding(spec.get('binding'),run_id,db)
                 self._claim_probe(spec, run_id, db)
@@ -764,8 +588,8 @@ class Controller:
                            (run_id, params.get('request_id'), encoded, 'queued', 'acquire', now, now))
                 db.execute('INSERT INTO progress VALUES(?,?)',(run_id,json_text({'revision':0,'next_stage':'acquire',
                     'repairs':0,'feedback':None,'protocol':PROTOCOL,**({'device':device} if device else {})})))
-                self.store.event(run_id, 'run.started',
-                                 {'goal': goal, 'executor': executor, 'budget_seconds': budget}, db)
+                self.store.event(run_id, 'run.started', {
+                    'goal': spec['goal'], 'executor': executor, 'budget_seconds': spec['budget_seconds']}, db)
             self._spawn(run_id)
         return {'ok': True, 'run_id': run_id, 'duplicate': False}
 
@@ -873,7 +697,7 @@ class Controller:
                 workspace = Path(prepared.get('work_dir', workspace)).resolve()
                 workspace.mkdir(parents=True, exist_ok=True)
                 if spec['executor'] == 'replay':
-                    _verify_candidate(spec['executor_config'])
+                    start_request.verify_candidate(spec['executor_config'])
                 input_hashes = {str(Path(p).resolve()): digest(p) for p in prepared.get('inputs', [])}
                 assignment = {'id': attempt, 'stage': stage, 'workspace': str(workspace), 'inputs': input_hashes,
                               'allowed_tools': prepared.get('allowed_tools', []), 'report_required': prepared.get('report_required', True),
@@ -975,7 +799,7 @@ class Controller:
                     if _runtime_stop(result) is None:
                         handoffs.verify_inputs(input_hashes)
                         if spec['executor'] == 'replay':
-                            _verify_candidate(spec['executor_config'])
+                            start_request.verify_candidate(spec['executor_config'])
                         with _integrity_checked():
                             if self.store.row(run_id)['uncertain']:
                                 from .device_recovery import reconcile
@@ -1240,7 +1064,7 @@ class Controller:
         return [models[0]['path']], ['No successful probe record of an interpreted model available']
 
     def _prepare(self, spec, stage, run_dir, workspace, accepted):
-        _verify_firmware(spec)
+        start_request.verify_firmware(spec)
         if spec.get('device'):
             from .supplied.stages import prepare_stage, stage_options
             prepared = prepare_stage(stage, run_dir, workspace, accepted, stage_options(spec),
@@ -1476,27 +1300,6 @@ class Controller:
             finished = {**named, 'status': result['status'], 'usage': result.get('usage')}
             self.store.event(run_id, 'task.finished', finished, db)
         return result
-
-    @staticmethod
-    def _vector_tables(params):
-        """The start's `vector_tables` as hexadecimal text, or None when it names none: the addresses of Cortex-M
-        vector tables the operator wants the kit analysis to seed as later programs of a raw image."""
-        named = params.get('vector_tables')
-        if named is None:
-            return None
-        if not isinstance(named, list):
-            raise ValueError('vector_tables must be a list of vector-table addresses')
-        tables = []
-        for entry in named:
-            try:
-                address = int(entry, 16) if isinstance(entry, str) else entry
-            except ValueError:
-                address = None
-            if type(address) is not int or not 0 <= address < 1 << 32 or address % 4:
-                raise ValueError('vector_tables holds a value that is not a 4-byte aligned 32-bit address: '
-                                 + repr(entry)[:60])
-            tables.append('0x%08x' % address)
-        return tables
 
     def _kit_analysis(self, spec, run_dir, image):
         """The run's kit analysis of its acquired `image` (`kit_analysis.prepare`), stopped at once by a cancel or a

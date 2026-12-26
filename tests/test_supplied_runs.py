@@ -1229,9 +1229,9 @@ class DeviceTests(ServiceCase):
         self.assertGreater(len(other.sent('status')), asked)
 
     def test_06_B11_a_run_an_earlier_version_started_on_a_case_is_neither_resumed_nor_graded(self):
-        from generative_driver import configurator
-        self.assertIs(configurator._earlier_case_run({'goal': 'x', 'case': 'a-case'}), True)
-        self.assertIs(configurator._earlier_case_run(self.supplied()), False)
+        from generative_driver import configurator, start_request
+        self.assertIs(start_request.earlier_case_run({'goal': 'x', 'case': 'a-case'}), True)
+        self.assertIs(start_request.earlier_case_run(self.supplied()), False)
         device = self.device()
         spec = {'goal': 'x', 'case': 'a-case', 'executor': 'codex', 'executor_config': {}, 'budget_seconds': 600,
                 'effects': ['read'], 'device': device.descriptor, 'evaluation_token_sha256': TOKEN_SHA256}
@@ -1280,7 +1280,7 @@ class ReplayAndApprovalTests(ServiceCase):
 
         def execute(request, config, cancel):
             raise AssertionError('a worker ran on a changed candidate')
-        with patch('generative_driver.configurator._copy_candidate',
+        with patch('generative_driver.start_request.copy_candidate',
                    lambda config, run_dir: {**config, 'candidate': str(self.root / 'withdrawn')}), \
                 patch('generative_driver.configurator.execute', execute):
             run = self.controller.call('start', {**self.supplied(), **replay})

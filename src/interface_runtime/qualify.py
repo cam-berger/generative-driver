@@ -25,12 +25,11 @@ from collections import deque
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from .engine import execute, validate_model, _encode, _lines
+from .engine import execute, validate_model, _encode
 from . import checks
 from .transports import TransportError, _Stream, _USB
 from . import transports as transport_module
 
-REPLIES_SCHEMA = 'interface-replies/1'
 REPLIES_SCHEMAS = ('interface-replies/1', 'interface-replies/2', 'interface-replies/3')
 RESULT_SCHEMA = 'interface-qualification/1'
 CHUNKS = (0, 1, 2, 7, 16, 32, 64)

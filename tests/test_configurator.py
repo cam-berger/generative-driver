@@ -3292,11 +3292,8 @@ class FinalVerdictTests(unittest.TestCase):
                 named = Path(directory) / 'named'; (named / 'driver').mkdir(parents=True)
                 (named / 'driver' / 'model.json').write_bytes(encoded(json.dumps(model)))
                 arguments = {'model_dir': str(named / 'driver'), 'operation': 'read_temperature'}
-                self.assertEqual(operation_effects('interface_execute', arguments), {'read'})
-                live_test = {'package_dir': str(named), 'operations': ['identify']}
-                self.assertEqual(operation_effects('emit_test_live', live_test), {'read'})
-                self.assertEqual(_model_channel('interface_execute', arguments)['resets_on_open'], True)
-                self.assertEqual(_model_channel('emit_test_live', {'package_dir': str(named)})['type'], 'uart')
+                self.assertEqual(operation_effects(arguments), {'read'})
+                self.assertEqual(_model_channel(arguments)['resets_on_open'], True)
 
     def test_a_run_stopped_at_finalize_resumes_to_its_verdict_without_budget_binding_or_assumed_effects(self):
         """Finalize only reads the configurator's records and contacts no device. A generic run that stopped there

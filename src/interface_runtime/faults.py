@@ -12,8 +12,6 @@ class Fault(str, Enum):
     MODEL = 'model'
 
 
-# Kept for callers of the former two-way classifier. New callers use classify_failure(result).
-LEGACY_TRANSPORT_CODES = frozenset({'binding', 'open', 'dependency', 'io', 'timeout', 'disconnect', 'closed'})
 MODEL_CODES = frozenset({'channel', 'invalid', 'unsupported', 'framing', 'length', 'limit',
                          'validation_error', 'execution_error', 'identity_unverified'})
 

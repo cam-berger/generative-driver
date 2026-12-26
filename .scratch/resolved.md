@@ -354,10 +354,10 @@ followed the order of the worker's probes, and not in the same way on the two pa
 
 ### generality-eval, after ticket 06: the record a package holds
 
-[PR 69](https://github.com/cam-berger/generative-driver/pull/69). A package holds one probe record, and the kit's
-verdict rests on it. Emit took the newest record on the operator's binding and the first of the newest probe or ground
-handoff on a supplied device, so the order in which a worker probed decided the verdict of a right and of a wrong driver
-alike, and in opposite ways on the two paths. The user chose the rule on 2026-12-24.
+[PR 69](https://github.com/cam-berger/generative-driver/pull/69), merged 2026-12-24 (`8b8de84`). A package holds one
+probe record, and the kit's verdict rests on it. Emit took the newest record on the operator's binding and the first of
+the newest probe or ground handoff on a supplied device, so the order in which a worker probed decided the verdict of a
+right and of a wrong driver alike, and in opposite ways on the two paths. The user chose the rule on 2026-12-24.
 
 - Both paths package the newest record of a function beyond the identity, and the newest of all only when no function
   was recorded (V10). `_packaged_record` chooses, and `_ran_function` says what a function is, there and in the verdict.
@@ -371,6 +371,29 @@ too, so on a physical device more runs end "equivalent", those of wrong drivers 
 the model's mistake, so the device agrees with every row. A check from outside the kit tells the two drivers apart. A
 package frozen before the change keeps the record it holds, so `stored_verdicts.py` can still count one as
 `identity alone`. The evidence is scripted runs, no model, emulator or device.
+
+### dead-code
+
+[PR 70](https://github.com/cam-berger/generative-driver/pull/70). On 2026-12-25 the user asked for a review of the
+codebase for simplification and readability, with the bitter lesson in mind, and chose the first two of its changes: to
+remove the code that nothing reaches, and then to split `configurator.py` by moving code. This entry is the first. What
+was removed is at `8b8de84`, and no run behaves differently without it.
+
+- Four tools with their schemas: `usage_record`, `usage_summary`, `bus_prepare` and `image_map_check`. No stage offered
+  them, the service did not call them and no guide named them. Interpret workers still run the script
+  `image_map_check.py` in their workspace.
+- The launch of a Claude CLI agent by `interpret_run` and the audit of its transcript by `interpret_collect`. The
+  toolkit already refused that mode, so `interpret_run` only seals a workspace now, and `interpret_collect` needs the
+  hash of the seal.
+- The gateway's reading of `driver/model.json` in the package a worker names to `emit_test_live`. No package has held
+  that file since [ADR 0010](../docs/adr/0010-a-package-is-data-in-one-format.md), and no stage offers the tool. The
+  tool itself stays, for the command line.
+- Helpers without a caller. One was a self-test of the checksum presets that nothing ran; it is a test now (D3).
+
+Two tests keep it so: a tool that no stage offers needs a stated use (D1), and the device tools a stage offers are the
+ones the gateway binds (D2).
+
+Left open: `capabilities.bind_task` has no caller in the kit, only in tests.
 
 ## Removed earlier
 

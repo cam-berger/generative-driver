@@ -55,9 +55,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `_toolchain/core.py:122`: the event log of the tool folder records every argument of a call; for
   `acquire_stm32_flash` that is the program's path and the probe's serial number, in a place a worker can read.
   (stm32-acquire)
-- `_toolchain/interface.py:21` imports `TRANSPORT_CODES` and never uses it, `fault_class` (`:27`) has no caller, and
-  `unknown_format` (`:48`) only passes on to `format_refusal`. `_toolchain/interpret.py:9` imports `shlex` without use.
-  (package-format)
+- `_toolchain/interface.py:42`: `unknown_format` only passes on to `format_refusal`. (package-format)
 - `_toolchain/interface.py:24`: `RUNTIME` is the folder of `interface_runtime`; `replay.py:22` defines another
   `RUNTIME`, the text `'replay'`, so one name stands for two unrelated things. (untangle)
 - `_toolchain/interface.py:450`, `_check_copy`: when the replay fails, `emit_check` returns before it compares
@@ -87,14 +85,8 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   other's whole run. (package-format)
 - `client_interface.py:16`: `device_errors` is `device_client.descriptor_errors` under a second name, and `help()`
   shows it as `descriptor_errors`, a name the interface does not offer. (untangle)
-- `configurator.py:41`: `STAGE_TOOLS['interpret']` is never read. The interpret branch returns its own
-  `allowed_tools`, `device_first.TOOLS` (`:2389`) or `[]` (`:2403`). (static-path-removal)
 - `configurator.py:184`: the form of `evaluation_token_sha256` is checked only for a run on a supplied device. A run
   without one keeps any value given under that key, unchecked. (untangle)
-- `configurator.py:270`, `:276`, `:287` and `:3417`: the gateway code for a worker's call of `emit_test_live`,
-  `_model_channel` and `operation_effects` still read a package's driver model, though no stage assigns
-  `emit_test_live` to a worker. The gateway trusts the tool by its name and reads its summary as a whole; whether the
-  tool can run code from a package's own folder was not checked. (package-format, dispatch-outcome)
 - `configurator.py:367` and `:799` and `device_recovery.py:109`: the reasons with which a stage stops for an uncertain
   effect still say "operator reconciliation". They are not the refusal of a dispatch, so the dispatch-outcome Run kept
   their texts. (dispatch-outcome)
@@ -131,10 +123,6 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `configurator.py:401`, `absent_model`: the context file of a repair that starts from an attempt with no model still
   speaks of correcting the latest candidate; the defect entry is what says the model is missing. A device-first
   interpretation that leaves no model reads the device again on its repair, read-only as before. (run-faults)
-- `configurator.py`: the gateway reads a package's manifest before it dispatches `emit_test_live`, and a folder with
-  no manifest lets a `FileNotFoundError` through to the caller and the log (`tests/test_service_log.py`, 04-B1, uses
-  it as its example of a full entry). The refusal of an absent input by its argument's name is the toolkit's and does
-  not reach it. (run-faults)
 - `daemon.py:122`: the service logs every refused request, so a client that polls `status` by a `request_id` that
   started no run adds one line to `daemon.log` per poll. (untangle)
 - `daemon.py:125`: a reply that cannot be written as JSON, such as a result that holds NaN, raises `ValueError`, which

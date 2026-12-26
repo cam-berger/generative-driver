@@ -9,11 +9,13 @@ import re
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from service_fixtures import IDLE_WORKER, STAMP, entries, entry, serve
+from stand_in_modules import stand_in_modules
 
 
 class ServiceCase(unittest.TestCase):
@@ -345,28 +347,30 @@ class FailureEventEntryTests(ControllerCase):
 
     def test_04_B1_a_refused_tool_call_gets_one_line_and_a_refusal_that_is_no_value_error_its_traceback(self):
         controller = self.controller()
-        with patch.dict('generative_driver.configurator.STAGE_TOOLS', {'acquire': ['emit_test_live']}):
-            run, assignment = self.assigned(controller)
-            request = {**run, 'assignment_id': assignment['id']}
-            with self.assertRaisesRegex(ValueError, 'Tool is not assigned to this worker'):
-                controller.call('tool', {**request, 'name': 'probe_run', 'arguments': {}})
-            # The package the worker names holds no manifest, which the gateway reads before it dispatches anything.
-            package = Path(assignment['workspace']) / 'package'
-            package.mkdir(parents=True)
-            with self.assertRaises(FileNotFoundError):
-                controller.call('tool', {**request, 'name': 'emit_test_live',
-                                         'arguments': {'package_dir': str(package)}})
+        from interface_runtime.transports import TransportError
+        # The host lists no serial port, so none has the bound identity. The gateway finds that before it dispatches
+        # anything.
+        no_ports = types.ModuleType('serial.tools.list_ports')
+        no_ports.comports = lambda: []
+        ports = {'serial': types.ModuleType('serial'), 'serial.tools': types.ModuleType('serial.tools'),
+                 'serial.tools.list_ports': no_ports}
+        run, assignment = self.assigned(controller, binding={'vendor_id': 0x1209, 'product_id': 0x7a01})
+        request = {**run, 'assignment_id': assignment['id']}
+        with self.assertRaisesRegex(ValueError, 'Tool is not assigned to this worker'):
+            controller.call('tool', {**request, 'name': 'probe_run', 'arguments': {}})
+        with stand_in_modules(ports), self.assertRaises(TransportError):
+            controller.call('tool', {**request, 'name': 'acquire_serial_listen', 'arguments': {}})
         refused = self.events(controller, run['run_id'], 'tool.refused')
-        self.assertEqual([event['name'] for event in refused], ['probe_run', 'emit_test_live'])
+        self.assertEqual([event['name'] for event in refused], ['probe_run', 'acquire_serial_listen'])
         line = entry(controller.home, 'run=' + run['run_id'], 'tool=probe_run')
         self.assertEqual(len(line.strip().splitlines()), 1, line)
         self.assertIn('method=tool', line)
         self.assertIn('stage=acquire', line)
         self.assertIn('ValueError: Tool is not assigned to this worker', line)
-        full = entry(controller.home, 'run=' + run['run_id'], 'tool=emit_test_live')
-        self.assertIn('FileNotFoundError', full.splitlines()[0])
+        full = entry(controller.home, 'run=' + run['run_id'], 'tool=acquire_serial_listen')
+        self.assertIn('TransportError', full.splitlines()[0])
         self.assertIn('Traceback (most recent call last):', full)
-        self.assertRegex(full, r'in read_json_hashed\n')
+        self.assertRegex(full, r'in resolve_serial_port\n')
 
 
 class ToolEntryTests(ControllerCase):

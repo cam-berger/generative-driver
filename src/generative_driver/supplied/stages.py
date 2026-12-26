@@ -342,7 +342,7 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
                                           answers=listed(accepted, state['revision'] - 1)))
         attempt = int(state.get('interpret_attempt', 0)) + 1
         prepared = call_tool('interpret_run', {'run_dir': str(Path(run_dir).resolve()/'supplied/tools'),
-            'front_end': 'interpret-interface', 'inputs': sources, 'mode': 'prepare', 'attempt': attempt,
+            'front_end': 'interpret-interface', 'inputs': sources, 'attempt': attempt,
             'workspace_root': tempfile.mkdtemp(prefix='gd-candidate-')})
         if not prepared.get('ok'):
             raise ValueError('Cannot prepare sealed interpretation')
@@ -423,7 +423,7 @@ def observe_stage(stage, run_dir, workspace, report, accepted=None, options=None
         prepared = state['interpret']
         tools = str(Path(run_dir).resolve()/'supplied/tools')
         result = call_tool('interpret_collect', {'run_dir': tools, 'attempt': state['interpret_attempt'],
-            'expected_seal_sha256': prepared['seal_sha256'], 'seal_kind': 'instruction'})
+            'expected_seal_sha256': prepared['seal_sha256']})
         reason = result.get('reason') or result.get('error')
         if result.get('sealed_inputs_unchanged') is False or (not result.get('ok') and re.search(r'(?i)seal|changed|differ', str(result.get('reason') or ''))):
             return {'stop': {'category': 'integrity', 'reason': 'Sealed interpretation inputs changed or are unverifiable: ' + str(reason)}}

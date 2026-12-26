@@ -100,14 +100,6 @@ def encode(algorithm, data, byteorder):
     return compute(algorithm, data).to_bytes(size, byteorder)
 
 
-def self_test():
-    """Every preset reproduces its catalogue check value; raises CheckError otherwise."""
-    for name, spec in PRESETS.items():
-        if compute(name, CHECK_INPUT) != spec["check"]:
-            raise CheckError(f"preset {name} does not reproduce its catalogue check value")
-    return True
-
-
 # ---------------------------------------------------------------- length-prefixed frames
 
 FRAME_FIELDS = ("mode", "sync_hex", "length", "max_bytes", "max_reads", "check", "end_hex")

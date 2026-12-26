@@ -131,6 +131,55 @@ def run(name, arguments, *, directory, stop, context):
         shutil.rmtree(exchange, ignore_errors=True)
 
 
+class KitTools:
+    """The kit tools the configurator runs for its runs. In the service (`for_service`) those of a generic run go into
+    child processes, each within its limits; every other call runs inline.
+
+    `cancel_of(run_id)` gives the event that cancels the run's thread, or None while it has none, and `closing()` says
+    whether the service is shutting down."""
+
+    def __init__(self, store, home, log, *, for_service, cancel_of, closing):
+        self.store, self.home, self.log, self.for_service = store, home, log, for_service
+        self.cancel_of, self.closing = cancel_of, closing
+
+    def limits(self, run_id, spec, created, expires):
+        """The limits of one kit tool the configurator runs for a run, in a child process: None for a controller built
+        outside the service and for a run on a supplied device, which run their tools inline with none. `expires` is
+        when the tool's `LIMIT_SECONDS` end, on the monotonic clock."""
+        if not self.for_service or spec.get('device'):
+            return None
+        cancel = self.cancel_of(run_id)
+        return Limits(expires=expires, budget_ends=created + spec['budget_seconds'],
+                      cancelled=lambda: cancel is not None and cancel.is_set(),
+                      closing=self.closing)
+
+    def call(self, call_tool, name, arguments, *, run_id, stage, limits):
+        """The result of a kit tool the configurator runs for a run: within `limits` in a child process, which raises
+        `Unfinished` when the tool is stopped or ends without a result, or inline with `call_tool` when there are
+        none."""
+        if limits is None:
+            return call_tool(name, arguments)
+        return run(name, arguments, directory=self.home / 'runs' / run_id / 'tool-calls', stop=limits.stop,
+                   context={'log': str(self.log.path), 'run_id': run_id, 'stage': stage})
+
+    def check(self, call_tool, run_id, stage, name, arguments):
+        """The result of a kit tool one of the configurator's own checks runs, within the limits of a gateway call
+        counted from now. A check the configurator stopped, or whose process ended without a result, gives a failed
+        result instead: its `error` names the tool and the cause and `unfinished` holds the reason, for the stage's
+        notes. It is a failed check, never a stop."""
+        limits = None
+        if self.for_service:
+            row = self.store.row(run_id)
+            limits = self.limits(run_id, json.loads(row['spec']), row['created'],
+                                 time.monotonic() + LIMIT_SECONDS)
+        try:
+            return self.call(call_tool, name, arguments, run_id=run_id, stage=stage, limits=limits)
+        except Unfinished as unfinished:
+            self.log.abandoned(unfinished, run_id=run_id, stage=stage, step='check')
+            return {'ok': False, '_exit': 1, 'error': str(unfinished), 'unfinished': unfinished.reason,
+                    **({'unfinished_kind': unfinished.kind} if unfinished.kind is not None else {})}
+
+
 def _stop(process):
     """Stop `process` and every process it started. On Windows the wrapper's job holds them all. On POSIX the group
     `_terminate` ends does not hold a process started in a session of its own, as the Ghidra helper starts its

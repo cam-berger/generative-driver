@@ -8,6 +8,7 @@ import json
 import math
 from pathlib import Path
 
+from ..device_evidence import ran_assigned_model
 from ..integrity import IntegrityError, digest
 from .capabilities import _parameter_value, validate_capabilities
 
@@ -67,7 +68,6 @@ def discrepancies(mission, assignment, events):
     identifies the promised quantity, never its expected value. A batch probe has only one after-reading, so only its
     last result can be compared. Missing or ambiguous evidence supplies no repair claim.
     """
-    from ..configurator import _ran_assigned_model
     stage = assignment.get('stage')
     tasks = {name: task for name, task in mission['tasks'].items() if 'sampling' in task}
     if not tasks or stage not in ('probe', 'ground'):
@@ -104,7 +104,7 @@ def discrepancies(mission, assignment, events):
     for event in events:
         result = event.get('result') or {}
         if (event.get('name') not in ('interface_execute', 'probe_run') or event.get('ok') is not True
-                or event.get('connected') is not True or not _ran_assigned_model(event, assignment)
+                or event.get('connected') is not True or not ran_assigned_model(event, assignment)
                 or result.get('evidence_kind', 'live') != 'live'):
             continue
         model_sha = event['argument_sha256']['model_dir']

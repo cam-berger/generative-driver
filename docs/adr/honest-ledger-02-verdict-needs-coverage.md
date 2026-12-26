@@ -3,7 +3,7 @@
 Status: needs-triage
 Blocked by: 01, ADR 0016 accepted
 
-Seams: configurator (`_self_evidence`, `_emitted_ledger`), client interface.
+Seams: configurator (`verdict.self_evidence`, `device_evidence.emitted_ledger`), client interface.
 
 ## What to build
 
@@ -23,7 +23,7 @@ Seams: configurator (`_self_evidence`, `_emitted_ledger`), client interface.
 
 - 2026-12-10, planning agent: ADR 0017 (Proposed) adds `outputs` and `outputs_unconfirmed` to `coverage`
   (`modbus-rtu` ticket 14). Neither changes `equivalent`.
-- 2026-12-24, build agent of `generality-eval` ticket 06: a graded run now records what `_self_evidence` says of it, so
+- 2026-12-24, build agent of `generality-eval` ticket 06: a graded run now records what `self_evidence` says of it, so
   this change reaches `own_verdict` too. `.scratch/generality-eval/experiment/stored_verdicts.py` asks the installed
   rule about every graded run a service holds. Run it on the same runs before and after this change: it then shows how
   many false claims the stricter rule removes, and how many correct drivers it stops calling equivalent.

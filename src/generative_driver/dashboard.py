@@ -12,7 +12,9 @@ import webbrowser
 from urllib.parse import urlsplit
 
 from .client import call, default_home
-from .configurator import STAGES, equivalence_label, stage_notes
+from .handoffs import stage_notes
+from .run_store import STAGES
+from .verdict_labels import equivalence_label
 
 
 def project_run(result, *, now=None, assignment_id=None):

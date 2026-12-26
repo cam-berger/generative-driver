@@ -19,7 +19,8 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from generative_driver.configurator import REPLAY_IDENTITY_ONLY, Controller
+from generative_driver.configurator import Controller
+from generative_driver.verdict import REPLAY_IDENTITY_ONLY, own_verdict
 
 GRADES = {True: 'equivalent', False: 'not equivalent', None: 'unknown'}
 CLAIMS = ('equivalent', 'not equivalent', 'identity alone', 'unscored', 'could not be asked')
@@ -69,13 +70,13 @@ def graded_runs(home):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         copied(home, folder)
         with contextlib.closing(Controller(folder)) as controller:
-            with controller._db() as db:
+            with controller.store.db() as db:
                 rows = db.execute('SELECT runs.id, spec, payload FROM runs '
                                   "JOIN verdicts ON verdicts.id = runs.id || ':final'").fetchall()
             for row in rows:
                 spec, posted = json.loads(row['spec']), json.loads(row['payload'])['equivalence']
                 if spec.get('device') and posted['basis'] == 'evaluator':
-                    own = controller._own_verdict(row['id'])
+                    own = own_verdict(controller.store, controller.log, row['id'])
                     yield claim(own), GRADES[posted['equivalent']], spec['firmware']['sha256']
 
 

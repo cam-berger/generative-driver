@@ -176,13 +176,13 @@ class MadeTests(KitAnalysisCase):
         self.assertIn('0x08020000', why)
 
     def test_02_P5_a_start_refuses_vector_tables_that_are_not_addresses(self):
-        from generative_driver.configurator import Controller as Configurator
+        from generative_driver.start_request import _vector_tables
         for bad in ('0x08010000', ['table'], [-4], [0x08010002], [True]):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'vector_tables'):
-                Configurator._vector_tables({'vector_tables': bad})
-        self.assertEqual(Configurator._vector_tables({'vector_tables': ['0x08010000', 0x08020000]}),
+                _vector_tables({'vector_tables': bad})
+        self.assertEqual(_vector_tables({'vector_tables': ['0x08010000', 0x08020000]}),
                          ['0x08010000', '0x08020000'])
-        self.assertIsNone(Configurator._vector_tables({}))
+        self.assertIsNone(_vector_tables({}))
 
     def test_06_B1_a_home_whose_path_has_a_space_still_gets_the_analysis(self):
         controller, run, ghidra, _ = self.start(cortex_m_image(), home='Application Support/home')

@@ -2,7 +2,7 @@
 
 Status: Proposed, 2026-12-04.
 
-A generic run's own verdict (`_self_evidence`, `configurator.py`) is `equivalent: true` when the one emitted package
+A generic run's own verdict (`self_evidence`, `verdict.py`) is `equivalent: true` when the one emitted package
 passes `emit_check` replay of live exchanges the configurator recorded, and those include one operation beyond
 identity. The behaviour ledger plays no part. A replay of recorded exchanges is deterministic, so almost every run
 that reaches emit with one live non-identity call passes. On real hardware, where no evaluator posts a verdict, this
@@ -52,7 +52,7 @@ Seams: configurator (ledger, verdict), client interface (verdict fields), dashbo
 - `behaviour_ledger.counts` reports `{listed, implemented, agreed, differed, not_tested}`. Rows ending
   `condition_not_met` or `condition_not_observed`, and rows whose condition is written `unobservable`, disappear into
   `not_tested`. Since PR 52 such rows can never fail, so a table that hides more looks no worse.
-- `_self_evidence` (`configurator.py`) is `equivalent: true` on a replay of recorded live exchanges that include one
+- `self_evidence` (`verdict.py`) is `equivalent: true` on a replay of recorded live exchanges that include one
   non-identity operation; the ledger is not consulted. See [ADR 0016](../../docs/adr/0016-the-verdict-says-what-was-tested.md).
 
 ### Interfaces

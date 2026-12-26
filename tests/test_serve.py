@@ -308,7 +308,7 @@ class ServingTests(ServeCase):
         package = self.package(writing_model())
         owner = Controller(self.home)
         self.addCleanup(owner.close)
-        execute, event = owner.device_access.execute, owner._event
+        execute, event = owner.device_access.execute, owner.store.event
 
         def arriving(params):
             arrived.set()
@@ -339,7 +339,7 @@ class ServingTests(ServeCase):
                         await writer.aclose()
                 async with ClientSession(reader, CaptureToolRequest()) as client:
                     await client.initialize()
-                    with owner._db() as db:
+                    with owner.store.db() as db:
                         [session] = [row['id'] for row in db.execute('SELECT id FROM device_sessions')]
                     # The session's queue is held, so the write waits in it.
                     lock = owner._operations.setdefault(session, threading.RLock())
@@ -364,7 +364,7 @@ class ServingTests(ServeCase):
                     return session
         with owner_ipc(owner), demonstration_device(state) as binding, contextlib.ExitStack() as stack, \
                 patch.object(owner.device_access, 'execute', side_effect=arriving), \
-                patch.object(owner, '_event', side_effect=observed):
+                patch.object(owner.store, 'event', side_effect=observed):
             session = asyncio.run(scenario(binding))
             self.assertEqual(state['writes'], 0, 'the cancelled call was sent later')
             saved = ManagedDriver(package, session, home=self.home).status('cancelled-write')
@@ -562,7 +562,7 @@ class ClosingTests(ServeCase):
         describe = owner.device_access.describe
 
         def sessions():
-            with owner._db() as db:
+            with owner.store.db() as db:
                 return {row['id']: row['status'] for row in db.execute('SELECT id,status FROM device_sessions')}
 
         def changed(params):

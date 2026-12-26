@@ -374,10 +374,10 @@ package frozen before the change keeps the record it holds, so `stored_verdicts.
 
 ### dead-code
 
-[PR 70](https://github.com/cam-berger/generative-driver/pull/70). On 2026-12-25 the user asked for a review of the
-codebase for simplification and readability, with the bitter lesson in mind, and chose the first two of its changes: to
-remove the code that nothing reaches, and then to split `configurator.py` by moving code. This entry is the first. What
-was removed is at `8b8de84`, and no run behaves differently without it.
+[PR 70](https://github.com/cam-berger/generative-driver/pull/70), merged 2026-12-26 (`b9c9e48`). On 2026-12-25 the user
+asked for a review of the codebase for simplification and readability, with the bitter lesson in mind, and chose the
+first two of its changes: to remove the code that nothing reaches, and then to split `configurator.py` by moving code.
+This entry is the first. What was removed is at `8b8de84`, and no run behaves differently without it.
 
 - Four tools with their schemas: `usage_record`, `usage_summary`, `bus_prepare` and `image_map_check`. No stage offered
   them, the service did not call them and no guide named them. Interpret workers still run the script
@@ -394,6 +394,50 @@ Two tests keep it so: a tool that no stage offers needs a stated use (D1), and t
 ones the gateway binds (D2).
 
 Left open: `capabilities.bind_task` has no caller in the kit, only in tests.
+
+### split-configurator
+
+[PR 71](https://github.com/cam-berger/generative-driver/pull/71), the second change the user chose on 2026-12-25 (see
+dead-code). `configurator.py` held 3,705 lines, and a reader of one rule about a run had to find it among all the
+others. The code is moved, not rewritten, and no run behaves differently. What is left in the file is the life of a run:
+its start, the loop over its stages, its stop and resume, and the requests of its clients. The rest stands in modules
+named for what they answer:
+
+| Module | What a reader finds there |
+|---|---|
+| `run_store.py` | What is recorded about a run, and how it is read and written |
+| `start_request.py` | What a start asks for, checked before anything of its run exists |
+| `stage_preparation.py` | What a stage's worker is given |
+| `worker_gateway.py` | What answers the worker's tool calls |
+| `stage_check.py` | What a finished stage hands on |
+| `device_evidence.py` | What the tool calls of a stage show about the device and the model |
+| `emitted_package.py` | Which packages an emit hands on, and what a package's bytes say of its driver |
+| `handoffs.py` | The notes on a handoff, and the check that nothing it handed on has changed |
+| `verdict.py` | The tool's own verdict on the driver |
+
+The kit tools the configurator runs for a run joined `tool_process.py` as `KitTools`, and what names a lease joined
+`device_access.py`. A rule is a function that is given the store and whatever else it asks; a class stands only where
+the service holds something as long as it runs. No module but the daemon takes a name from the configurator (S1); four
+did so from inside their functions before.
+
+A name that another module takes lost its leading underscore. What earlier entries call `_self_evidence`, `_judged`,
+`_verified_by` and `_packaged_record` are `verdict.self_evidence`, `verdict.of_run`, `emitted_package.verified_by` and
+`emitted_package.packaged_record`.
+
+Four things are more than a move or a new name. `_start_new` is cut in two where it begins to record the run. The
+handoffs a run accepted and the tool calls it started and finished are each read by one method of `RunStore`, where the
+query stood in several places or the client's `result` was asked. The hash that names a lease and the search for a run's
+cancel event each stood twice.
+
+Left open: five functions are as long as they were, since cutting them is no move: `Controller._run` (291 lines),
+`WorkerGateway._dispatch` (246), `Controller.call` (239), `stage_preparation.prepare` (215) and
+`stage_check.check_stage` (188). `DeviceAccess` and `device_recovery` still take the controller's lock, operations and
+closing flag from it.
+
+A test older than the split is corrected with it: in `tests/test_dashboard.py`,
+`test_reconnect_only_read_has_a_reply_deadline_without_retrying_the_owner` waited forever when a busy machine needed
+more than 50 ms to reach the owner, and so held the pull request's first run on Windows until its limit. It did not
+notice a client that asks twice either, and now does.
 
 ## Removed earlier
 

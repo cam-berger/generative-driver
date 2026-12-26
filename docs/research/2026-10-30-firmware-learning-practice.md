@@ -232,6 +232,6 @@ Repository
 [ttcn3]: https://www.etsi.org/deliver/etsi_es/201800_201899/20187301/04.16.01_60/es_20187301v041601p.pdf
 [ctx]: ../../CONTEXT.md
 [design]: ../design.md
-[tools]: ../../src/generative_driver/configurator.py
+[tools]: ../../src/generative_driver/stage_preparation.py
 [skill-if]: ../../src/generative_driver/resources/toolchain/skills/interpret-interface/SKILL.md
 [skill-bin]: https://github.com/cam-berger/generative-driver/blob/0f8a4e4c7dd93615f7f02320aac4a1dbe9753b5d/src/generative_driver/resources/toolchain/skills/interpret-firmware-binary/SKILL.md

@@ -67,7 +67,7 @@ class ToolsCase(unittest.TestCase):
                       'inputs': {path: digest(path) for path in prepared['inputs']}, 'binding': binding,
                       'effects': ['read'], 'allowed_tools': prepared['allowed_tools'],
                       'device_mcp': prepared['device_mcp']}
-        with owner._db() as db:
+        with owner.store.db() as db:
             db.execute('INSERT INTO runs(id,spec,status,stage,created,updated) VALUES(?,?,?,?,?,?)',
                        ('run', json.dumps(spec), 'running', 'reuse', time.time(), time.time()))
             db.execute('INSERT INTO assignments VALUES(?,?,?,?,?,?)',

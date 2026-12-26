@@ -165,7 +165,7 @@ class RunEntryTests(ControllerCase):
         self.assertIn('step=run', first)
         self.assertIn(status['reason'], first)
         self.assertIn('Traceback (most recent call last):', rest)
-        self.assertRegex(rest, r'File ".*configurator\.py", line \d+, in _prepare')
+        self.assertRegex(rest, r'File ".*stage_preparation\.py", line \d+, in prepare')
         self.assertEqual(rest.strip().splitlines()[-1], status['reason'])
 
     def test_04_B1_a_worker_that_cannot_be_launched_leaves_its_entry_with_the_run_and_stage(self):
@@ -207,10 +207,10 @@ class RunEntryTests(ControllerCase):
         written = entry(controller.home, 'method=resume', 'run=' + run['run_id'])
         self.assertIn('IntegrityError: ' + status['reason'], written.splitlines()[0])
         self.assertIn('Traceback (most recent call last):', written)
-        self.assertRegex(written, r'File ".*configurator\.py", line \d+, in _verify_inputs')
+        self.assertRegex(written, r'File ".*handoffs\.py", line \d+, in verify_inputs')
 
     def test_04_B1_a_resume_refused_for_a_lost_device_records_its_stop_with_one_full_entry(self):
-        from generative_driver.configurator import Controller, PROTOCOL
+        from generative_driver.configurator import PROTOCOL
         from generative_driver.device_client import DeviceUnavailable
         controller = self.controller()
         # A stopped run on a device its client supplied, as its saved rows hold it; nothing of it runs.
@@ -218,7 +218,7 @@ class RunEntryTests(ControllerCase):
                 'device': {'schema': 'device-descriptor/2'},
                 'firmware': {'path': str(self.root / 'firmware.bin'), 'sha256': '0' * 64},
                 'mission': {'tasks': {}, 'reuse_objective': 'x'}}
-        with controller._db() as db:
+        with controller.store.db() as db:
             db.execute('INSERT INTO runs(id,request_id,spec,status,stage,created,updated) VALUES(?,?,?,?,?,?,?)',
                        ('run-lost-device', None, json.dumps(spec), 'blocked', 'probe', time.time(), time.time()))
             db.execute('INSERT INTO progress VALUES(?,?)', ('run-lost-device', json.dumps(
@@ -227,7 +227,8 @@ class RunEntryTests(ControllerCase):
         controller.close()
         # The service runs in a thread of this test, so that the device's answer can be replaced.
         call = serve(self, controller.home)
-        with patch.object(Controller, '_device_ready', side_effect=DeviceUnavailable('The device provider is gone')):
+        with patch('generative_driver.stage_preparation.device_ready',
+                   side_effect=DeviceUnavailable('The device provider is gone')):
             reply = call('resume', {'run_id': 'run-lost-device'})
         self.assertEqual((reply['ok'], reply['error'], reply['reason']),
                          (False, 'ValueError', 'The device provider is gone; attach a verified device'))
@@ -244,7 +245,7 @@ class RunEntryTests(ControllerCase):
         controller = self.controller()
         # A run an earlier version left running, whose saved progress this version does not continue.
         spec = {'goal': 'x', 'executor': 'codex', 'executor_config': {}, 'budget_seconds': 600, 'effects': ['read']}
-        with controller._db() as db:
+        with controller.store.db() as db:
             db.execute('INSERT INTO runs(id,request_id,spec,status,stage,created,updated) VALUES(?,?,?,?,?,?,?)',
                        ('run-earlier', None, json.dumps(spec), 'running', 'probe', time.time(), time.time()))
             db.execute('INSERT INTO progress VALUES(?,?)', ('run-earlier', json.dumps({'maintenance_cycles': 1})))
@@ -258,7 +259,7 @@ class RunEntryTests(ControllerCase):
         self.assertIn('step=recover', written.splitlines()[0])
         self.assertIn('ValueError: ' + status['reason'], written.splitlines()[0])
         self.assertIn('Traceback (most recent call last):', written)
-        self.assertRegex(written, r'in _workflow_progress\n')
+        self.assertRegex(written, r'in progress\n')
 
 
 class FailureEventEntryTests(ControllerCase):
@@ -301,8 +302,9 @@ class FailureEventEntryTests(ControllerCase):
         class Device:
             def observe(self):
                 raise DeviceUnavailable('scripted provider silence')
-        refused, undispatched = controller._device_call({'id': run['run_id']}, assignment, 'interface_execute', {},
-                                                        Device(), lambda: self.fail('the call was made'))
+        refused, undispatched = controller.device_access.device_call(
+            {'id': run['run_id']}, assignment, 'interface_execute', {}, Device(),
+            lambda: self.fail('the call was made'))
         self.assertEqual(refused['error']['code'], 'device_unavailable')
         # The call never started: the second value says so, and no field of the result does.
         self.assertIs(undispatched, True)
@@ -324,8 +326,8 @@ class FailureEventEntryTests(ControllerCase):
                 'actor': 'worker'}
         started = controller.dispatch_record.begin(run_id, kind='run', name='interface_execute', actor='worker',
                                                    effects=['write'], stage='acquire', assignment_id=assignment['id'])
-        with controller._db() as db:
-            controller._event(run_id, 'tool.finished', {**call, 'ok': False, 'dispatch_id': str(started),
+        with controller.store.db() as db:
+            controller.store.event(run_id, 'tool.finished', {**call, 'ok': False, 'dispatch_id': str(started),
                 'effects_reconciled': False, 'result': {'schema': 'interface-result/1', 'ok': False,
                     'identity_verified': True, 'transport_open_attempted': True, 'transcript': [{'tx': '00'}],
                     'error': {'fault': 'model', 'code': 'unexpected_reply', 'message': 'scripted'}}}, db)
@@ -376,8 +378,8 @@ class FailureEventEntryTests(ControllerCase):
 class ToolEntryTests(ControllerCase):
     def test_04_B1_an_exception_a_kit_tool_catches_for_a_run_leaves_its_traceback_with_the_run_stage_and_tool(self):
         controller = self.controller()
-        with patch.dict('generative_driver.configurator.STAGE_TOOLS', {'acquire': ['acquire_firmware_artifact',
-                                                                                   'emit_package']}):
+        with patch.dict('generative_driver.stage_preparation.STAGE_TOOLS', {'acquire': ['acquire_firmware_artifact',
+                                                                                        'emit_package']}):
             run, assignment = self.assigned(controller)
             request = {**run, 'assignment_id': assignment['id']}
             work = Path(assignment['workspace'])

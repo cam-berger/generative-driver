@@ -7,7 +7,9 @@ import unittest
 from test_device_sessions import demonstration_device, recorded
 from test_driver_contract import emit_fixture, controlled_model
 from test_package import example_model
-from generative_driver.configurator import Controller, digest, _frozen_package, _fresh_reuse
+from generative_driver.configurator import Controller, digest
+from generative_driver.verdict import fresh_reuse
+from generative_driver.emitted_package import frozen_package
 
 
 class OwnerGeneratedTests(unittest.TestCase):
@@ -26,7 +28,7 @@ class OwnerGeneratedTests(unittest.TestCase):
             assignment = {'id': 'reuse-1', 'stage': 'reuse', 'revision': 0, 'workspace': str(workspace),
                 'inputs': {p: digest(p) for p in prepared['inputs']}, 'binding': binding,
                 'effects': ['read'], 'allowed_tools': prepared['allowed_tools'], 'device_mcp': prepared['device_mcp']}
-            with owner._db() as db:
+            with owner.store.db() as db:
                 db.execute('INSERT INTO runs(id,spec,status,stage,created,updated) VALUES(?,?,?,?,?,?)',
                     ('run', json.dumps(spec), 'running', 'reuse', time.time(), time.time()))
                 db.execute('INSERT INTO assignments VALUES(?,?,?,?,?,?)',
@@ -39,19 +41,19 @@ class OwnerGeneratedTests(unittest.TestCase):
             result = owner.call('mcp_tool', {**identity, 'name': name, 'arguments': {}, 'request_id': 'measure-1'})
             self.assertTrue(result['ok'], result)
             self.assertEqual(result, owner.call('mcp_tool', {**identity, 'name': name, 'arguments': {}, 'request_id': 'measure-1'}))
-            with owner._db() as db:
+            with owner.store.db() as db:
                 events = [json.loads(r['payload']) for r in db.execute("SELECT payload FROM events WHERE kind='tool.finished'")]
-            frozen = _frozen_package(accepted[0]['artifacts'][0])
-            check, diff = _fresh_reuse(frozen, events, grants=['read'])
+            frozen = frozen_package(accepted[0]['artifacts'][0])
+            check, diff = fresh_reuse(frozen, events, grants=['read'])
             self.assertTrue(check['passed'], (check, diff))
-            self.assertFalse(_fresh_reuse(frozen, [{**events[0], 'name': 'emit_test_live',
+            self.assertFalse(fresh_reuse(frozen, [{**events[0], 'name': 'emit_test_live',
                 'result': {k:v for k,v in events[0]['result'].items() if k!='mcp'}}], grants=['read'])[0]['passed'])
             # The stored run stands in for a supplied run, by its device, firmware and mission: fresh reuse reaches
             # only the device the run recorded, never the operator's binding.
             supplied = {'device': {'schema': 'device-descriptor/2'}, 'firmware': {}, 'mission': {}}
             progress = {'revision': 0, 'next_stage': 'reuse', 'repairs': 0, 'feedback': None, 'protocol': 'assistive/1',
                         'device': {'session_id': 'supplied-session', 'binding': {'host': '127.0.0.1', 'port': 1}}}
-            with owner._db() as db:
+            with owner.store.db() as db:
                 db.execute('UPDATE runs SET spec=? WHERE id=?',(json.dumps({**spec,**supplied}),'run'))
                 db.execute('INSERT INTO progress VALUES(?,?)',('run',json.dumps(progress)))
             with self.assertRaisesRegex(ValueError,'Assigned binding differs from the supplied device'):
@@ -66,8 +68,8 @@ class OwnerGeneratedTests(unittest.TestCase):
             owner = Controller(root/'owner')
             session = owner.call('device_open', {'package_dir': str(package), 'binding': {'host':'127.0.0.1','port':1},
                 'effects': ['read','write','reset']})
-            from generative_driver.configurator import SafetyError
-            with owner._db() as db, self.assertRaises(SafetyError):
+            from generative_driver.device_access import SafetyError
+            with owner.store.db() as db, self.assertRaises(SafetyError):
                 owner._claim_binding({'host':'127.0.0.1','port':1},'another-run',db)
             failure = {'schema':'driver-result/1','operation':'set_level','ok':False,'outputs':{},'warnings':[],
                 'transport_open_attempted':True,'requested_command_dispatched':False,
@@ -106,7 +108,7 @@ class OwnerGeneratedTests(unittest.TestCase):
             self.assertEqual(guard['error']['code'], 'precondition_failed')
             self.assertTrue(guard['transport_open_attempted'])
             self.assertFalse(guard['requested_command_dispatched'])
-            with owner._db() as db:
+            with owner.store.db() as db:
                 events = [json.loads(row['payload']) for row in db.execute(
                     "SELECT payload FROM events WHERE kind='tool.finished' ORDER BY seq")]
             self.assertEqual([event['refused_before_open'] for event in events], [True, False])
@@ -217,7 +219,7 @@ class OwnerGeneratedTests(unittest.TestCase):
             assignment={'id':'reuse','stage':'reuse','device_mcp':configured,'inputs':{'package':'d'*64}}
             start={'stage':'reuse','assignment_id':'reuse','actor':'worker','name':'samp1_write','effectful':True,
                 'connected':True,'argument_sha256':{'package_dir':'d'*64}}
-            with owner._db() as db:
+            with owner.store.db() as db:
                 # The run and its assignment as their rows hold them, so that the record starts the dispatch.
                 db.execute('INSERT INTO runs(id,spec,status,stage,created,updated) VALUES(?,?,?,?,?,?)',
                     ('run','{}','running','reuse',time.time(),time.time()))
@@ -225,7 +227,7 @@ class OwnerGeneratedTests(unittest.TestCase):
                     ('reuse','run','reuse','active',json.dumps(assignment),time.time()))
             dispatch=owner.dispatch_record.begin('run',kind='run',name='samp1_write',actor='worker',effects=['write'],
                 stage='reuse',assignment_id='reuse',facts={key:start[key] for key in ('connected','argument_sha256')})
-            with owner._db() as db:
+            with owner.store.db() as db:
                 proof={'schema':'driver-mcp-call/1','tool_name':'samp1_write','session_id':'run',
                     'assignment_id':'reuse','dispatch_id':str(dispatch),'package_sha256':'d'*64,
                     **{k:v for k,v in configured.items() if k!='package_dir'}}
@@ -233,7 +235,7 @@ class OwnerGeneratedTests(unittest.TestCase):
                     'requested_command_dispatched':True,'transcript':[{'op':'exchange'}],'mcp':proof,
                     'error':{'fault':'model','code':'response_mismatch'}}
                 finish={**start,'result':result,'ok':False,'dispatch_id':str(dispatch),'effects_reconciled':False}
-                identifier=owner._event('run','tool.finished',finish,db)
+                identifier=owner.store.event('run','tool.finished',finish,db)
                 self.assertEqual(unresolved_outcomes(owner.dispatch_record,db,'run',assignment)[0],'model')
                 for changes in ({'error':{'fault':'host'}},{'requested_command_dispatched':False},
                                 {'mcp':{**proof,'manifest_sha256':'f'*64}}):
@@ -290,7 +292,7 @@ class ResetOpeningOwnershipTests(unittest.TestCase):
         assignment = {'id': 'reuse-1', 'stage': 'reuse', 'revision': 0, 'workspace': str(workspace),
             'inputs': {p: digest(p) for p in prepared['inputs']}, 'binding': spec['binding'],
             'effects': effects, 'allowed_tools': prepared['allowed_tools'], 'device_mcp': prepared['device_mcp']}
-        with owner._db() as db:
+        with owner.store.db() as db:
             db.execute('INSERT INTO runs(id,spec,status,stage,created,updated) VALUES(?,?,?,?,?,?)',
                 ('run', json.dumps(spec), 'running', 'reuse', time.time(), time.time()))
             db.execute('INSERT INTO assignments VALUES(?,?,?,?,?,?)',

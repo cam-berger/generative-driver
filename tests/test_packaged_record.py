@@ -14,8 +14,8 @@ from pathlib import Path
 
 import test_input_paths as generic
 import test_supplied_runs as supplied
-from generative_driver.configurator import Controller
 from generative_driver.integrity import digest
+from generative_driver.stage_preparation import _emit_inputs
 from generative_driver.supplied.stages import prepare_stage
 from line_device import line_device
 
@@ -63,7 +63,7 @@ class PackagedRecordTests(unittest.TestCase):
 
     def taken(self, accepted):
         """The model and the record each path gives its emit worker, the record as `written` names it."""
-        on_binding, _ = Controller._emit_inputs(accepted)
+        on_binding, _ = _emit_inputs(accepted)
         self.handoffs += 1
         on_device = prepare_stage(
             'emit', self.root / 'run', self.root / f'{self.handoffs}-emit', accepted, {},

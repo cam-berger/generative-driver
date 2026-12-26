@@ -43,7 +43,7 @@ class ReuseCase(unittest.TestCase):
 class GenericReuseTests(ReuseCase):
     def test_03_B5_fresh_reuse_of_a_generic_run_is_assigned_the_generated_tools_and_nothing_else(self):
         from generative_driver import stand_in_device
-        from generative_driver.configurator import STAGE_TOOLS
+        from generative_driver.stage_preparation import STAGE_TOOLS
         package = self.package()
         with stand_in_device.serving() as binding:
             seen = fresh_reuse(self.root, package, binding)
@@ -82,7 +82,7 @@ class GenericReuseTests(ReuseCase):
         spec = {'goal': 'Measure temperature', 'binding': {'host': '127.0.0.1', 'port': 9}, 'effects': ['read']}
         assignment = {'id': 'reuse-1', 'stage': 'reuse', 'revision': 0, 'workspace': str(workspace), 'inputs': {},
                       'binding': spec['binding'], 'effects': ['read'], 'allowed_tools': ['package_execute']}
-        with owner._db() as db:
+        with owner.store.db() as db:
             db.execute('INSERT INTO runs(id,spec,status,stage,created,updated) VALUES(?,?,?,?,?,?)',
                        ('run', json.dumps(spec), 'running', 'reuse', time.time(), time.time()))
             db.execute('INSERT INTO assignments VALUES(?,?,?,?,?,?)',
@@ -92,7 +92,7 @@ class GenericReuseTests(ReuseCase):
         with self.assertRaisesRegex(ValueError, 'Tool is not assigned to this worker'):
             owner.call('tool', {**identity, 'name': 'package_execute',
                                 'arguments': {'package_dir': str(workspace), 'operation': 'measure'}})
-        with owner._db() as db:
+        with owner.store.db() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM events WHERE kind='tool.started'").fetchone()[0], 0)
         self.assertNotIn('package_execute', [tool['name'] for tool in list_tools()])
         unknown = call_tool('package_execute', {'run_dir': str(self.root / 'run')})

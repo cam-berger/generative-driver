@@ -774,7 +774,7 @@ print(json.dumps({'_exit': 0}))
             self.assertEqual((Path(prepared["workspace"]) / "image.bin").read_bytes(), bytes(range(64)))
 
     def test_01_B4_no_stage_names_a_tool_the_tool_list_does_not_hold(self):
-        from generative_driver.configurator import STAGE_TOOLS
+        from generative_driver.stage_preparation import STAGE_TOOLS
         from generative_driver.toolkit import list_tools
         listed = {tool["name"] for tool in list_tools()}
         unlisted = {stage: [name for name in tools if name not in listed] for stage, tools in STAGE_TOOLS.items()}
@@ -793,7 +793,7 @@ print(json.dumps({'_exit': 0}))
     @staticmethod
     def offered():
         from generative_driver import debug_probe, device_first
-        from generative_driver.configurator import STAGE_TOOLS
+        from generative_driver.stage_preparation import STAGE_TOOLS
         return {name for tools in STAGE_TOOLS.values() for name in tools} | {*device_first.TOOLS, debug_probe.TOOL}
 
     def test_dead_code_D1_a_tool_that_no_stage_offers_has_a_stated_use(self):

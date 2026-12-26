@@ -808,13 +808,13 @@ class ReplaceTests(ScriptedCase):
     def test_01_B15_a_replacement_whose_commit_fails_resolves_nothing(self):
         def failing_commit(worker):
             controller = worker.controller
-            write_event = controller._event
+            write_event = controller.store.event
 
             def event(run_id, kind, payload, db=None):
                 if kind == 'emulator.recovered':
                     raise RuntimeError('scripted failure of the recovery commit')
                 return write_event(run_id, kind, payload, db)
-            replaced = patch.object(controller, '_event', event)
+            replaced = patch.object(controller.store, 'event', event)
             replaced.start()
             self.addCleanup(replaced.stop)
         result = self.run_with_a_failed_write(failing_commit)
@@ -1042,7 +1042,7 @@ class OwnVerdictTests(ScriptedCase):
 
         def restarted():
             """The run's progress after a service starts on its records, as they were when reuse was accepted."""
-            with self.controller._db() as db:
+            with self.controller.store.db() as db:
                 db.execute('UPDATE handoffs SET payload=? WHERE id=?', (json.dumps(emitted), emitted['assignment_id']))
                 db.execute('UPDATE progress SET payload=?', (json.dumps({**progress, 'next_stage': 'finalize'}),))
                 db.execute("UPDATE runs SET status='running'")
@@ -1105,7 +1105,7 @@ class FailedCleanupTests(ScriptedCase):
         for failed in (False, True):
             with self.subTest(cleanup_failed=failed):
                 def release(run_id, spec, run_dir):
-                    with self.controller._db() as db:
+                    with self.controller.store.db() as db:
                         db.execute('UPDATE runs SET uncertain=1 WHERE id=?', (run_id,))
                     if failed:
                         raise RuntimeError('scripted release failure')
@@ -1229,13 +1229,13 @@ class DeviceTests(ServiceCase):
         self.assertGreater(len(other.sent('status')), asked)
 
     def test_06_B11_a_run_an_earlier_version_started_on_a_case_is_neither_resumed_nor_graded(self):
-        from generative_driver import configurator
-        self.assertIs(configurator._earlier_case_run({'goal': 'x', 'case': 'a-case'}), True)
-        self.assertIs(configurator._earlier_case_run(self.supplied()), False)
+        from generative_driver import configurator, start_request
+        self.assertIs(start_request.earlier_case_run({'goal': 'x', 'case': 'a-case'}), True)
+        self.assertIs(start_request.earlier_case_run(self.supplied()), False)
         device = self.device()
         spec = {'goal': 'x', 'case': 'a-case', 'executor': 'codex', 'executor_config': {}, 'budget_seconds': 600,
                 'effects': ['read'], 'device': device.descriptor, 'evaluation_token_sha256': TOKEN_SHA256}
-        with self.controller._db() as db:
+        with self.controller.store.db() as db:
             db.execute('INSERT INTO runs(id,request_id,spec,status,stage,created,updated) VALUES(?,?,?,?,?,?,?)',
                        ('run-earlier', None, json.dumps(spec), 'blocked', 'probe', time.time(), time.time()))
             db.execute('INSERT INTO progress VALUES(?,?)', ('run-earlier', json.dumps(
@@ -1280,7 +1280,7 @@ class ReplayAndApprovalTests(ServiceCase):
 
         def execute(request, config, cancel):
             raise AssertionError('a worker ran on a changed candidate')
-        with patch('generative_driver.configurator._copy_candidate',
+        with patch('generative_driver.start_request.copy_candidate',
                    lambda config, run_dir: {**config, 'candidate': str(self.root / 'withdrawn')}), \
                 patch('generative_driver.configurator.execute', execute):
             run = self.controller.call('start', {**self.supplied(), **replay})
@@ -1468,6 +1468,7 @@ class CatchUpTests(TaskRunCase):
         import sys
         import threading
         from unittest.mock import patch
+        from generative_driver import stage_preparation
         from generative_driver.configurator import Controller
         from generative_driver.device_client import DeviceUnavailable
         device_a = SuppliedDevice(self.root / 'device-a', replies=GAUGE)
@@ -1492,7 +1493,7 @@ class CatchUpTests(TaskRunCase):
         controller.call('cancel', run)
         stopped(controller, run)
         entered, release = threading.Event(), threading.Event()
-        real_ready = controller._device_ready
+        real_ready = stage_preparation.device_ready
         def slow_old_device(spec):
             if (spec.get('_device') or {}).get('session_id') == device_a.session_id:
                 entered.set()
@@ -1505,10 +1506,10 @@ class CatchUpTests(TaskRunCase):
                 controller.call('resume', run)
             except Exception as exc:
                 errors.append(exc)
-        with patch.object(controller, '_device_ready', side_effect=slow_old_device):
+        with patch.object(stage_preparation, 'device_ready', side_effect=slow_old_device):
             stale = threading.Thread(target=stale_resume, daemon=True)
             stale.start()
-            self.assertTrue(entered.wait(5), 'stale resume did not enter _device_ready')
+            self.assertTrue(entered.wait(5), 'stale resume did not enter device_ready')
             # Meanwhile attach replacement device B and resume the run on device B.
             controller.call('attach_device', {**run, 'token': token, 'device': device_b.descriptor})
             resumed = controller.call('resume', run)

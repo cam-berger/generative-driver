@@ -5,6 +5,7 @@ What an operation of a package does is read from the package's interface model, 
 """
 from contextlib import contextmanager
 import hashlib
+import ipaddress
 import json
 from pathlib import Path
 import shutil
@@ -13,6 +14,59 @@ import threading
 import time
 import uuid
 
+from .handoffs import verify_inputs
+from .run_store import json_text
+
+
+class SafetyError(ValueError):
+    """A device binding conflict: the run stops for safety."""
+
+
+def binding_identity(binding):
+    """Lease physical endpoints, ignoring tuning knobs and permission flags.
+
+    USB and FTDI selectors can omit a serial number, so the first release takes
+    a conservative product-wide lease instead of risking overlapping selectors.
+    """
+    if not isinstance(binding,dict):
+        raise ValueError('binding must be an operator-supplied object')
+    if isinstance(binding.get('host'),str) and type(binding.get('port')) is int:
+        host = binding['host'].strip().lower().rstrip('.')
+        try:
+            address = ipaddress.ip_address(host)
+            host = 'loopback' if address.is_loopback else address.compressed
+        except ValueError:
+            if host == 'localhost': host = 'loopback'
+        return ['tcp',host,binding['port']]
+    if isinstance(binding.get('port'),str) and binding['port'].strip():
+        port = binding['port'].strip()
+        if port.upper().startswith(('COM','\\\\.\\COM')):
+            port = port.upper().removeprefix('\\\\.\\')
+        else:
+            port = str(Path(port).expanduser().resolve())
+        return ['serial',port]
+    if isinstance(binding.get('url'),str) and binding['url'].lower().startswith('ftdi://'):
+        # A selector may be a serial, bus address or index for the same adapter.
+        # All FTDI connections share a lease until selector resolution is added.
+        return ['ftdi']
+    if type(binding.get('vendor_id')) is int and type(binding.get('product_id')) is int:
+        return ['usb',binding['vendor_id'],binding['product_id']]
+    raise ValueError('Unsupported binding shape; use host/port, serial port, FTDI url, or USB vendor_id/product_id')
+
+
+def lease_key(binding):
+    """The key of the lease a run holds on a device binding."""
+    return hashlib.sha256(json_text(binding_identity(binding)).encode()).hexdigest()
+
+
+def is_serial_binding(binding):
+    """A serial binding names a port string or a USB vendor/product identity."""
+    if not isinstance(binding, dict):
+        return False
+    if isinstance(binding.get('port'), str) and binding['port'].strip():
+        return True
+    return type(binding.get('vendor_id')) is int and type(binding.get('product_id')) is int
+
 
 class DeviceAccess:
     """One owner of binding claims and finalized-package use. Its dispatches go through the configurator's dispatch
@@ -20,7 +74,7 @@ class DeviceAccess:
 
     def __init__(self, owner):
         self.owner = owner
-        with owner._db() as db:
+        with owner.store.db() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS device_sessions (
                 id TEXT PRIMARY KEY, request_id TEXT UNIQUE, spec TEXT NOT NULL,
                 status TEXT NOT NULL, cancelled INTEGER DEFAULT 0, uncertain INTEGER DEFAULT 0,
@@ -44,7 +98,7 @@ class DeviceAccess:
             for session_id, uncertain in interrupted.items():
                 db.execute("UPDATE device_sessions SET status='blocked',updated=? WHERE id=?",
                            (time.time(), session_id))
-                owner._event(session_id, 'device.recovered', {
+                owner.store.event(session_id, 'device.recovered', {
                     'reason': 'Owner restarted with an unfinished invocation; confirm prior execution has stopped before reconciliation',
                     'uncertain_effect': bool(uncertain)}, db)
 
@@ -59,9 +113,7 @@ class DeviceAccess:
     def claim_binding(self, binding, owner_id, db):
         if not binding:
             return
-        from .configurator import binding_identity, _json
-        identity = hashlib.sha256(_json(binding_identity(binding)).encode()).hexdigest()
-        self._claim(identity, owner_id, db, 'Device binding is already owned by another run or session')
+        self._claim(lease_key(binding), owner_id, db, 'Device binding is already owned by another run or session')
 
     def claim_probe(self, owner_id, db):
         """Claim the one lease that the runs which declare a debug probe share."""
@@ -70,7 +122,6 @@ class DeviceAccess:
 
     def _claim(self, identity, owner_id, db, refusal):
         """Give `owner_id` the lease `identity`, or raise `refusal` while another owner that is still on holds it."""
-        from .configurator import SafetyError
         prior = db.execute('SELECT run_id FROM bindings WHERE identity=?', (identity,)).fetchone()
         if prior and prior['run_id'] != owner_id:
             key = prior['run_id']
@@ -122,14 +173,13 @@ class DeviceAccess:
         return after_finish
 
     def _session(self, session_id):
-        with self.owner._db() as db:
+        with self.owner.store.db() as db:
             row = db.execute('SELECT * FROM device_sessions WHERE id=?', (session_id,)).fetchone()
         if row is None:
             raise ValueError('Unknown device session')
         return row, json.loads(row['spec'])
 
     def open(self, params):
-        from .configurator import _json
         from ._toolchain.interface import checked_copy, refusal_text
         from interface_runtime.package import digest, the_driver
         from interface_runtime.transports import validate_binding
@@ -142,7 +192,7 @@ class DeviceAccess:
         configuration = {'source': str(package), 'manifest_sha256': pin, 'binding': binding, 'effects': grants}
         request_id = params.get('request_id') or uuid.uuid4().hex
         with self.owner._lock:
-            with self.owner._db() as db:
+            with self.owner.store.db() as db:
                 previous = db.execute('SELECT * FROM device_sessions WHERE request_id=?', (request_id,)).fetchone()
             if previous:
                 saved = json.loads(previous['spec'])
@@ -160,9 +210,9 @@ class DeviceAccess:
                 validate_binding(the_driver(checked)[1]['channel'], binding)
                 spec = {'configuration': configuration, 'package_dir': str(snapshot),
                         'manifest_sha256': pin, 'binding': binding, 'effects': grants}
-                with self.owner._db() as db:
+                with self.owner.store.db() as db:
                     db.execute('INSERT INTO device_sessions(id,request_id,spec,status,created,updated) VALUES(?,?,?,?,?,?)',
-                               (session_id, request_id, _json(spec), 'open', time.time(), time.time()))
+                               (session_id, request_id, json_text(spec), 'open', time.time(), time.time()))
                     self.claim_binding(binding, session_id, db)
             except Exception:
                 shutil.rmtree(storage)
@@ -173,11 +223,11 @@ class DeviceAccess:
         if type(request_id) is not str or not 1 <= len(request_id) <= 128:
             raise ValueError('Device execution requires a bounded unique request_id')
         payload = json.dumps({'operation': operation, 'parameters': parameters}, sort_keys=True, allow_nan=False)
-        with self.owner._db() as db:
+        with self.owner.store.db() as db:
             previous = db.execute('SELECT * FROM device_invocations WHERE session_id=? AND request_id=?',
                                   (owner_id, request_id)).fetchone()
         if previous is None:
-            with self.owner._db() as db:
+            with self.owner.store.db() as db:
                 cancelled = db.execute('SELECT result FROM device_cancellations WHERE owner_id=? AND request_id=?', (owner_id, request_id)).fetchone()
                 if cancelled:
                     result = {**json.loads(cancelled['result']), 'operation': operation}
@@ -259,20 +309,64 @@ class DeviceAccess:
                           'message': completed['error_message'], 'fault': 'host'}}
             return result
 
+    def device_call(self, run, assignment, name, arguments, device, invoke, *, condition_id=None,
+                    expected_session_id=None):
+        """One live call on the supplied device: the instrument reading before it, the call inside the device's window,
+        the reading after it. A provider that fails before the call refuses it (nothing reached the device, so nothing
+        is uncertain); one that fails after the call leaves the call's own result to reconcile. Either is recorded and
+        stops the stage for the operator. The caller holds the run's operation lock (every tool call does), so one live
+        call at a time is inside the window and its readings are its own. A device that offers no readings is still
+        observed, since that refuses a call when its provider fails, but neither its result nor the journal holds
+        them.
+
+        The result comes with a second value that says whether the call never started. Only then did the configurator
+        write the result itself, and only that value says so: no field of a result does."""
+        from .device_client import DeviceUnavailable, offers_readings, reading
+        started, result, before, after, lost = False, None, None, None, None
+        try:
+            if condition_id is not None:
+                device.select_condition(condition_id, expected_session_id)
+            before = reading(device.observe())
+            with device.window():
+                started = True
+                result = invoke()
+            after = reading(device.observe())
+        except DeviceUnavailable as error:
+            if started and result is None:
+                raise  # The call's own outcome is unknown: its effect stays uncertain.
+            self.owner.log.error(error, tool=name, run_id=run['id'], stage=assignment['stage'])
+            lost = ('after' if started else 'before', str(error))
+        if lost:
+            self.owner.store.event(run['id'], 'device.unavailable', {
+                'stage': assignment['stage'], 'assignment_id': assignment['id'], 'name': name, 'phase': lost[0],
+                'reason': lost[1]})
+        if not started:
+            item = {'schema': 'interface-result/1', 'ok': False, 'transport_open_attempted': False, 'outputs': {},
+                    'units': {}, 'transcript': [], 'error': {'fault': 'operator', 'code': 'device_unavailable',
+                    'message': 'The device provider is unavailable; nothing was dispatched: ' + lost[1]}}
+            return ({'ok': False, 'results': [item], 'error': item['error']} if name == 'probe_run' else item), True
+        spec = json.loads(run['spec'])
+        from .supplied.stages import record_call
+        record_call(self.owner.home / 'runs' / run['id'], assignment['stage'], name, arguments, result, before, after,
+                    {'assignment_id': assignment['id'], 'device': spec.get('device')})
+        if not offers_readings(spec.get('device')):
+            return result, False
+        return {**result, 'before_observation': before, **({'observation': after} if after else {})}, False
+
     def worker_tool(self, method, params, run, assignment, marker=None):
         """Generated tool Adapter joins the run's existing lease and independent observer."""
         from interface_runtime.catalog import render_mcp
         from interface_runtime.package import verify_package, the_driver
         configured = assignment['device_mcp']
         package = Path(configured['package_dir'])
-        self.owner._verify_inputs(assignment['inputs'])
+        verify_inputs(assignment['inputs'])
         checked = verify_package(package, expected_manifest_sha256=configured['manifest_sha256'])
         if not checked['ok']:
             raise ValueError('Assigned generated MCP package has changed')
         catalog = render_mcp(checked['drivers'])
         if method in ('tools', 'mcp_tools'):
             if method == 'mcp_tools':
-                self.owner._event(run['id'], 'mcp.catalog_served', {
+                self.owner.store.event(run['id'], 'mcp.catalog_served', {
                     'assignment_id': assignment['id'], **configured})
             return {'ok': True, 'tools': catalog['tools'], 'server': catalog['server']}
         if method != 'mcp_tool':
@@ -290,21 +384,20 @@ class DeviceAccess:
         request_payload, previous = self._invocation(run['id'], request_id, operation, arguments, run['uncertain'])
         if previous is not None:
             return previous
-        from .configurator import _is_serial_binding
         channel = model['channel']
         self._effectful(effect, channel, assignment['effects'])
         binding = assignment.get('binding')
         if not binding:
             raise ValueError('No operator-owned device binding for this stage')
-        if _is_serial_binding(binding):
-            state = self.owner._binding_state(run['id'])
+        if is_serial_binding(binding):
+            state = self.owner.store.binding_state(run['id'])
             usb = channel.get('type') == 'usb' and 'port' not in binding
             if 'reset' not in assignment['effects'] and (state['resets_on_open'] or not usb and not state['listened']):
                 raise ValueError('Listen to the bound serial device first, or supply a reset grant')
             if state['resets_on_open'] and not channel.get('resets_on_open'):
                 raise ValueError('The model omits resets_on_open observed on this device')
         spec = json.loads(run['spec'])
-        progress = self.owner._workflow_progress(run['id']) if spec.get('device') else {}
+        progress = self.owner.store.progress(run['id']) if spec.get('device') else {}
         if spec.get('device') and binding != (progress.get('device') or {}).get('binding'):
             raise ValueError('Assigned binding differs from the supplied device')
         facts = {'connected': True, 'argument_sha256': {'package_dir': assignment['inputs'][str(package)]},
@@ -328,7 +421,7 @@ class DeviceAccess:
         undispatched = False
         if spec.get('device'):
             from .device_client import open_device
-            result, undispatched = self.owner._device_call(run, assignment, 'package_execute',
+            result, undispatched = self.device_call(run, assignment, 'package_execute',
                 {'package_dir': str(package), 'operation': operation, 'parameters': arguments, 'mcp': proof},
                 open_device(spec['device']), invoke, expected_session_id=(progress.get('device') or {}).get('session_id'))
         else:
@@ -351,7 +444,7 @@ class DeviceAccess:
                         'in_flight': session_id in self.owner._inflight,
                         'manifest_sha256': spec['manifest_sha256'], 'effects': spec['effects']}
             if 'request_id' in params:
-                with self.owner._db() as db:
+                with self.owner.store.db() as db:
                     invocation = db.execute('SELECT * FROM device_invocations WHERE session_id=? AND request_id=?',
                                             (session_id, params['request_id'])).fetchone()
                     cancelled = db.execute('SELECT result FROM device_cancellations WHERE owner_id=? AND request_id=?', (session_id, params['request_id'])).fetchone()
@@ -375,7 +468,7 @@ class DeviceAccess:
 
     def stop(self, params, *, close=False):
         session_id = params['session_id']
-        with self.owner._lock, self.owner._db() as db:
+        with self.owner._lock, self.owner.store.db() as db:
             row = db.execute('SELECT * FROM device_sessions WHERE id=?', (session_id,)).fetchone()
             if row is None:
                 raise ValueError('Unknown device session')
@@ -388,13 +481,13 @@ class DeviceAccess:
                         time.time(), session_id))
             if close:
                 db.execute('DELETE FROM bindings WHERE run_id=?', (session_id,))
-            self.owner._event(session_id, 'device.closed' if close else 'device.cancelled', {}, db)
+            self.owner.store.event(session_id, 'device.closed' if close else 'device.cancelled', {}, db)
         return self.status(params)
 
     def reconcile(self, params):
         session_id = params['session_id']
         observation = params.get('observation')
-        with self.owner._lock, self.owner._db() as db:
+        with self.owner._lock, self.owner.store.db() as db:
             row, spec = self._session(session_id)
             if row['status'] == 'closed' or not row['uncertain']:
                 raise ValueError('Only an owned session with an uncertain outcome can be reconciled')
@@ -403,7 +496,7 @@ class DeviceAccess:
             resolved = self.owner.dispatch_record.resolve_by_operator(
                 session_id, kind='session', effect_resolution=params.get('effect_resolution'), observation=observation,
                 db=db)
-            evidence = self.owner._event(session_id, 'device.reconciled', {
+            evidence = self.owner.store.event(session_id, 'device.reconciled', {
                 'observation': observation, 'effect_resolution': 'confirmed_safe',
                 'resolved_dispatch_ids': resolved}, db)
             interrupted = db.execute('SELECT * FROM device_invocations WHERE session_id=? AND result IS NULL',
@@ -425,7 +518,7 @@ class DeviceAccess:
         request_id = params.get('request_id')
         if type(request_id) is not str or not 1 <= len(request_id) <= 128:
             raise ValueError('Cancellation requires a bounded request_id')
-        with self.owner._lock, self.owner._db() as db:
+        with self.owner._lock, self.owner.store.db() as db:
             if assignment:
                 current = db.execute('SELECT state,stage,payload FROM assignments WHERE id=? AND run_id=?',
                     (params.get('assignment_id'), owner_id)).fetchone()
@@ -450,7 +543,7 @@ class DeviceAccess:
                 result.update(dispatch_id=str(prior['dispatch_id']), uncertain_effect=any(
                     effect['dispatch_id'] == prior['dispatch_id'] for effect in pending))
             db.execute('INSERT OR IGNORE INTO device_cancellations VALUES(?,?,?)', (owner_id, request_id, json.dumps(result)))
-            self.owner._event(owner_id, 'device.invocation_cancelled', {'request_id': request_id,
+            self.owner.store.event(owner_id, 'device.invocation_cancelled', {'request_id': request_id,
                 'assignment_id': params.get('assignment_id'), 'dispatch_id': str(prior['dispatch_id']) if prior else None}, db)
             return result
 

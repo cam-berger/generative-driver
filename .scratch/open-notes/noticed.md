@@ -289,3 +289,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   does not need it. (dispatch-outcome)
 - `uv.lock:172`: `cryptography` is still locked, as a dependency of `mcp` through `pyjwt[crypto]`. The tool no longer
   requires it, so nothing is wrong unless the lock was expected to drop it. (untangle)
+- `tests/parallel.py` sets no limit on a test, so one that waits forever holds the whole run until the CI job's 30
+  minutes are over, and only the stack printed at the end names it. `tests/owner_ipc_fixture.py:64` can still wait so:
+  it dials its owner to end it, and the owner's thread is gone if a client hung up during the handshake. The same fault
+  in `tests/test_dashboard.py` is corrected. (split-configurator)

@@ -434,6 +434,11 @@ Left open: five functions are as long as they were, since cutting them is no mov
 `stage_check.check_stage` (188). `DeviceAccess` and `device_recovery` still take the controller's lock, operations and
 closing flag from it.
 
+A test older than the split is corrected with it: in `tests/test_dashboard.py`,
+`test_reconnect_only_read_has_a_reply_deadline_without_retrying_the_owner` waited forever when a busy machine needed
+more than 50 ms to reach the owner, and so held the pull request's first run on Windows until its limit. It did not
+notice a client that asks twice either, and now does.
+
 ## Removed earlier
 
 - 2026-12-20, pull request 64: every `spec.md`, every `issues/` folder and the map of plans left `.scratch/`. Open

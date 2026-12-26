@@ -2,7 +2,7 @@
 import importlib
 import json
 import os
-from multiprocessing.connection import Client, Listener
+from multiprocessing.connection import Listener
 import secrets
 import shutil
 import subprocess
@@ -342,25 +342,23 @@ print(json.dumps({{'type':'item.completed','item':{{'type':'agent_message','text
                     pass
             thread = threading.Thread(target=slow_owner, daemon=True)
             thread.start()
+            deadline = 1  # It covers connecting too, so a loaded machine needs time to reach the owner within it.
             try:
                 started = time.monotonic()
                 try:
                     result = call('result', {'run_id': 'run-slow'}, home=home,
-                                  autostart=False, read_timeout=.05)
+                                  autostart=False, read_timeout=deadline)
                 except TypeError as exc:
                     self.fail('Read-only reply deadline is unavailable: ' + str(exc))
                 self.assertFalse(result['ok'])
-                self.assertLess(time.monotonic() - started, 1)
-                self.assertTrue(entered.is_set())
+                self.assertLess(time.monotonic() - started, 2 * deadline, 'A retry waits for a deadline of its own')
+                self.assertTrue(entered.wait(5))
                 self.assertEqual(requests, [{'method': 'result', 'params': {'run_id': 'run-slow'}}])
                 self.assertEqual((home / 'service.json').read_text(encoding='utf-8'), metadata)
                 with self.assertRaises(ValueError):
                     call('start', home=home, autostart=False, read_timeout=1)
             finally:
                 release.set()
-                if not entered.is_set():
-                    with Client(address, family=family, authkey=auth) as connection:
-                        connection.send_bytes(b'{"method":"fixture-cleanup","params":{}}')
                 thread.join(5)
 
     def test_stalled_owner_does_not_queue_additional_monitor_reads(self):

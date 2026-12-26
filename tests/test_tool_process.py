@@ -235,7 +235,7 @@ class ChildProcessCase(unittest.TestCase):
     def assigned(self, controller, tools=('model_validate', 'interface_execute', 'probe_run'), **start):
         """A running generic run bound to `BUS` whose acquire worker idles and may call `tools`, and that worker's
         assignment."""
-        with patch.dict('generative_driver.configurator.STAGE_TOOLS', {'acquire': list(tools)}):
+        with patch.dict('generative_driver.stage_preparation.STAGE_TOOLS', {'acquire': list(tools)}):
             run = controller.call('start', {'goal': 'A run whose worker idles', 'binding': BUS,
                                             'executor_config': {'command': IDLE_WORKER}, **start})
             until = time.monotonic() + 30

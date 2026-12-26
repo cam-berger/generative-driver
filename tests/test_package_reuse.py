@@ -43,7 +43,7 @@ class ReuseCase(unittest.TestCase):
 class GenericReuseTests(ReuseCase):
     def test_03_B5_fresh_reuse_of_a_generic_run_is_assigned_the_generated_tools_and_nothing_else(self):
         from generative_driver import stand_in_device
-        from generative_driver.configurator import STAGE_TOOLS
+        from generative_driver.stage_preparation import STAGE_TOOLS
         package = self.package()
         with stand_in_device.serving() as binding:
             seen = fresh_reuse(self.root, package, binding)

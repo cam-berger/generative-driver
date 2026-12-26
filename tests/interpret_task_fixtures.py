@@ -403,17 +403,16 @@ def scripted_stages(controller, image, name='firmware.bin', diffs=None, evidence
 def scripted_service_stages(image, name='firmware.bin', diffs=None, evidence=None):
     """The patches of `scripted_stages` for every controller built while they are in place, so that the controller of a
     service run in a thread of the test (`service_fixtures.serve`) has them too."""
-    from generative_driver.configurator import Controller
-    from generative_driver.stage_check import check_stage
-    original_prepare = Controller._prepare
+    from generative_driver import stage_check, stage_preparation
+    real_prepare, real_check = stage_preparation.prepare, stage_check.check_stage
 
-    def prepare(self, *arguments):
-        return _scripts(lambda *a: original_prepare(self, *a), None, image, name, diffs, evidence)[0](*arguments)
+    def prepare(store, kit, *arguments):
+        return _scripts(partial(real_prepare, store, kit), None, image, name, diffs, evidence)[0](*arguments)
 
     def check(store, kit, *arguments):
-        return _scripts(None, partial(check_stage, store, kit), image, name, diffs, evidence)[1](*arguments)
+        return _scripts(None, partial(real_check, store, kit), image, name, diffs, evidence)[1](*arguments)
 
-    return [patch.object(Controller, '_prepare', prepare), patch('generative_driver.stage_check.check_stage', check)]
+    return [patch.object(stage_preparation, 'prepare', prepare), patch.object(stage_check, 'check_stage', check)]
 
 
 def _scripts(original_prepare, original_check, image, name, diffs, evidence):

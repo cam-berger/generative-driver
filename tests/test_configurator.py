@@ -333,6 +333,7 @@ class AssistiveHandoffTests(unittest.TestCase):
 
     def test_inputs_come_from_the_latest_handoff_that_has_them_and_absence_is_a_note(self):
         from generative_driver.configurator import Controller, digest
+        from generative_driver.stage_preparation import _stage_inputs
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             controller = Controller(root / 'home')
@@ -345,7 +346,7 @@ class AssistiveHandoffTests(unittest.TestCase):
                 accepted = [handoff('acquire', 0, []), handoff('interpret', 0, [model]), handoff('probe', 0, [records]),
                             handoff('interpret', 1, []), handoff('probe', 1, [])]
                 spec = {'goal': 'x', 'effects': ['read'], '_revision': 1}
-                selected, missing = controller._stage_inputs('ground', accepted)
+                selected, missing = _stage_inputs('ground', accepted)
                 self.assertEqual(selected, [str(model), str(records)])
                 self.assertEqual(missing, [])
                 (root / 'emit').mkdir()
@@ -361,7 +362,7 @@ class AssistiveHandoffTests(unittest.TestCase):
                 self.assertEqual(prepared['inputs'], [])
                 self.assertEqual(prepared['context']['input_notes'], ['No interpreted model available'])
                 self.assertEqual(prepared['input_notes'], ['No interpreted model available'])
-                self.assertEqual(controller._stage_inputs('ground', accepted[:2]),
+                self.assertEqual(_stage_inputs('ground', accepted[:2]),
                                  ([str(model)], ['No probe records available']))
             finally:
                 controller.close()
@@ -597,6 +598,7 @@ class DeviceRepairTests(unittest.TestCase):
         from unittest.mock import patch
         from generative_driver import toolkit
         from generative_driver.configurator import Controller
+        from generative_driver.stage_preparation import _emit_inputs
         real_call_tool = toolkit.call_tool
         calls = []
         if extra is None:
@@ -637,7 +639,7 @@ class DeviceRepairTests(unittest.TestCase):
             if name in (*stages, 'reuse'):
                 return original(spec, name, run_dir, workspace, accepted)
             # Emit is given the model the configurator selects for it, as in a real run.
-            return {'inputs': Controller._emit_inputs(accepted)[0] if name == 'emit' else [], 'allowed_tools': []}
+            return {'inputs': _emit_inputs(accepted)[0] if name == 'emit' else [], 'allowed_tools': []}
         def worker(request):
             act = (work.get(request.stage) if isinstance(work, dict) else work) if request.stage in stages else None
             if act is not None:
@@ -4933,7 +4935,8 @@ class ConfiguratorTests(unittest.TestCase):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
                 controller = Controller(Path(directory))
                 try:
-                    with patch.dict('generative_driver.configurator.STAGE_TOOLS', {'acquire': ['interface_execute']}):
+                    with patch.dict('generative_driver.stage_preparation.STAGE_TOOLS',
+                                    {'acquire': ['interface_execute']}):
                         run, assignment = self._idle_run(controller, effects=['read', 'write'],
                                                          binding={'host': '127.0.0.1', 'port': 9})
                     model = Path(assignment['workspace']) / 'model'; model.mkdir(parents=True)
@@ -5135,7 +5138,8 @@ class ConfiguratorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch('generative_driver.toolkit.call_tool', fake_call_tool):
             controller = Controller(Path(directory) / 'home')
             try:
-                with patch.dict('generative_driver.configurator.STAGE_TOOLS', {'acquire': ['acquire_serial_listen', 'probe_run']}):
+                with patch.dict('generative_driver.stage_preparation.STAGE_TOOLS',
+                                {'acquire': ['acquire_serial_listen', 'probe_run']}):
                     run, assignment = self._serial_run(controller, effects=('read', 'reset'))
                     request = {**run, 'assignment_id': assignment['id']}
                     model_dir = Path(assignment['workspace']) / 'model'; model_dir.mkdir(parents=True)
@@ -5291,7 +5295,8 @@ class ConfiguratorTests(unittest.TestCase):
         identity = {'vendor_id': 0x10C4, 'product_id': 0xEA60}
         with tempfile.TemporaryDirectory() as directory, patch('generative_driver.toolkit.call_tool', fake_call_tool), \
              patch('interface_runtime.transports.resolve_serial_port', lambda binding, ports=None: '/dev/cu.x'), \
-             patch.dict('generative_driver.configurator.STAGE_TOOLS', {'acquire': ['acquire_serial_listen', 'interface_execute']}):
+             patch.dict('generative_driver.stage_preparation.STAGE_TOOLS',
+                        {'acquire': ['acquire_serial_listen', 'interface_execute']}):
             controller = Controller(Path(directory) / 'home')
             try:
                 run, assignment = self._serial_run(controller, binding=identity)

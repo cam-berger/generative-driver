@@ -171,7 +171,7 @@ def _latest_ledger(accepted):
 def emitted_ledger(accepted, inputs):
     """The ledger an emit handoff carries: the latest accepted one that names the model and the behaviour table
     among emit's `inputs`, by the digests of their bytes, or None. Emit may be given an earlier model than the
-    latest (`_emit_inputs`), and a ledger describes one model and one table."""
+    latest (`stage_preparation`), and a ledger describes one model and one table."""
     def sha(path):
         try:
             return hashlib.sha256(path.read_bytes()).hexdigest()

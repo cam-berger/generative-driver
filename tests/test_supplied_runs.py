@@ -1468,6 +1468,7 @@ class CatchUpTests(TaskRunCase):
         import sys
         import threading
         from unittest.mock import patch
+        from generative_driver import stage_preparation
         from generative_driver.configurator import Controller
         from generative_driver.device_client import DeviceUnavailable
         device_a = SuppliedDevice(self.root / 'device-a', replies=GAUGE)
@@ -1492,7 +1493,7 @@ class CatchUpTests(TaskRunCase):
         controller.call('cancel', run)
         stopped(controller, run)
         entered, release = threading.Event(), threading.Event()
-        real_ready = controller._device_ready
+        real_ready = stage_preparation.device_ready
         def slow_old_device(spec):
             if (spec.get('_device') or {}).get('session_id') == device_a.session_id:
                 entered.set()
@@ -1505,10 +1506,10 @@ class CatchUpTests(TaskRunCase):
                 controller.call('resume', run)
             except Exception as exc:
                 errors.append(exc)
-        with patch.object(controller, '_device_ready', side_effect=slow_old_device):
+        with patch.object(stage_preparation, 'device_ready', side_effect=slow_old_device):
             stale = threading.Thread(target=stale_resume, daemon=True)
             stale.start()
-            self.assertTrue(entered.wait(5), 'stale resume did not enter _device_ready')
+            self.assertTrue(entered.wait(5), 'stale resume did not enter device_ready')
             # Meanwhile attach replacement device B and resume the run on device B.
             controller.call('attach_device', {**run, 'token': token, 'device': device_b.descriptor})
             resumed = controller.call('resume', run)

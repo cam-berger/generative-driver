@@ -410,14 +410,14 @@ class AssignmentTests(ProbeCase):
 
     def test_01_B7_stm32_the_acquire_stage_of_a_probe_run_is_assigned_the_tool_and_told_of_the_probe(self):
         import json
-        from generative_driver import configurator
+        from generative_driver.stage_preparation import STAGE_TOOLS
         plain = self.stages(binding={'port': SERIAL_PORT})
         self.assert_unchanged(plain, SERIAL_CONTEXT)
         declared = self.stages(binding={'port': SERIAL_PORT, 'debug_probe': {**STLINK, 'serial_number': '0670FF3632'}})
         self.assert_gained(declared, plain)
         # The worker is told that a probe exists, never which.
         self.assertNotIn('0670FF3632', json.dumps(declared['acquire'][1]))
-        self.assertEqual(configurator.STAGE_TOOLS['acquire'], ACQUIRE_TOOLS)
+        self.assertEqual(STAGE_TOOLS['acquire'], ACQUIRE_TOOLS)
 
     def test_01_B7_stm32_a_run_without_a_declared_probe_and_a_supplied_run_are_assigned_what_they_were(self):
         import copy

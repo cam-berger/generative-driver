@@ -7,7 +7,8 @@ import unittest
 from test_device_sessions import demonstration_device, recorded
 from test_driver_contract import emit_fixture, controlled_model
 from test_package import example_model
-from generative_driver.configurator import Controller, digest, _frozen_package, _fresh_reuse
+from generative_driver.configurator import Controller, digest, _fresh_reuse
+from generative_driver.emitted_package import frozen_package
 
 
 class OwnerGeneratedTests(unittest.TestCase):
@@ -41,7 +42,7 @@ class OwnerGeneratedTests(unittest.TestCase):
             self.assertEqual(result, owner.call('mcp_tool', {**identity, 'name': name, 'arguments': {}, 'request_id': 'measure-1'}))
             with owner.store.db() as db:
                 events = [json.loads(r['payload']) for r in db.execute("SELECT payload FROM events WHERE kind='tool.finished'")]
-            frozen = _frozen_package(accepted[0]['artifacts'][0])
+            frozen = frozen_package(accepted[0]['artifacts'][0])
             check, diff = _fresh_reuse(frozen, events, grants=['read'])
             self.assertTrue(check['passed'], (check, diff))
             self.assertFalse(_fresh_reuse(frozen, [{**events[0], 'name': 'emit_test_live',

@@ -2533,9 +2533,9 @@ class FinalVerdictTests(unittest.TestCase):
         unscored, unless the package failed its offline emit_check. Listening needs no grant, so a device no worker
         listened to is the candidate pipeline's omission: not equivalent. With the grant, or on a device that was heard
         to stay quiet, the same runs are judged as usual."""
-        from generative_driver.configurator import (Controller, REPLAY_UNGRANTED, SUPPLIED, UNGRANTED, UNHEARD,
-                                                    UNLISTENED, UNREACHABLE, _fresh_reuse, _frozen_package, _ungranted,
-                                                    digest)
+        from generative_driver.configurator import (Controller, REPLAY_UNGRANTED, UNGRANTED, UNHEARD, UNLISTENED,
+                                                    UNREACHABLE, _fresh_reuse, _ungranted, digest)
+        from generative_driver.emitted_package import SUPPLIED, frozen_package
         from generative_driver.toolkit import call_tool
         from test_package import example_model, example_replay
         # The real tools under the read grant alone, as the gateway dispatches them, on a model whose uart channel
@@ -2561,7 +2561,7 @@ class FinalVerdictTests(unittest.TestCase):
             self.assertEqual((checked['_exit'], checked['replay_status'], checked['source_evidence_kind']),
                              (0, 'passed', 'replay'), checked)
             # No generated call of this package is dispatched under the read grant alone, so fresh reuse has none.
-            frozen = _frozen_package({'path': package, 'sha256': digest(package)}, strict=True)
+            frozen = frozen_package({'path': package, 'sha256': digest(package)}, strict=True)
             self.assertIs(frozen['resets_on_open'], True)
             check, diff = _fresh_reuse(frozen, [], [], ['read'])
             self.assertEqual((check['passed'], [d['reason'] for d in diff]), (None, [UNGRANTED]))
@@ -2665,7 +2665,8 @@ class FinalVerdictTests(unittest.TestCase):
         """Without an operator-owned binding the gateway refuses every device connection, so neither a live probe nor
         fresh reuse could reach a device. That is the operator's limit, not the driver's: the verdict is unscored,
         unless the emitted package failed its offline emit_check."""
-        from generative_driver.configurator import Controller, SUPPLIED, UNBOUND
+        from generative_driver.configurator import Controller, UNBOUND
+        from generative_driver.emitted_package import SUPPLIED
         unreplayed = ('the emitted package passed emit_check without a replay of the recorded device exchanges (' + SUPPLIED + ')')
         for replay, equivalent, reasons, refusals in (
                 ('supplied', None, [unreplayed, UNBOUND], ['No operator-owned device binding for this stage']),
@@ -2689,7 +2690,8 @@ class FinalVerdictTests(unittest.TestCase):
         candidate emit_check rejected offline, or several packages handed off is the pipeline's failure whatever the
         device access: not equivalent. So is a device no worker listened to, which needs no grant. A package whose
         runtime needs the reset grant its channel declares could not be probed live either."""
-        from generative_driver.configurator import SUPPLIED, UNBOUND, UNHEARD, UNLISTENED, UNREACHABLE, _self_evidence, digest
+        from generative_driver.configurator import UNBOUND, UNHEARD, UNLISTENED, UNREACHABLE, _self_evidence, digest
+        from generative_driver.emitted_package import SUPPLIED
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             one, two = thermometer_package(root, 'one'), thermometer_package(root, 'two')
@@ -2767,9 +2769,9 @@ class FinalVerdictTests(unittest.TestCase):
     def records(self, controller, run, result):
         """What the final verdict judged of a finished run, from the configurator's own records: the facts of the frozen
         package and the tool.finished payloads of fresh reuse, in order."""
-        from generative_driver.configurator import _frozen_package
+        from generative_driver.emitted_package import frozen_package
         package = next(a for h in result['accepted_handoffs'] if h['stage'] == 'emit' for a in h['artifacts'])
-        return _frozen_package(package, strict=True), [
+        return frozen_package(package, strict=True), [
             e['data'] for e in controller.call('events', run)['events']
             if e['kind'] == 'tool.finished' and e['data']['stage'] == 'reuse']
 
@@ -3234,13 +3236,14 @@ class FinalVerdictTests(unittest.TestCase):
         notes read it."""
         from unittest.mock import patch
         import interface_runtime.package as runtime_package
-        from generative_driver.configurator import _frozen_package, digest
+        from generative_driver.configurator import digest
+        from generative_driver.emitted_package import frozen_package
         with tempfile.TemporaryDirectory() as directory:
             package = thermometer_package(Path(directory), operations={
                 'identify': {'effect': 'read'}, 'read_temperature': {'effect': 'read'}, 'set_rate': {'effect': 'write'},
                 'settle': {'effect': 'read', 'steps': [{'op': 'delay', 'ms': 1}]}})
             frozen = {'path': str(package), 'sha256': digest(package)}
-            facts = _frozen_package(frozen, strict=True)
+            facts = frozen_package(frozen, strict=True)
             self.assertEqual((facts['identity'], facts['functions']), ('identify', ['read_temperature', 'set_rate']))
             self.assertEqual(facts['effects'],
                              {'identify': 'read', 'read_temperature': 'read', 'set_rate': 'write', 'settle': 'read'})
@@ -3258,15 +3261,15 @@ class FinalVerdictTests(unittest.TestCase):
                     raise PermissionError(13, 'Permission denied', str(path))
                 return real_digest(path)
             with patch.object(runtime_package, 'digest', unreadable):
-                self.assertIsNone(_frozen_package(frozen)['identity'])
+                self.assertIsNone(frozen_package(frozen)['identity'])
                 with self.assertRaises(PermissionError):
-                    _frozen_package(frozen, strict=True)
+                    frozen_package(frozen, strict=True)
             driver = package / 'drivers' / 'scripted_thermometer.json'
             for name, change in (('unparseable', lambda: driver.write_text('{"identity": ')),
                                  ('absent', driver.unlink)):
                 with self.subTest(driver=name):
                     change()
-                    facts = _frozen_package(frozen, strict=True)
+                    facts = frozen_package(frozen, strict=True)
                     self.assertEqual((facts['identity'], facts['effects'], facts['functions'], facts['tools']),
                                      (None, None, None, None))
                     self.assertEqual(facts['manifest_sha256'], digest(package / 'manifest.json'))
@@ -3275,7 +3278,8 @@ class FinalVerdictTests(unittest.TestCase):
         """The runtime reads a model with its strict bounded reader, which accepts a UTF-8 byte-order mark (as
         PowerShell 5.1 writes) or UTF-16. The configurator's readers of a frozen package and of a dispatched model read
         the same bytes the same way, so such a model keeps its identity, functions, effects and channel."""
-        from generative_driver.configurator import _frozen_package, _model_channel, digest, operation_effects
+        from generative_driver.configurator import _model_channel, digest, operation_effects
+        from generative_driver.emitted_package import frozen_package
         model = thermometer_model()
         model['channel'] = {'type': 'uart', 'baudrate': 115200, 'resets_on_open': True}
         for encoding, encoded in (('UTF-8 with a byte-order mark', lambda text: b'\xef\xbb\xbf' + text.encode('utf-8')),
@@ -3288,7 +3292,7 @@ class FinalVerdictTests(unittest.TestCase):
                 manifest = json.loads((package / 'manifest.json').read_text(encoding='utf-8'))
                 manifest['files']['drivers/scripted_thermometer.json'] = digest(driver)
                 (package / 'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
-                facts = _frozen_package({'path': str(package), 'sha256': digest(package)}, strict=True)
+                facts = frozen_package({'path': str(package), 'sha256': digest(package)}, strict=True)
                 self.assertEqual((facts['identity'], facts['functions'], facts['effects'], facts['resets_on_open']),
                                  ('identify', ['read_temperature'], {'identify': 'read', 'read_temperature': 'read'}, True))
                 # The gateway's readers of a model that a worker's call names, in a folder of its own.
@@ -3815,7 +3819,8 @@ class RealToolVerdictTests(unittest.TestCase):
         """get_chip_id sends the device what identify sends: running or probing it on the device asks nothing identity
         does not, so it is no function, whatever it accepts back (another capture name or timeout, no expectation, a
         looser one or another receive bound). Running and probing a function that sends something else is equivalent."""
-        from generative_driver.configurator import REPLAY_IDENTITY_ONLY, _frozen_package, digest
+        from generative_driver.configurator import REPLAY_IDENTITY_ONLY, digest
+        from generative_driver.emitted_package import frozen_package
         identify = thermometer_model()['operations']['identify']['steps'][0]
         unexpecting = {key: value for key, value in identify.items() if key != 'expect'}
         for alias_name, alias in (
@@ -3830,7 +3835,7 @@ class RealToolVerdictTests(unittest.TestCase):
                 with self.subTest(alias=alias_name, operations=operations), tempfile.TemporaryDirectory() as directory:
                     ran, frozen = [], []
                     def reuse(call, package, workspace):
-                        frozen.append(_frozen_package({'path': str(package), 'sha256': digest(package)}, strict=True))
+                        frozen.append(frozen_package({'path': str(package), 'sha256': digest(package)}, strict=True))
                         ran.extend(call(operation) for operation in operations)
                     result, _ = self.run_generic(Path(directory) / 'home', reuse, model=model,
                                                  probe_operation=operations[-1])
@@ -4195,7 +4200,8 @@ class RealToolVerdictTests(unittest.TestCase):
     def test_relabelled_or_fabricated_live_probe_is_never_counted_as_recorded_live_evidence(self):
         """A probe file whose evidence_kind was edited to 'live' (or fabricated) was never recorded by the
         configurator on its device connection: emit records SUPPLIED and the verdict is not equivalent."""
-        from generative_driver.configurator import REPLAYED, SUPPLIED, _self_evidence, digest
+        from generative_driver.configurator import _self_evidence, digest
+        from generative_driver.emitted_package import REPLAYED, SUPPLIED
         from generative_driver.toolkit import call_tool
         rx = {'mode': 'until', 'delimiter_hex': '0a', 'max_bytes': 64}
         with tempfile.TemporaryDirectory() as directory:
@@ -4237,7 +4243,8 @@ class RealToolVerdictTests(unittest.TestCase):
 
     def test_encoded_identity_aliases_and_zero_param_identity_replays_are_not_functions(self):
         """Steps are compared by the encoded bytes reaching the device, not raw tx token lists."""
-        from generative_driver.configurator import REPLAY_IDENTITY_ONLY, _frozen_package, digest
+        from generative_driver.configurator import REPLAY_IDENTITY_ONLY, digest
+        from generative_driver.emitted_package import frozen_package
         rx = {'mode': 'until', 'delimiter_hex': '0a', 'max_bytes': 64}
         cases = (
             ('split text', {}, [{'text': 'ID'}, {'text': '\n'}]),
@@ -4255,13 +4262,13 @@ class RealToolVerdictTests(unittest.TestCase):
             model['provenance'].append({'item': 'operations.alias_id', 'source': 'scripted fixture'})
             with self.subTest(alias=label), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                # Build package directly and inspect _frozen_package static functions.
+                # Build package directly and inspect frozen_package static functions.
                 pkg = thermometer_package(root / 'pkg', operations={
                     'identify': model['operations']['identify'],
                     'read_temperature': model['operations']['read_temperature'],
                     'alias_id': model['operations']['alias_id'],
                 }, probed='identify')
-                frozen = _frozen_package({'path': str(pkg), 'sha256': digest(pkg)}, strict=True)
+                frozen = frozen_package({'path': str(pkg), 'sha256': digest(pkg)}, strict=True)
                 self.assertEqual(frozen['functions'], ['read_temperature'], (label, frozen))
 
         # Parameterless split-text alias probed live must still be judged not equivalent (REPLAY_IDENTITY_ONLY).
@@ -4305,7 +4312,7 @@ class RealToolVerdictTests(unittest.TestCase):
                     self.assertEqual(probe['_exit'], 0, probe)
                     pkg = call_tool('emit_package', {'run_dir': str(root / 'run'), 'model_dir': str(mdir),
                                                      'probe_json': probe['probe']})['package_dir']
-                    frozen = _frozen_package({'path': pkg, 'sha256': digest(pkg)}, strict=True)
+                    frozen = frozen_package({'path': pkg, 'sha256': digest(pkg)}, strict=True)
                     self.assertIn('echo_id', frozen['functions'])
                     self.assertIs(frozen['replayed_function'], expected_replayed, frozen)
 

@@ -15,6 +15,7 @@ from .candidate_context import _state
 from ..device_answers import TESTING
 from ..device_client import offers_readings
 from ..device_evidence import absent_model
+from ..emitted_package import emit_check_failure, observed_packages, packaged_record, verified_by
 from ..integrity import IntegrityError, digest
 
 # The behaviour table an interpretation hands on beside its model (`interface_runtime.behaviour`).
@@ -292,8 +293,7 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         table = _table(_handoff_with(accepted, ('probe',), 'model.json', model_sha), 'probe')
         if table is not None:
             (ws/'model'/BEHAVIOUR).write_bytes(table)
-        from ..configurator import _packaged_record
-        raw = _packaged_record(json.loads(content), _successful_records(accepted, model_sha))
+        raw = packaged_record(json.loads(content), _successful_records(accepted, model_sha))
         if raw is not None:
             (ws/'probe.json').write_bytes(raw)
             return {'objective': 'Use emit_package with the supplied immutable model and successful probe, then '
@@ -391,7 +391,6 @@ def _emitted(ws, report, options):
     an emit_package of this assignment built, by the hash it recorded when the tool returned (`options['emit_builds']`).
     The report may name which package, never its hash. A package the worker wrote or changed is not handed on, so it is
     never graded. Returns (packages, not_handed_off, dropped)."""
-    from ..configurator import _observed_packages
     builds, named, dropped = options.get('emit_builds') or {}, [], []
     artifacts = report.get('artifacts') if isinstance(report, dict) else None
     for artifact in artifacts if isinstance(artifacts, list) else []:
@@ -403,8 +402,8 @@ def _emitted(ws, report, options):
             named.append(path)
         else:
             dropped.append({'path': raw, 'reason': 'Reported artifact is outside the assigned workspace'})
-    packages, not_handed_off, gone = _observed_packages(named, builds, set(builds.values()),
-                                                        'not built by emit_package in this assignment')
+    packages, not_handed_off, gone = observed_packages(named, builds, set(builds.values()),
+                                                       'not built by emit_package in this assignment')
     return packages, not_handed_off, dropped + gone
 
 
@@ -534,7 +533,6 @@ def observe_stage(stage, run_dir, workspace, report, accepted=None, options=None
                          + ': device evidence, not a grade')
     if stage == 'emit':
         from ..toolkit import call_tool
-        from ..configurator import _emit_check_failure, _verified_by
         packages, not_handed_off, dropped = _emitted(ws, report, options)
         rejected, live_probes = [], options.get('live_probes') or ()
         noted = {'candidates': len(packages), **({'not_handed_off': not_handed_off} if not_handed_off else {})}
@@ -549,9 +547,9 @@ def observe_stage(stage, run_dir, workspace, report, accepted=None, options=None
                 state.update(package_sha256=digest(package), package_manifest_sha256=hashlib.sha256(manifest_path.read_bytes()).hexdigest())
                 _write(path, state)
                 return _observed([package], [{'name': 'package_integrity_and_replay', 'passed': True,
-                                              'verified_by': [_verified_by(package, result, live_probes)],
+                                              'verified_by': [verified_by(package, result, live_probes)],
                                               **({'rejected': rejected} if rejected else {}), **noted}], dropped)
-            rejected.append({'package': package.name, 'reason': _emit_check_failure(result)})
+            rejected.append({'package': package.name, 'reason': emit_check_failure(result)})
         return _observed([], [{'name': 'package_integrity_and_replay', 'passed': False,
                                'reason': 'No package emit_package built in this assignment passed integrity and replay',
                                **({'rejected': rejected} if rejected else {}), **noted}],

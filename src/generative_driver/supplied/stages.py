@@ -14,6 +14,7 @@ from ._files import accepted_artifact as _artifact, write_json as _write
 from .candidate_context import _state
 from ..device_answers import TESTING
 from ..device_client import offers_readings
+from ..device_evidence import absent_model
 from ..integrity import IntegrityError, digest
 
 # The behaviour table an interpretation hands on beside its model (`interface_runtime.behaviour`).
@@ -465,7 +466,6 @@ def observe_stage(stage, run_dir, workspace, report, accepted=None, options=None
                              'candidate\'s own predicted-reply qualification; meaning rests on the device')
         if intact and not present:
             # The worker ran and left no model: a difference the run repairs before any probe is prepared.
-            from ..configurator import absent_model
             observed['device_diff'] = absent_model()
         return observed
     if stage in ('probe', 'ground'):

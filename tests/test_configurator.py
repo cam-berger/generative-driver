@@ -114,7 +114,7 @@ class OutcomeModelTests(unittest.TestCase):
                 self.assertEqual((outcome.kind, outcome.reason), ('advance', None))
 
     def test_06_A1_a_difference_at_interpret_revises_within_the_repair_budget_with_a_reason_of_its_own(self):
-        from generative_driver.configurator import absent_model
+        from generative_driver.device_evidence import absent_model
         diff = absent_model()
         outcome = self.decide('interpret', checked={'device_diff': diff}, repairs=1, max_repairs=2)
         self.assertEqual((outcome.kind, outcome.reason, outcome.diff, outcome.category),
@@ -460,7 +460,7 @@ def thermometer_table(**rows):
 class DeviceRepairTests(unittest.TestCase):
     """Generic ground runs a worker; model-versus-device differences the configurator observed drive repair."""
     def test_device_diff_holds_only_model_faults_on_the_device_connection_with_the_assigned_model(self):
-        from generative_driver.configurator import _device_diff, _probe_records
+        from generative_driver.device_evidence import _device_diff, _probe_records
         ws = Path('/w').resolve()
         model, record = str(ws / 'inputs' / '0-model'), str(ws / 'inputs' / '1-0-interface-1.json')
         assignment = {'stage': 'ground', 'workspace': str(ws), 'inputs': {model: 'model-sha', record: 'record-sha'}}
@@ -841,7 +841,7 @@ class DeviceRepairTests(unittest.TestCase):
         # Emit may be given an earlier model, when the latest wrote no successful record. Its ledger is the latest
         # one that names that model and that table; a model no ledger names has none.
         import hashlib
-        from generative_driver.configurator import _emitted_ledger
+        from generative_driver.device_evidence import emitted_ledger
         sha = lambda text: hashlib.sha256(text.encode()).hexdigest()
         def handoff(model, table, agreed):
             ledger = {'table': {'name': 'behaviour.json', 'sha256': sha(table)}, 'model_sha256': sha(model),
@@ -860,10 +860,10 @@ class DeviceRepairTests(unittest.TestCase):
                     (folders[name] / 'behaviour.json').write_text(table, encoding='utf-8')
             record = Path(directory) / 'interface-1.json'
             record.write_text('{}', encoding='utf-8')
-            given = lambda name: _emitted_ledger(accepted, [str(folders[name]), str(record)])
+            given = lambda name: emitted_ledger(accepted, [str(folders[name]), str(record)])
             self.assertEqual(given('first')['counts'], {'agreed': 2})
             self.assertEqual([given(name) for name in ('other-table', 'unknown', 'no-table')], [None, None, None])
-            self.assertIsNone(_emitted_ledger(accepted, [str(record)]))
+            self.assertIsNone(emitted_ledger(accepted, [str(record)]))
 
     def test_pilot02_F12_a_probe_that_meets_a_rejection_the_table_predicts_advances_without_a_repair(self):
         # The real tools run the model's read on a scripted line device that answers it once, then gives the line
@@ -2034,7 +2034,7 @@ class BehaviourDifferenceTests(unittest.TestCase):
                 'effects': [], **more}
 
     def read(self, events, answers=None):
-        from generative_driver.configurator import _device_answers, _device_diff
+        from generative_driver.device_evidence import _device_answers, _device_diff
         return (_device_diff(events, self.assignment, None, None, answers), _device_answers(events, self.assignment))
 
     def test_pilot02_F5_a_call_naming_an_accepting_row_that_the_device_rejects_is_a_difference_naming_the_row(self):
@@ -2099,7 +2099,7 @@ class BehaviourDifferenceTests(unittest.TestCase):
                 self.assertEqual(self.read([event]), ([], []))
 
     def test_pilot02_F11_the_probe_diff_of_a_record_that_holds_an_answer_is_not_a_difference(self):
-        from generative_driver.configurator import _answer_records, _device_diff
+        from generative_driver.device_evidence import _answer_records, _device_diff
         defects = [{'where': 'operations.set.steps.0', 'what': 'response expectation mismatch', 'fault': 'model'}]
         def probe_diff(dispatch, sha):
             return {'name': 'probe_diff', 'ok': False, 'dispatch_id': dispatch, 'connected': False,
@@ -3379,15 +3379,15 @@ class StageBoundaryTests(unittest.TestCase):
         # Catches a dispatch checked only on arrival: the stage's handoff committed while the call was on its way to
         # being marked, so the call ran against a closed assignment, outside the stage that observed it.
         from unittest.mock import patch
-        from generative_driver import configurator
-        real_digests, outcome = configurator._argument_digests, []
+        from generative_driver import device_evidence
+        real_digests, outcome = device_evidence.argument_digests, []
         def work(controller, request, call):
             assignment = gateway_identity(request)['assignment_id']
             def accepted_meanwhile(arguments):
                 with controller.store.db() as db:
                     db.execute("UPDATE assignments SET state='accepted' WHERE id=?", (assignment,))
                 return real_digests(arguments)
-            with patch.object(configurator, '_argument_digests', side_effect=accepted_meanwhile):
+            with patch.object(device_evidence, 'argument_digests', side_effect=accepted_meanwhile):
                 try:
                     call('emit_package', {'model_dir': str(Path(request.workspace) / 'model'),
                                           'probe': str(Path(request.workspace) / 'probe.json')})

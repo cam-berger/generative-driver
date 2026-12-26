@@ -21,8 +21,8 @@ def take_notes(result, checked, outcome, *, refusals=(), missing=(), undocumente
     says whether the kit analysis was made, or why not, and whether the stage interpreted as tasks, with the hashes of
     the records they kept. A probe or ground stage's `behaviour` is the ledger of the assigned model's behaviour table
     (`behaviour_ledger`), `behaviour_changes` the rows a repaired table added, removed and changed, and `device_answers`
-    the rejections and silences the table predicts (`_behaviour`); each is left out when there is none, and the emit
-    handoff carries the run's final ledger (`_emitted_ledger`).
+    the rejections and silences the table predicts (`device_evidence`); each is left out when there is none, and the
+    emit handoff carries the run's final ledger (`device_evidence.emitted_ledger`).
     """
     report = result.get('report') if isinstance(result.get('report'), dict) else {}
     listed = lambda key: report[key] if isinstance(report.get(key), list) else []

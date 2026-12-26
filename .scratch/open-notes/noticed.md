@@ -17,7 +17,8 @@ and `.scratch/test-noise/`.
   `default_home()` reads (`client.py:205`). Its list of replies without `error` leaves out the one `call` gives with
   `autostart=False` when the service is not reachable (`client.py:373`). (untangle, kit-fixes)
 - `docs/client-interface.md:175`: the rows of `handoffs` are said to be read in `rowid` order. The service reads them
-  `ORDER BY created` (`configurator.py:1483` and `:2685`), and the two orders differ if the clock steps back. (untangle)
+  `ORDER BY created` (`run_store.py:169` and `configurator.py:288`), and the two orders differ if the clock steps back.
+  (untangle)
 - `docs/client-interface.md:181`: "saved candidates" of the replay executor are named but never defined. (untangle)
 - `docs/codex.md:8`: the guide tells the user to run `codex --version`, though another program of that name may come
   first on `PATH`. The guide warns of this; `doctor` never runs a `codex` it finds on `PATH`. (kit-fixes)
@@ -85,29 +86,29 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   other's whole run. (package-format)
 - `client_interface.py:16`: `device_errors` is `device_client.descriptor_errors` under a second name, and `help()`
   shows it as `descriptor_errors`, a name the interface does not offer. (untangle)
-- `configurator.py:184`: the form of `evaluation_token_sha256` is checked only for a run on a supplied device. A run
+- `start_request.py:143`: the form of `evaluation_token_sha256` is checked only for a run on a supplied device. A run
   without one keeps any value given under that key, unchecked. (untangle)
-- `configurator.py:367` and `:799` and `device_recovery.py:109`: the reasons with which a stage stops for an uncertain
+- `configurator.py:108` and `:118` and `device_recovery.py:109`: the reasons with which a stage stops for an uncertain
   effect still say "operator reconciliation". They are not the refusal of a dispatch, so the dispatch-outcome Run kept
   their texts. (dispatch-outcome)
-- `configurator.py:622`, `:2333` and `:2815`, and `device_first.py:48`, name things "contract" against the wording
-  rule of `STANDARDS.md`: `model_contract`, `candidate-task-contract/1` and `executable_model_contract`.
-  (package-format)
-- `configurator.py:1632`: when `resume` finds an integrity fault on a cancelled run, it calls
+- `device_evidence.py:266`, `stage_preparation.py:125`, `stage_check.py:84` and `device_first.py:48` name
+  things "contract" against the wording rule of `STANDARDS.md`: `model_contract`, `candidate-task-contract/1` and
+  `executable_model_contract`. (package-format)
+- `configurator.py:406`: when `resume` finds an integrity fault on a cancelled run, it calls
   `RunStore.state(run_id, 'blocked', ...)`, which changes nothing while the run is cancelled. The run stays `cancelled`
   and no event records the fault. (kit-fixes)
-- `configurator.py:1675`: `_configured_executors` raises on a `config.json` that is not valid JSON or not an object. A
+- `start_request.py:83`: `_configured_executors` raises on a `config.json` that is not valid JSON or not an object. A
   `start` is then refused with the bare `JSONDecodeError` or `AttributeError` text, which does not name the file.
   (kit-fixes)
-- `configurator.py:1827`: a run whose budget runs out during a stage has that stage accepted first and is blocked
+- `configurator.py:555`: a run whose budget runs out during a stage has that stage accepted first and is blocked
   before the next, so a resume does not repeat the stage. Not re-checked. (stm32-acquire)
-- `configurator.py:2066`: a failed cleanup before the verdict no longer keeps the binding's lease; the event
+- `configurator.py:813`: a failed cleanup before the verdict no longer keeps the binding's lease; the event
   `cleanup.failed` and the log entry are the only trace. (dispatch-outcome)
-- `configurator.py:2380` and `supplied/stages.py:335`: an interpret stage is prepared inline, with no deadline, so a
+- `stage_preparation.py:172` and `supplied/stages.py:364`: an interpret stage is prepared inline, with no deadline, so a
   preparation that hangs holds its run. Each makes a `gd-candidate-*` workspace in the system temporary directory, and
   each interpret task a `gd-task-*` one (`interpret_tasks.py:445`); nothing removes them. (kit-fixes)
-- `configurator.py:2754`, `_check`: its emit part keeps its own success condition for `emit_check`. (dispatch-outcome)
-- `configurator.py:3358`: the refusal of a `condition_id` says "sampled-sensor", a device family the tool no longer
+- `stage_check.py:179`: the emit part keeps its own success condition for `emit_check`. (dispatch-outcome)
+- `worker_gateway.py:122`: the refusal of a `condition_id` says "sampled-sensor", a device family the tool no longer
   knows. The texts a worker gets on a supplied device call it "the provided emulator" and "the emulated device"
   (`supplied/stages.py:21` and others), and the approval for such a run is the value `emulator` (`mcp.py:83`, `cli.py`,
   `docs/setup.md`, `docs/client-interface.md`). The tool's term is "supplied device"; renaming the approval changes the
@@ -120,9 +121,13 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   read of its worker may still run in a child of the stopped configurator. Decision 3 of ADR 0011 widened this to a
   run granted `write` or `actuate` with no pending effect. The reviewer named it as worth the owner's eye. Not
   re-checked. (dispatch-outcome)
-- `configurator.py:401`, `absent_model`: the context file of a repair that starts from an attempt with no model still
+- `device_evidence.py:352`, `absent_model`: the context file of a repair that starts from an attempt with no model still
   speaks of correcting the latest candidate; the defect entry is what says the model is missing. A device-first
   interpretation that leaves no model reads the device again on its repair, read-only as before. (run-faults)
+- `start_request.py:45`: a start on a supplied device may name `vector_tables` and `interpretation`. Both are
+  checked and stored, and nothing on that path reads them: `supplied.stages.stage_options` hands on the two analysis
+  homes only, and no kit analysis is made there. `docs/client-interface.md` promises `vector_tables` a use.
+  (split-configurator)
 - `daemon.py:122`: the service logs every refused request, so a client that polls `status` by a `request_id` that
   started no run adds one line to `daemon.log` per poll. (untangle)
 - `daemon.py:125`: a reply that cannot be written as JSON, such as a result that holds NaN, raises `ValueError`, which
@@ -191,8 +196,8 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `src/interface_runtime/package.py:141`: for a manifest whose `name` or `version` breaks the rule, the check says "it
   holds exactly schema, name, version, drivers and files", which names neither the field nor the limit.
   (package-format)
-- Line length: 390 lines under `src/` and 426 under `tests/`, in 65 files, are longer than the 120 columns
-  `STANDARDS.md` allows; 178 are in `configurator.py`, whose longest is 204 (`:3390`), and 292 in
+- Line length: 328 lines under `src/` and 425 under `tests/`, in 76 files, are longer than the 120 columns
+  `STANDARDS.md` allows; 63 are in `configurator.py`, whose longest is 172 (`:566`), and 283 in
   `tests/test_configurator.py`. (kit-fixes, untangle, package-format)
 
 ## Tests and evidence
@@ -220,8 +225,8 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   `running` without waiting for `stopping` to be false. A benchmark test once failed on Windows after such a wait.
   Whether the code after each needs the worker stopped was not checked. (untangle)
 - `tests/test_client_surface.py:272`, `tests/test_service_log.py:268` and `tests/test_supplied_runs.py:936` patch the
-  private `Controller._release`, and `tests/test_service_log.py` also calls `_release` (`:286`), `_device_call` (`:302`)
-  and `device_recovery.reconcile` (`:316`). Tests write run rows straight into the home's database
+  private `Controller._release`, and `tests/test_service_log.py` also calls `_release` (`:289`) and
+  `device_recovery.reconcile` (`:340`). Tests write run rows straight into the home's database
   (`tests/test_service_log.py:220` and `:246`, `tests/test_run_status.py:144`, `tests/test_tool_process.py:172`), so a
   change of those names or tables breaks them. (untangle, kit-fixes)
 - `tests/test_dashboard.py:149` has the sample reason `emit_test_live failed on the device (dispatch 9)`, which the

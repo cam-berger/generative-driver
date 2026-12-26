@@ -2471,6 +2471,17 @@ class FinalVerdictTests(unittest.TestCase):
                     self.assertNotIn('pending_effects', source)
                     self.assertIsNone(re.search(r'\bSET\b[^\'"]*\buncertain\s*=', source))
 
+    def test_split_S1_no_module_but_the_daemon_takes_a_name_from_the_configurator(self):
+        """Each rule about a run stands in a module the configurator asks. One that asked the configurator in turn, at
+        its top or from inside a function, would tie the two together again."""
+        import ast
+        import generative_driver
+        package = Path(generative_driver.__file__).parent
+        asking = {path.relative_to(package).as_posix() for path in package.rglob('*.py')
+                  for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))) if isinstance(node, ast.ImportFrom)
+                  if 'configurator' in ((node.module or '').split('.')[-1], *(name.name for name in node.names))}
+        self.assertEqual(asking, {'daemon.py'})
+
     def test_only_a_named_host_failure_is_a_host_fault(self):
         """The emit stage stops for the host only on a positive list; any other toolchain error refuses the content."""
         from generative_driver.dispatch_outcome import read

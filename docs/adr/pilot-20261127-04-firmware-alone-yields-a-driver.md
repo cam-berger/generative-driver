@@ -23,7 +23,7 @@ A run with firmware and a mission but no device emits nothing.
   `docs/design.md` (amendment of 2026-10-07) lists "a missing binding" among operator stops.
 - A package needs a successful probe record: `emit_package` (`src/generative_driver/_toolchain/interface.py:231`),
   `check_probe` (`src/interface_runtime/evidence.py:264`, kinds `live` and `replay` only), the manifest
-  (`src/interface_runtime/package.py:89`) and both emit preparations (`configurator.py:2037` `_emit_inputs`,
+  (`src/interface_runtime/package.py:89`) and both emit preparations (`stage_preparation.py` `_emit_inputs`,
   `supplied/stages.py:254`: "emit_package needs one, so report what is missing").
 
 ## Behaviour
@@ -65,9 +65,9 @@ Recommended, with the alternative:
 
 Not verified when this ticket was written; settle before the ADR:
 
-- What a generic run does at probe, ground and reuse when the operator bound no device (`configurator.py:2065`
-  `_prepare`, the gateway's refusals).
-- What `_self_evidence` (`configurator.py:980`) records when no device call was made.
+- What a generic run does at probe, ground and reuse when the operator bound no device
+  (`stage_preparation.prepare`, the gateway's refusals).
+- What `self_evidence` (`verdict.py`) records when no device call was made.
 - Whether benchmark code reads `evidence_kind`.
 
 ADR 0012 answers all three under "Verified current state before this change"; no benchmark code is in this

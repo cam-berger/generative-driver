@@ -3,9 +3,9 @@
 Status: needs-triage
 Blocked by: ADR 0017 accepted; `honest-ledger` 02
 
-Seams: runtime (`engine.validate_model`), configurator (`_self_evidence`, `_emitted_ledger`, `_device_diff`, stage
-notes, the record of a device dispatch), `supplied/instrument_evidence`, `DEVICE_FIRST.md`, `INTERFACE_MODEL.md` (the
-code `not_confirmed_on_device`), client interface (`coverage`), `CONTEXT.md` (Anchor).
+Seams: runtime (`engine.validate_model`), configurator (`verdict.self_evidence`, `device_evidence.emitted_ledger` and
+`_device_diff`, stage notes, the record of a device dispatch), `supplied/instrument_evidence`, `DEVICE_FIRST.md`,
+`INTERFACE_MODEL.md` (the code `not_confirmed_on_device`), client interface (`coverage`), `CONTEXT.md` (Anchor).
 
 ## What to build
 

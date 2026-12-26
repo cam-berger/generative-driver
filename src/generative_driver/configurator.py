@@ -1,4 +1,10 @@
-"""Durable configurator. Worker statements, accepted evidence and verdicts stay distinct."""
+"""The configurator: it starts runs, takes each through its six stages, stops and resumes it, and answers its clients.
+
+Worker statements, accepted evidence and verdicts stay distinct. What a start asks for, what a stage's worker is given,
+what answers its tool calls, what the stage hands on and what the tool says of the driver are each decided in a module
+of their own (`start_request`, `stage_preparation`, `worker_gateway`, `stage_check`, `verdict`), from the records in
+`run_store`. What is left here is the life of a run: the order of its stages, its budget, its cancel and its leases
+(split-configurator, in `.scratch/resolved.md`)."""
 import hashlib
 import hmac
 import json
@@ -20,12 +26,10 @@ from .agents import StageRequest, execute, reported_version
 from . import (debug_probe, device_evidence, dispatch_record, handoffs, run_status, service_log, stage_check,
                stage_preparation, start_request, tool_process, verdict)
 from .service_log import LOG_NAME, ServiceLog
-# Other modules take `digest`, `IntegrityError` and `equivalence_label` from the configurator, so it keeps these names.
 from .device_access import DeviceAccess, SafetyError, binding_identity, lease_key
 from .integrity import IntegrityError, digest
-from .verdict_labels import equivalence_label, verdict_reason as _verdict_reason
-# The client interface defines the protocol's label, the rules of a posted verdict and the driver it must name. Other
-# modules take `PROTOCOL` from the configurator, so it keeps the name.
+from .verdict_labels import verdict_reason as _verdict_reason
+# The client interface defines the protocol's label, the rules of a posted verdict and the driver it must name.
 from .client_interface import PROTOCOL, frozen_driver, verdict_errors
 from .run_store import (FINAL, STAGES, TERMINAL, RunStore, final_verdict, has_terminal_final_failure,
                         json_text)

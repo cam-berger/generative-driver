@@ -198,7 +198,7 @@ def packaged_record(model, records):
     beyond the identity (`_ran_function`), else the newest, or None without one. `records` gives them newest first,
     each as what the caller hands on and the record's content; it is read only until a function is found.
 
-    A package holds one record and the verdict on its driver rests on it (`_self_evidence`). So an identity read
+    A package holds one record and the verdict on its driver rests on it (`verdict.self_evidence`). So an identity read
     before or after the functions must not take their place: the verdict would follow the order in which a worker
     probed. Nothing is lost, since each call of a function reads the identity first."""
     newest = None

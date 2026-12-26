@@ -2327,12 +2327,13 @@ class FinalVerdictTests(unittest.TestCase):
 
     def test_an_emit_check_that_recorded_no_replay_establishes_none(self):
         # An emit handoff from before the check named how it verified the package cannot show a replay.
-        from generative_driver.configurator import _self_evidence, digest
+        from generative_driver.configurator import digest
+        from generative_driver.verdict import self_evidence
         with tempfile.TemporaryDirectory() as directory:
             package = thermometer_package(Path(directory))
             emit = {'stage': 'emit', 'revision': 0, 'artifacts': [{'path': str(package), 'sha256': digest(package)}],
                     'checks': [{'name': 'package_integrity_and_replay', 'passed': True}]}
-            evidence = _self_evidence([emit], [])
+            evidence = self_evidence([emit], [])
         replay = evidence['checks'][0]
         self.assertEqual((evidence['equivalent'], replay['passed'], replay['basis']),
                          (False, False, 'emit_check, run by the configurator at emit'))
@@ -2340,7 +2341,8 @@ class FinalVerdictTests(unittest.TestCase):
                                                'emit_check without a replay of the recorded device exchanges'})
 
     def test_03_B6_a_driver_that_failed_on_the_device_or_an_unreplayed_package_completes_not_equivalent(self):
-        from generative_driver.configurator import Controller, REPLAY_IDENTITY_ONLY
+        from generative_driver.configurator import Controller
+        from generative_driver.verdict import REPLAY_IDENTITY_ONLY
         from generative_driver.run_store import has_terminal_final_failure
         for name, options, equivalent in (
                 ('failed live operation', {'live': False}, True),
@@ -2429,9 +2431,9 @@ class FinalVerdictTests(unittest.TestCase):
     def test_01_B3_fresh_reuse_reads_a_missing_result_as_failed_never_as_succeeded(self):
         # The verdict reads the stored result, not the event's `ok`: a finished call with no result object is no
         # success, so it leaves the verdict unsettled.
-        from generative_driver.configurator import _fresh_reuse
+        from generative_driver.verdict import fresh_reuse
         event = {'name': 'interface_execute', 'connected': True, 'ok': True, 'dispatch_id': '1'}
-        check, _ = _fresh_reuse(None, [event], grants=['read'])
+        check, _ = fresh_reuse(None, [event], grants=['read'])
         self.assertEqual([(o['outcome'], o['ok']) for o in check['operations']], [('inconclusive', False)])
 
     def test_01_B3_the_verdict_and_the_emit_check_ask_the_reading_and_hold_no_copy(self):
@@ -2490,8 +2492,8 @@ class FinalVerdictTests(unittest.TestCase):
         """The frozen package's only function writes and the operator granted read alone: the gateway refuses every call
         of it, so identity is all fresh reuse can run. That limit is the operator's, not the driver's, so the once-only
         verdict is unscored. With the write grant, running identity alone is still not equivalent."""
-        from generative_driver.configurator import (Controller, IDENTITY_ONLY, REPLAY_IDENTITY_ONLY, REPLAY_UNGRANTED,
-                                                    UNGRANTED)
+        from generative_driver.configurator import Controller
+        from generative_driver.verdict import IDENTITY_ONLY, REPLAY_IDENTITY_ONLY, REPLAY_UNGRANTED, UNGRANTED
         self.assertEqual(IDENTITY_ONLY, 'fresh reuse ran no function of the frozen package beyond its identity '
                          'operation; identity alone is not evidence of function, nor is an operation that only waits '
                          "or repeats identity's requests")
@@ -2533,8 +2535,9 @@ class FinalVerdictTests(unittest.TestCase):
         unscored, unless the package failed its offline emit_check. Listening needs no grant, so a device no worker
         listened to is the candidate pipeline's omission: not equivalent. With the grant, or on a device that was heard
         to stay quiet, the same runs are judged as usual."""
-        from generative_driver.configurator import (Controller, REPLAY_UNGRANTED, UNGRANTED, UNHEARD, UNLISTENED,
-                                                    UNREACHABLE, _fresh_reuse, _ungranted, digest)
+        from generative_driver.configurator import Controller, digest
+        from generative_driver.verdict import (REPLAY_UNGRANTED, UNGRANTED, UNHEARD, UNLISTENED, UNREACHABLE,
+                                               fresh_reuse, _ungranted)
         from generative_driver.emitted_package import SUPPLIED, frozen_package
         from generative_driver.toolkit import call_tool
         from test_package import example_model, example_replay
@@ -2563,7 +2566,7 @@ class FinalVerdictTests(unittest.TestCase):
             # No generated call of this package is dispatched under the read grant alone, so fresh reuse has none.
             frozen = frozen_package({'path': package, 'sha256': digest(package)}, strict=True)
             self.assertIs(frozen['resets_on_open'], True)
-            check, diff = _fresh_reuse(frozen, [], [], ['read'])
+            check, diff = fresh_reuse(frozen, [], [], ['read'])
             self.assertEqual((check['passed'], [d['reason'] for d in diff]), (None, [UNGRANTED]))
             self.assertTrue(_ungranted(frozen, ['read']))
             self.assertFalse(_ungranted(frozen, ['read', 'reset']))
@@ -2665,7 +2668,8 @@ class FinalVerdictTests(unittest.TestCase):
         """Without an operator-owned binding the gateway refuses every device connection, so neither a live probe nor
         fresh reuse could reach a device. That is the operator's limit, not the driver's: the verdict is unscored,
         unless the emitted package failed its offline emit_check."""
-        from generative_driver.configurator import Controller, UNBOUND
+        from generative_driver.configurator import Controller
+        from generative_driver.verdict import UNBOUND
         from generative_driver.emitted_package import SUPPLIED
         unreplayed = ('the emitted package passed emit_check without a replay of the recorded device exchanges (' + SUPPLIED + ')')
         for replay, equivalent, reasons, refusals in (
@@ -2690,7 +2694,8 @@ class FinalVerdictTests(unittest.TestCase):
         candidate emit_check rejected offline, or several packages handed off is the pipeline's failure whatever the
         device access: not equivalent. So is a device no worker listened to, which needs no grant. A package whose
         runtime needs the reset grant its channel declares could not be probed live either."""
-        from generative_driver.configurator import UNBOUND, UNHEARD, UNLISTENED, UNREACHABLE, _self_evidence, digest
+        from generative_driver.configurator import digest
+        from generative_driver.verdict import UNBOUND, UNHEARD, UNLISTENED, UNREACHABLE, self_evidence
         from generative_driver.emitted_package import SUPPLIED
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2710,12 +2715,12 @@ class FinalVerdictTests(unittest.TestCase):
             for reach, excused in ((UNBOUND, True), (UNREACHABLE, True), (UNHEARD, True), (UNLISTENED, False), (None, False)):
                 for name, (accepted, unexchanged) in emits.items():
                     with self.subTest(reach=reach and reach[:40], emit=name):
-                        evidence = _self_evidence(accepted, [], grants=['read'], unreachable=reach)
+                        evidence = self_evidence(accepted, [], grants=['read'], unreachable=reach)
                         self.assertIs(evidence['equivalent'], None if excused and unexchanged else False, evidence)
             resets = emit([artifact(resetting)], passed=True, candidates=1, verified_by=[SUPPLIED])
             for grants, equivalent in ((['read'], None), (['read', 'reset'], False)):
                 with self.subTest(package='resets on open', grants=grants):
-                    self.assertIs(_self_evidence(resets, [], grants=grants)['equivalent'], equivalent)
+                    self.assertIs(self_evidence(resets, [], grants=grants)['equivalent'], equivalent)
 
     def test_reachability_is_judged_as_of_fresh_reuse_never_by_a_later_operator_observation(self):
         """The gateway refused fresh reuse every connection to a serial device the run observed resetting on open,
@@ -2724,8 +2729,8 @@ class FinalVerdictTests(unittest.TestCase):
         resume grades it as unscored, never as a driver that never ran."""
         from unittest.mock import patch
         import interface_runtime.package as runtime_package
-        from generative_driver import configurator
-        real_self_evidence, real_digest = configurator._self_evidence, runtime_package.digest
+        from generative_driver import configurator, emitted_package, verdict
+        real_self_evidence, real_digest = verdict.self_evidence, runtime_package.digest
         attempts = []
         def unreadable(path):
             if Path(path).parent.name == 'drivers':
@@ -2739,13 +2744,13 @@ class FinalVerdictTests(unittest.TestCase):
                 return real_self_evidence(*args, **kwargs)
         resets = {'type': 'uart', 'baudrate': 115200, 'resets_on_open': True}
         unreplayed = ('the emitted package passed emit_check without a replay of the recorded device exchanges ('
-                      + configurator.SUPPLIED + ')')
+                      + emitted_package.SUPPLIED + ')')
         with tempfile.TemporaryDirectory() as directory:
             controller = configurator.Controller(Path(directory) / 'home')
             try:
                 with self.finishing(controller, calls=[('read_temperature', None)],
                                     replay='supplied', channel=resets, listen=True), \
-                        patch('generative_driver.configurator._self_evidence', self_evidence):
+                        patch('generative_driver.verdict.self_evidence', self_evidence):
                     run = self.start(controller, effects=['read'],
                                      binding={'port': str(Path(directory).resolve() / 'no-such-serial-port')})
                     stopped = wait_stopped(controller, run)
@@ -2757,7 +2762,8 @@ class FinalVerdictTests(unittest.TestCase):
                     resume_when_idle(self, controller, run)
                     result = wait_stopped(controller, run)
                 self.assertEqual((result['status'], result['equivalence']['equivalent']), ('completed', None), result)
-                self.assertEqual([d['reason'] for d in result['equivalence']['diff']], [unreplayed, configurator.UNREACHABLE])
+                self.assertEqual([d['reason'] for d in result['equivalence']['diff']],
+                                 [unreplayed, verdict.UNREACHABLE])
                 refusals = [e['data']['reason'] for e in controller.call('events', run)['events']
                             if e['kind'] == 'tool.refused']
                 self.assertEqual(refusals, [
@@ -2777,7 +2783,7 @@ class FinalVerdictTests(unittest.TestCase):
 
     @staticmethod
     def judged(check, diff):
-        """A judgement of `_fresh_reuse` in short: whether it passed, each operation as (name, outcome, whether it ran
+        """A judgement of `fresh_reuse` in short: whether it passed, each operation as (name, outcome, whether it ran
         the frozen package), and the reasons without their dispatch ids."""
         return (check['passed'], [(o['name'], o['outcome'], o['emitted_package']) for o in check['operations']],
                 [d['reason'].split(' (dispatch ')[0] for d in diff])
@@ -2787,7 +2793,8 @@ class FinalVerdictTests(unittest.TestCase):
         call as a run of the frozen package only when that proof names the frozen package and its manifest, the call's
         own assignment and dispatch, and its tool. A call whose proof names anything else, or that has none, ran no
         tool of the frozen package: its pass is no evidence of the driver, and its failure is not the driver's."""
-        from generative_driver.configurator import Controller, _fresh_reuse
+        from generative_driver.configurator import Controller
+        from generative_driver.verdict import fresh_reuse
         with tempfile.TemporaryDirectory() as directory:
             controller = Controller(Path(directory) / 'home')
             try:
@@ -2798,7 +2805,7 @@ class FinalVerdictTests(unittest.TestCase):
                 frozen, (failure, passed) = self.records(controller, run, result)
             finally:
                 controller.close()
-        judge = lambda *events: self.judged(*_fresh_reuse(frozen, list(events), grants=['read']))
+        judge = lambda *events: self.judged(*fresh_reuse(frozen, list(events), grants=['read']))
         inconclusive = self.READ + ' was inconclusive: model fault outside the emitted driver, not a driver failure'
         # The proof the gateway wrote names all five, and the call counts.
         for event in (failure, passed):
@@ -2835,7 +2842,8 @@ class FinalVerdictTests(unittest.TestCase):
         but it is no run of the package, whatever bytes it names: a live test of the frozen package with emit_test_live
         that passed is no evidence of function, and a model failure it or interface_execute reports is not the
         driver's. Fresh reuse is assigned neither tool, so the records are written here."""
-        from generative_driver.configurator import Controller, _fresh_reuse
+        from generative_driver.configurator import Controller
+        from generative_driver.verdict import fresh_reuse
         with tempfile.TemporaryDirectory() as directory:
             controller = Controller(Path(directory) / 'home')
             try:
@@ -2861,7 +2869,7 @@ class FinalVerdictTests(unittest.TestCase):
                                                       'fault': 'model'}})}
             return {**generated, 'name': name, 'ok': ok, 'dispatch_id': str(dispatch), 'argument_sha256': hashed,
                     'result': {**result, '_exit': 0 if ok else 1}}
-        judge = lambda events, started=(): self.judged(*_fresh_reuse(frozen, events, started, grants=['read']))
+        judge = lambda events, started=(): self.judged(*fresh_reuse(frozen, events, started, grants=['read']))
         for name in ('emit_test_live', 'interface_execute'):
             with self.subTest(tool=name):
                 inconclusive = name + ' was inconclusive: model fault outside the emitted driver, not a driver failure'
@@ -2881,7 +2889,8 @@ class FinalVerdictTests(unittest.TestCase):
         """Fresh reuse must run a tool of the frozen package. A fresh agent that hands off without one call leaves the
         driver untested, and the verdict names that rule. So does one whose only dispatch was of the identity tool and
         has no recorded result: identity is no function, so that dispatch cannot have run one."""
-        from generative_driver.configurator import Controller, NEVER_RAN
+        from generative_driver.configurator import Controller
+        from generative_driver.verdict import NEVER_RAN
         self.assertEqual(NEVER_RAN, 'fresh reuse never ran a tool of the frozen package')
         unrecorded = self.IDENTIFY + ' was dispatched but its result was never recorded'
         for name, calls, operations, says in (
@@ -3008,7 +3017,7 @@ class FinalVerdictTests(unittest.TestCase):
                     # The wall-clock budget has lapsed since the verdict.
                     db.execute('UPDATE runs SET created=created-? WHERE id=?', (10 * 86400, run['run_id']))
                     self.assertEqual(db.execute('SELECT COUNT(*) FROM bindings WHERE run_id=?', (run['run_id'],)).fetchone()[0], 1)
-                with patch('generative_driver.configurator._self_evidence', side_effect=AssertionError('graded twice')), \
+                with patch('generative_driver.verdict.self_evidence', side_effect=AssertionError('graded twice')), \
                      patch.object(controller, '_claim_binding', side_effect=SafetyError('Device binding is already owned by another run')), \
                      patch.object(controller, '_spawn', side_effect=AssertionError('no worker is needed')):
                     resumed = controller.call('resume', run)
@@ -3098,7 +3107,7 @@ class FinalVerdictTests(unittest.TestCase):
                             db.execute('UPDATE runs SET uncertain=1 WHERE id=?', (run['run_id'],))
                 finally:
                     controller.close()
-                with patch('generative_driver.configurator._self_evidence', side_effect=AssertionError('graded twice')):
+                with patch('generative_driver.verdict.self_evidence', side_effect=AssertionError('graded twice')):
                     reopened = Controller(home)
                     try:
                         recovered = reopened.call('result', run)
@@ -3173,7 +3182,8 @@ class FinalVerdictTests(unittest.TestCase):
             controller = Controller(Path(directory) / 'home')
             try:
                 with self.finishing(controller):
-                    with patch('generative_driver.configurator._self_evidence', side_effect=RuntimeError('scripted host fault')):
+                    with patch('generative_driver.verdict.self_evidence',
+                               side_effect=RuntimeError('scripted host fault')):
                         run = self.start(controller)
                         stopped = wait_stopped(controller, run)
                     self.assertEqual((stopped['status'], stopped['outcome_category'], stopped['stage']), ('failed', 'host', 'finalize'), stopped)
@@ -3196,8 +3206,8 @@ class FinalVerdictTests(unittest.TestCase):
         says nothing about the driver: the run stops for the host at finalize, records no verdict, and resume grades it."""
         from unittest.mock import patch
         import interface_runtime.package as runtime_package
-        from generative_driver import configurator
-        real_self_evidence, real_digest = configurator._self_evidence, runtime_package.digest
+        from generative_driver import configurator, emitted_package, verdict
+        real_self_evidence, real_digest = verdict.self_evidence, runtime_package.digest
         attempts = []
         def unreadable(path):
             # The host refuses to read the frozen driver, which the configurator reads through the runtime's check.
@@ -3213,7 +3223,7 @@ class FinalVerdictTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             controller = configurator.Controller(Path(directory) / 'home')
             try:
-                with self.finishing(controller), patch('generative_driver.configurator._self_evidence', self_evidence):
+                with self.finishing(controller), patch('generative_driver.verdict.self_evidence', self_evidence):
                     run = self.start(controller)
                     stopped = wait_stopped(controller, run)
                     self.assertEqual((stopped['status'], stopped['outcome_category'], stopped['stage']),
@@ -3317,7 +3327,7 @@ class FinalVerdictTests(unittest.TestCase):
                 fault = RuntimeError('scripted host fault') if stop == 'host fault' else SystemExit('scripted configurator death')
                 try:
                     with self.finishing(controller), \
-                         patch('generative_driver.configurator._self_evidence', side_effect=fault):
+                         patch('generative_driver.verdict.self_evidence', side_effect=fault):
                         run = self.start(controller, effects=['read', 'write'])
                         wait_worker_exit(controller, run)
                     stopped = controller.call('result', run)
@@ -3792,7 +3802,7 @@ class RealToolVerdictTests(unittest.TestCase):
         """A settle operation of delays alone sends nothing to the device once identity is verified, so probing or
         running it alone is running identity alone: not equivalent. Running or probing a function that exchanges with
         the device is."""
-        from generative_driver.configurator import REPLAY_IDENTITY_ONLY
+        from generative_driver.verdict import REPLAY_IDENTITY_ONLY
         model = thermometer_model()
         model['operations']['settle'] = {'effect': 'read', 'parameters': {}, 'outputs': {}, 'steps': [{'op': 'delay', 'ms': 1}]}
         model['provenance'].append({'item': 'operations.settle', 'source': 'scripted fixture'})
@@ -3819,7 +3829,8 @@ class RealToolVerdictTests(unittest.TestCase):
         """get_chip_id sends the device what identify sends: running or probing it on the device asks nothing identity
         does not, so it is no function, whatever it accepts back (another capture name or timeout, no expectation, a
         looser one or another receive bound). Running and probing a function that sends something else is equivalent."""
-        from generative_driver.configurator import REPLAY_IDENTITY_ONLY, digest
+        from generative_driver.configurator import digest
+        from generative_driver.verdict import REPLAY_IDENTITY_ONLY
         from generative_driver.emitted_package import frozen_package
         identify = thermometer_model()['operations']['identify']['steps'][0]
         unexpecting = {key: value for key, value in identify.items() if key != 'expect'}
@@ -4159,7 +4170,7 @@ class RealToolVerdictTests(unittest.TestCase):
     def test_01_B8_generic_verdict_grades_emitted_driver_alone_and_reports_reuse_in_mission(self):
         """Decision D2: a generic run's verdict judges the emitted driver alone from emit_check's replay of recorded
         live exchanges including a function beyond identity; fresh reuse runs and is reported beside it in `mission`."""
-        from generative_driver.configurator import REPLAY_IDENTITY_ONLY, REPLAY_UNGRANTED
+        from generative_driver.verdict import REPLAY_IDENTITY_ONLY, REPLAY_UNGRANTED
         # 1. Live replay of a function (read_temperature) is equivalent even when fresh reuse does nothing or fails.
         for label, reuse_fn, expected_mission in (
                 ('reuse calls nothing', lambda call, pkg, ws: None, False),
@@ -4200,7 +4211,8 @@ class RealToolVerdictTests(unittest.TestCase):
     def test_relabelled_or_fabricated_live_probe_is_never_counted_as_recorded_live_evidence(self):
         """A probe file whose evidence_kind was edited to 'live' (or fabricated) was never recorded by the
         configurator on its device connection: emit records SUPPLIED and the verdict is not equivalent."""
-        from generative_driver.configurator import _self_evidence, digest
+        from generative_driver.configurator import digest
+        from generative_driver.verdict import self_evidence
         from generative_driver.emitted_package import REPLAYED, SUPPLIED
         from generative_driver.toolkit import call_tool
         rx = {'mode': 'until', 'delimiter_hex': '0a', 'max_bytes': 64}
@@ -4234,16 +4246,17 @@ class RealToolVerdictTests(unittest.TestCase):
             self.assertEqual(eq['diff'], [{'id': 'emitted_package_replay', 'reason': 'the emitted package passed '
                              'emit_check without a replay of the recorded device exchanges (' + SUPPLIED + ')'}])
 
-            # Defense-in-depth: _self_evidence refuses REPLAYED when events contain no matching recorded live probe.
+            # Defense-in-depth: self_evidence refuses REPLAYED when events contain no matching recorded live probe.
             pkg = thermometer_package(root / 'pkg')
             fake_emit = {'stage': 'emit', 'revision': 0, 'artifacts': [{'path': str(pkg), 'sha256': digest(pkg)}],
                          'checks': [{'name': 'package_integrity_and_replay', 'passed': True, 'verified_by': [REPLAYED]}]}
-            direct = _self_evidence([fake_emit], [])
+            direct = self_evidence([fake_emit], [])
             self.assertIs(direct['equivalent'], False, direct)
 
     def test_encoded_identity_aliases_and_zero_param_identity_replays_are_not_functions(self):
         """Steps are compared by the encoded bytes reaching the device, not raw tx token lists."""
-        from generative_driver.configurator import REPLAY_IDENTITY_ONLY, digest
+        from generative_driver.configurator import digest
+        from generative_driver.verdict import REPLAY_IDENTITY_ONLY
         from generative_driver.emitted_package import frozen_package
         rx = {'mode': 'until', 'delimiter_hex': '0a', 'max_bytes': 64}
         cases = (

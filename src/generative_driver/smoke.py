@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-from .configurator import STAGES, TERMINAL
+from .run_store import STAGES, TERMINAL
 
 # What a passing smoke shows, and what no smoke shows.
 _EVIDENCE = ("This run used the kit's scripted worker in place of Codex and a stand-in device served on this machine, "

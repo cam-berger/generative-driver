@@ -207,7 +207,7 @@ class RunEntryTests(ControllerCase):
         written = entry(controller.home, 'method=resume', 'run=' + run['run_id'])
         self.assertIn('IntegrityError: ' + status['reason'], written.splitlines()[0])
         self.assertIn('Traceback (most recent call last):', written)
-        self.assertRegex(written, r'File ".*configurator\.py", line \d+, in _verify_inputs')
+        self.assertRegex(written, r'File ".*handoffs\.py", line \d+, in verify_inputs')
 
     def test_04_B1_a_resume_refused_for_a_lost_device_records_its_stop_with_one_full_entry(self):
         from generative_driver.configurator import Controller, PROTOCOL

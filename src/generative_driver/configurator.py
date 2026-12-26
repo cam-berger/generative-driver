@@ -18,7 +18,8 @@ from dataclasses import dataclass
 
 from .setup import SUPPORTED_EXECUTORS, resolve_executor
 from .agents import StageRequest, execute, reported_version
-from . import debug_probe, device_answers, dispatch_outcome, dispatch_record, run_status, service_log, tool_process
+from . import (debug_probe, device_answers, dispatch_outcome, dispatch_record, handoffs, run_status, service_log,
+               tool_process)
 from .service_log import LOG_NAME, ServiceLog
 # Other modules take `digest`, `IntegrityError` and `equivalence_label` from the configurator, so it keeps these names.
 from .device_access import DeviceAccess, SafetyError, binding_identity, is_serial_binding, lease_key
@@ -477,15 +478,9 @@ def _answer_records(accepted):
     return records
 
 
-def _configurator_notes(handoff):
-    notes = (handoff.get('notes') or {}).get('inline')
-    configurator = notes.get('configurator') if isinstance(notes, dict) else None
-    return configurator if isinstance(configurator, dict) else {}
-
-
 def _latest_ledger(accepted):
     """The behaviour ledger of the latest accepted handoff that has one, or None."""
-    return next((ledger for ledger in (_configurator_notes(h).get('behaviour') for h in reversed(accepted))
+    return next((ledger for ledger in (handoffs.configurator_notes(h).get('behaviour') for h in reversed(accepted))
                  if isinstance(ledger, dict)), None)
 
 
@@ -501,7 +496,7 @@ def _emitted_ledger(accepted, inputs):
     given = {(sha(Path(raw) / 'model.json'), sha(Path(raw) / 'behaviour.json')) for raw in inputs}
     given = {pair for pair in given if None not in pair}
     for handoff in reversed(accepted):
-        ledger = _configurator_notes(handoff).get('behaviour')
+        ledger = handoffs.configurator_notes(handoff).get('behaviour')
         table = ledger.get('table') if isinstance(ledger, dict) else None
         if isinstance(table, dict) and (ledger.get('model_sha256'), table.get('sha256')) in given:
             return ledger
@@ -551,7 +546,7 @@ def _behaviour(stage, assignment, events, accepted, tables):
         return None, None, {}
     check, writes = tables[raw]
     defects = [d for d in check.get('defects') or [] if isinstance(d, dict)]
-    raised = [d for h in accepted for entry in _configurator_notes(h).get('device_diff') or []
+    raised = [d for h in accepted for entry in handoffs.configurator_notes(h).get('device_diff') or []
               if isinstance(entry, dict) and entry.get('source') == 'behaviour' for d in entry.get('defects') or []]
     new, old = [d for d in defects if d not in raised], [d for d in defects if d in raised]
     entry = {'source': 'behaviour', 'model': {'name': Path(raw).name, 'sha256': assignment['inputs'][raw]},
@@ -668,42 +663,6 @@ def _device_diff(events, assignment, contracts=None, writers=None, answers=None)
     return diff
 
 
-def _notes(result, checked, outcome, *, refusals=(), missing=(), undocumented=(), interpretation=None):
-    """stage-notes/1: worker claims, truth-free configurator checks, open questions and the outcome.
-
-    `missing` names stage inputs that were absent; `refusals` are the gateway's refusals of this worker's tool calls.
-    The configurator's `records` bind each probe record a stage hands on to the digest of the model that wrote it, and
-    its `undocumented` list names each operation, parameter and output without a description in the model a generic
-    emit worker is given; the key is left out when the list is empty. A generic interpret stage's `interpretation`
-    says whether the kit analysis was made, or why not, and whether the stage interpreted as tasks, with the hashes of
-    the records they kept. A probe or ground stage's `behaviour` is the ledger of the assigned model's behaviour table
-    (`behaviour_ledger`), `behaviour_changes` the rows a repaired table added, removed and changed, and `device_answers`
-    the rejections and silences the table predicts (`_behaviour`); each is left out when there is none, and the emit
-    handoff carries the run's final ledger (`_emitted_ledger`).
-    """
-    report = result.get('report') if isinstance(result.get('report'), dict) else {}
-    listed = lambda key: report[key] if isinstance(report.get(key), list) else []
-    observed = checked.get('notes') or {}
-    unresolved = [item for item in listed('unresolved') if isinstance(item, str)]
-    questions = list(missing) + unresolved + list(observed.get('questions', ()))
-    if result.get('status') not in ('completed', 'skipped'):
-        questions.append('Worker runtime produced no usable report: ' + str(result.get('reason')))
-    elif report.get('status') in ('needs_revision', 'blocked', 'failed'):
-        questions.append('Worker reported ' + report['status'] + ': ' + str(report.get('summary', '')))
-    return {'schema': 'stage-notes/1',
-            'worker': {'runtime_status': result.get('status'), 'runtime_reason': result.get('reason'),
-                       'status': report.get('status'), 'summary': report.get('summary'),
-                       'checks': listed('checks'), 'unresolved': unresolved},
-            'configurator': {'checks': observed.get('checks', []), 'dropped_artifacts': observed.get('dropped_artifacts', []),
-                             'records': observed.get('records', []),
-                             'tool_refusals': list(refusals), 'device_diff': checked.get('device_diff'),
-                             **{key: observed[key] for key in ('behaviour', 'behaviour_changes', 'device_answers')
-                                if observed.get(key)},
-                             **({'undocumented': list(undocumented)} if undocumented else {}),
-                             **({'interpretation': interpretation} if interpretation else {})},
-            'open_questions': questions, 'outcome': {'kind': outcome.kind, 'reason': outcome.reason}}
-
-
 def _undocumented(inputs):
     """The path of each operation, parameter and output without a description in the interpreted model among an emit
     stage's copied `inputs`, such as `operations.measure.outputs.temperature`. A stage with no model, or with a model
@@ -719,40 +678,6 @@ def _undocumented(inputs):
         return meanings.undocumented(model) if validate_model(model)['ok'] else []
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         return []
-
-
-def _notes_bytes(notes):
-    """The exact bytes of notes.json; its sha256 is recorded with the handoff and re-derivable from the inline copy."""
-    return (json.dumps(notes, sort_keys=True, ensure_ascii=False, allow_nan=False, indent=1) + '\n').encode('utf-8')
-
-
-def _prior_notes(accepted, revision):
-    """Notes of the handoffs that make up the current revision: acquire is shared, later stages are per revision."""
-    return [{'stage': h['stage'], 'revision': h.get('revision', 0), 'notes': h['notes']['inline']} for h in accepted
-            if (h.get('notes') or {}).get('inline') and (h.get('revision', 0) == revision or h['stage'] == STAGES[0])]
-
-
-def _notes_summary(handoff):
-    """One handoff's notes in a few fields for status and the dashboard; free text is shortened."""
-    notes = (handoff.get('notes') or {}).get('inline')
-    if not isinstance(notes, dict):
-        return None
-    clip = lambda text: text[:300] if isinstance(text, str) else None
-    worker, configurator, outcome = (notes.get(key) if isinstance(notes.get(key), dict) else {}
-                                     for key in ('worker', 'configurator', 'outcome'))
-    return {'stage': handoff.get('stage'), 'revision': handoff.get('revision', 0), 'outcome': outcome.get('kind'),
-            'reason': clip(outcome.get('reason')), 'worker_status': worker.get('status'), 'summary': clip(worker.get('summary')),
-            'open_questions': [clip(q) for q in notes.get('open_questions') or [] if isinstance(q, str)][:5],
-            'failed_checks': [c.get('name') for c in configurator.get('checks') or [] if isinstance(c, dict) and c.get('passed') is False],
-            'device_diff_entries': len(configurator.get('device_diff') or []),
-            **({'behaviour': configurator['behaviour'].get('counts')} if isinstance(configurator.get('behaviour'), dict)
-               else {})}
-
-
-def stage_notes(accepted):
-    """The notes summary of each stage's latest handoff, in stage order; a stage without notes is left out."""
-    latest = {h['stage']: h for h in accepted}
-    return [summary for summary in (_notes_summary(latest[stage]) for stage in STAGES if stage in latest) if summary]
 
 
 # How emit_check verified a handed-off package (the emit check's `verified_by`); only REPLAYED meets Ruling 7. A
@@ -1376,7 +1301,8 @@ class Controller:
                 accepted = [json.loads(r['payload']) for r in db.execute('SELECT payload FROM handoffs WHERE run_id=? ORDER BY created', (run_id,))]
                 saved = db.execute('SELECT payload FROM progress WHERE run_id=?', (run_id,)).fetchone()
             # The final verdict and the latest notes of each stage; neither is an evaluator stage verdict.
-            return {**out, 'equivalence': final['equivalence'] if final else None, 'stage_notes': stage_notes(accepted),
+            return {**out, 'equivalence': final['equivalence'] if final else None,
+                    'stage_notes': handoffs.stage_notes(accepted),
                     **run_status.added(row, saved['payload'] if saved else None, self._stage_workers.of(run_id),
                                        self.log.path)}
         if method == 'events':
@@ -1527,7 +1453,7 @@ class Controller:
                         _verify_firmware(spec)
                         # Accepted artifacts, notes.json and the recorded inline notes are all re-hashed.
                         for handoff in self.call('result',{'run_id':run_id})['accepted_handoffs']:
-                            self._verify_handoff(handoff)
+                            handoffs.verify_handoff(handoff)
                 except IntegrityError as error:
                     self.log.error(error, method='resume', run_id=run_id)
                     self.store.state(run_id, 'blocked', str(error), outcome_category='integrity')
@@ -1735,7 +1661,7 @@ class Controller:
                 workspace = run_dir / 'work' / stage / attempt
                 workspace.mkdir(parents=True, exist_ok=True)
                 for prior in accepted:
-                    self._verify_handoff(prior)
+                    handoffs.verify_handoff(prior)
                 current_spec = {**spec, '_revision':revision, '_feedback':progress.get('feedback'), '_device':progress.get('device')}
                 with self.store.db() as db:
                     responses=db.execute("SELECT payload FROM events WHERE run_id=? AND kind='operator.response' ORDER BY seq",(run_id,)).fetchall()
@@ -1880,7 +1806,7 @@ class Controller:
                                          {'assignment_id': attempt, 'reason': reason})
                 try:
                     if _runtime_stop(result) is None:
-                        self._verify_inputs(input_hashes)
+                        handoffs.verify_inputs(input_hashes)
                         if spec['executor'] == 'replay':
                             _verify_candidate(spec['executor_config'])
                         with _integrity_checked():
@@ -1900,7 +1826,7 @@ class Controller:
                         if cancel.is_set():
                             abandon('Recovery cancelled before durable reconciliation')
                             return
-                        self._verify_inputs(input_hashes)
+                        handoffs.verify_inputs(input_hashes)
                     if recovery and time.time() >= row['created'] + spec['budget_seconds']:
                         abandon('Recovery cancelled before durable reconciliation: the run budget ended')
                         self.store.state(run_id, 'blocked', 'Emulator recovery unverified: the run budget ended', stage,
@@ -1927,9 +1853,10 @@ class Controller:
                     if final:
                         # The emit handoff holds the run's final behaviour ledger: the one of the model it was given.
                         checked = {**checked, 'notes': {**(checked.get('notes') or {}), 'behaviour': final}}
-                    notes = _notes(result, checked, outcome, refusals=refusals, missing=prepared.get('input_notes', ()),
-                                   undocumented=prepared.get('undocumented', ()),
-                                   interpretation=prepared.get('interpretation'))
+                    notes = handoffs.take_notes(result, checked, outcome, refusals=refusals,
+                                                missing=prepared.get('input_notes', ()),
+                                                undocumented=prepared.get('undocumented', ()),
+                                                interpretation=prepared.get('interpretation'))
                     if outcome.kind == 'revise':
                         # The partial handoff, the new revision and the route to interpret commit together.
                         progress.update(revision=revision+1,next_stage='interpret',repairs=progress['repairs']+1,feedback=outcome.diff)
@@ -2003,7 +1930,7 @@ class Controller:
         """The verdict of `_self_evidence` over the run's own records: its `accepted` handoffs, each hashed again
         first, its tool calls and its attempts at fresh reuse. A record that changed raises."""
         for handoff in accepted:
-            self._verify_handoff(handoff)
+            handoffs.verify_handoff(handoff)
         with self.store.db() as db:
             rows = db.execute("SELECT seq,kind,payload FROM events WHERE run_id=? AND kind IN ('tool.started','tool.finished') "
                               "ORDER BY seq", (run_id,)).fetchall()
@@ -2155,27 +2082,6 @@ class Controller:
             self.device_access.claim_probe(run_id, db)
 
     @staticmethod
-    def _verify_inputs(inputs):
-        for path, expected in inputs.items():
-            try:
-                observed = digest(path)
-            except (OSError, ValueError):
-                observed = None
-            if observed != expected:
-                raise IntegrityError('Stale handoff: an assigned input was altered: ' + path)
-
-    @classmethod
-    def _verify_handoff(cls, handoff):
-        """Re-hash an accepted handoff: its artifacts, its notes.json and the inline notes recorded with it."""
-        hashes = {a['path']: a['sha256'] for a in handoff['artifacts']}
-        notes = handoff.get('notes') or {}
-        if 'path' in notes:
-            if hashlib.sha256(_notes_bytes(notes.get('inline'))).hexdigest() != notes.get('sha256'):
-                raise IntegrityError('Stale handoff: recorded notes differ from their accepted hash: ' + notes['path'])
-            hashes[notes['path']] = notes['sha256']
-        cls._verify_inputs(hashes)
-
-    @staticmethod
     def _stage_inputs(stage, accepted):
         """Each input comes from the latest accepted handoff of its stage that has artifacts; absence is a note."""
         selected, missing = [], []
@@ -2238,7 +2144,7 @@ class Controller:
                 prepared = {**prepared, **self._unwired_model(run_dir, workspace.name, prepared['unwired_model'])}
             # Stages observed without truth pass their earlier, truth-free notes forward, as generic stages do. Fresh
             # reuse never receives notes.
-            prior = _prior_notes(accepted, spec.get('_revision', 0)) if stage != 'reuse' else []
+            prior = handoffs.prior_notes(accepted, spec.get('_revision', 0)) if stage != 'reuse' else []
             if prior and not prepared.get('skip') and 'prompt' not in prepared:
                 prepared = {**prepared, 'context': {**(prepared.get('context') or {}), 'prior_notes': prior}}
             return self._generated_reuse(prepared) if stage == 'reuse' else prepared
@@ -2425,7 +2331,7 @@ class Controller:
             context['operator_observations'] = spec['_operator_observations']
         if missing:
             context['input_notes'] = missing
-        prior = _prior_notes(accepted, spec.get('_revision', 0)) if stage != 'reuse' else []
+        prior = handoffs.prior_notes(accepted, spec.get('_revision', 0)) if stage != 'reuse' else []
         if prior:
             context['prior_notes'] = prior
         prepared = {'objective': GROUND_OBJECTIVE + spec['goal'] if stage == 'ground' else spec['goal'], 'inputs': inputs,
@@ -3041,7 +2947,7 @@ class Controller:
                    'accepted_at': time.time()}
         if notes is not None:
             notes = json.loads(json_text(notes))
-            encoded = _notes_bytes(notes)
+            encoded = handoffs.notes_bytes(notes)
             path = accepted_dir / 'notes.json'
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(encoded)
@@ -3104,7 +3010,7 @@ class Controller:
             self.store.state(run_id, 'running', stage=stage, db=db)
         checked = {'artifacts': [], 'checks': list(checks), 'validation_scope': 'No worker ran: ' + reason,
                    'notes': {'checks': list(checks)}, **({'device_diff': device_diff} if device_diff else {})}
-        notes = _notes({'status': 'skipped', 'reason': reason}, checked, outcome, missing=[reason])
+        notes = handoffs.take_notes({'status': 'skipped', 'reason': reason}, checked, outcome, missing=[reason])
         return self._accept(run_id, assignment, checked, run_dir, workspace, progress, notes,
                             revise=outcome.reason if outcome.kind == 'revise' else None)
 

@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 
+from .handoffs import verify_inputs
 from .run_store import json_text
 
 
@@ -314,7 +315,7 @@ class DeviceAccess:
         from interface_runtime.package import verify_package, the_driver
         configured = assignment['device_mcp']
         package = Path(configured['package_dir'])
-        self.owner._verify_inputs(assignment['inputs'])
+        verify_inputs(assignment['inputs'])
         checked = verify_package(package, expected_manifest_sha256=configured['manifest_sha256'])
         if not checked['ok']:
             raise ValueError('Assigned generated MCP package has changed')

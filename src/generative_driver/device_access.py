@@ -5,6 +5,7 @@ What an operation of a package does is read from the package's interface model, 
 """
 from contextlib import contextmanager
 import hashlib
+import ipaddress
 import json
 from pathlib import Path
 import shutil
@@ -14,6 +15,56 @@ import time
 import uuid
 
 from .run_store import json_text
+
+
+class SafetyError(ValueError):
+    """A device binding conflict: the run stops for safety."""
+
+
+def binding_identity(binding):
+    """Lease physical endpoints, ignoring tuning knobs and permission flags.
+
+    USB and FTDI selectors can omit a serial number, so the first release takes
+    a conservative product-wide lease instead of risking overlapping selectors.
+    """
+    if not isinstance(binding,dict):
+        raise ValueError('binding must be an operator-supplied object')
+    if isinstance(binding.get('host'),str) and type(binding.get('port')) is int:
+        host = binding['host'].strip().lower().rstrip('.')
+        try:
+            address = ipaddress.ip_address(host)
+            host = 'loopback' if address.is_loopback else address.compressed
+        except ValueError:
+            if host == 'localhost': host = 'loopback'
+        return ['tcp',host,binding['port']]
+    if isinstance(binding.get('port'),str) and binding['port'].strip():
+        port = binding['port'].strip()
+        if port.upper().startswith(('COM','\\\\.\\COM')):
+            port = port.upper().removeprefix('\\\\.\\')
+        else:
+            port = str(Path(port).expanduser().resolve())
+        return ['serial',port]
+    if isinstance(binding.get('url'),str) and binding['url'].lower().startswith('ftdi://'):
+        # A selector may be a serial, bus address or index for the same adapter.
+        # All FTDI connections share a lease until selector resolution is added.
+        return ['ftdi']
+    if type(binding.get('vendor_id')) is int and type(binding.get('product_id')) is int:
+        return ['usb',binding['vendor_id'],binding['product_id']]
+    raise ValueError('Unsupported binding shape; use host/port, serial port, FTDI url, or USB vendor_id/product_id')
+
+
+def lease_key(binding):
+    """The key of the lease a run holds on a device binding."""
+    return hashlib.sha256(json_text(binding_identity(binding)).encode()).hexdigest()
+
+
+def is_serial_binding(binding):
+    """A serial binding names a port string or a USB vendor/product identity."""
+    if not isinstance(binding, dict):
+        return False
+    if isinstance(binding.get('port'), str) and binding['port'].strip():
+        return True
+    return type(binding.get('vendor_id')) is int and type(binding.get('product_id')) is int
 
 
 class DeviceAccess:
@@ -61,9 +112,7 @@ class DeviceAccess:
     def claim_binding(self, binding, owner_id, db):
         if not binding:
             return
-        from .configurator import binding_identity
-        identity = hashlib.sha256(json_text(binding_identity(binding)).encode()).hexdigest()
-        self._claim(identity, owner_id, db, 'Device binding is already owned by another run or session')
+        self._claim(lease_key(binding), owner_id, db, 'Device binding is already owned by another run or session')
 
     def claim_probe(self, owner_id, db):
         """Claim the one lease that the runs which declare a debug probe share."""
@@ -72,7 +121,6 @@ class DeviceAccess:
 
     def _claim(self, identity, owner_id, db, refusal):
         """Give `owner_id` the lease `identity`, or raise `refusal` while another owner that is still on holds it."""
-        from .configurator import SafetyError
         prior = db.execute('SELECT run_id FROM bindings WHERE identity=?', (identity,)).fetchone()
         if prior and prior['run_id'] != owner_id:
             key = prior['run_id']
@@ -291,13 +339,12 @@ class DeviceAccess:
         request_payload, previous = self._invocation(run['id'], request_id, operation, arguments, run['uncertain'])
         if previous is not None:
             return previous
-        from .configurator import _is_serial_binding
         channel = model['channel']
         self._effectful(effect, channel, assignment['effects'])
         binding = assignment.get('binding')
         if not binding:
             raise ValueError('No operator-owned device binding for this stage')
-        if _is_serial_binding(binding):
+        if is_serial_binding(binding):
             state = self.owner.store.binding_state(run['id'])
             usb = channel.get('type') == 'usb' and 'port' not in binding
             if 'reset' not in assignment['effects'] and (state['resets_on_open'] or not usb and not state['listened']):

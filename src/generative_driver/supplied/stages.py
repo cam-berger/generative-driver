@@ -2,6 +2,7 @@
 hands on with its checks as notes. The client supplies the device and the configurator reaches it through its device
 handle; this module starts, holds and stops no device. It takes the firmware and the mission as data and never sees a
 case's name."""
+import copy
 import hashlib
 import re
 import shutil
@@ -24,6 +25,22 @@ PAUSED = ('The provided emulator runs only inside each live call and is paused b
 INSTRUMENT = ('Live interface_execute and probe_run results carry before_observation and observation: instrument '
               'readings of the emulated device with units. They are device evidence, as a real device\'s readings would '
               'be, never a grade. ' + PAUSED)
+
+
+def stage_options(spec):
+    """The options the stage package gets for a stage of the supplied run `spec`: the analysis tools the start named,
+    the run's effects, the revision and its feedback, and the device as the run's durable record holds it now (a
+    recovery changes its session and binding), with the instrument and the development conditions of its
+    descriptor."""
+    options = {key: spec[key] for key in ('ghidra_home', 'java_home') if spec.get(key)}
+    if spec.get('device') and spec.get('_device'):
+        options['device'] = {key: spec['_device'][key] for key in ('session_id', 'binding')}
+        if 'instrument' in spec['device']:
+            options['device']['instrument'] = copy.deepcopy(spec['device']['instrument'])
+        if spec['device'].get('development_conditions'):
+            options['device']['development_conditions'] = copy.deepcopy(spec['device']['development_conditions'])
+    return {**options, 'revision': spec.get('_revision', 0), 'feedback': spec.get('_feedback'),
+            'configured_effects': spec['effects']}
 
 
 def _development_conditions(prepared, workspace, options):

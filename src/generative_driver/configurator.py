@@ -10,7 +10,6 @@ import time
 import uuid
 import sys
 import copy
-import ipaddress
 import tempfile
 import math
 import re
@@ -22,6 +21,7 @@ from .agents import StageRequest, execute, reported_version
 from . import debug_probe, device_answers, dispatch_outcome, dispatch_record, run_status, service_log, tool_process
 from .service_log import LOG_NAME, ServiceLog
 # Other modules take `digest`, `IntegrityError` and `equivalence_label` from the configurator, so it keeps these names.
+from .device_access import DeviceAccess, SafetyError, binding_identity, is_serial_binding, lease_key
 from .integrity import IntegrityError, digest
 from .verdict_labels import equivalence_label, verdict_reason as _verdict_reason
 # The client interface defines the protocol's label, the rules of a posted verdict and the driver it must name. Other
@@ -95,22 +95,6 @@ def validate_scoped_approval(spec):
         raise ValueError('Emulator approval requires a supplied device')
     if 'binding' in spec:
         raise ValueError('Emulator tool approval cannot authorize an operator-supplied device binding')
-
-
-def stage_options(spec):
-    """The options the stage package gets for a stage of the supplied run `spec`: the analysis tools the start named,
-    the run's effects, the revision and its feedback, and the device as the run's durable record holds it now (a
-    recovery changes its session and binding), with the instrument and the development conditions of its
-    descriptor."""
-    options = {key: spec[key] for key in ('ghidra_home', 'java_home') if spec.get(key)}
-    if spec.get('device') and spec.get('_device'):
-        options['device'] = {key: spec['_device'][key] for key in ('session_id', 'binding')}
-        if 'instrument' in spec['device']:
-            options['device']['instrument'] = copy.deepcopy(spec['device']['instrument'])
-        if spec['device'].get('development_conditions'):
-            options['device']['development_conditions'] = copy.deepcopy(spec['device']['development_conditions'])
-    return {**options, 'revision': spec.get('_revision', 0), 'feedback': spec.get('_feedback'),
-            'configured_effects': spec['effects']}
 
 
 class _RuntimeAsked:
@@ -247,52 +231,6 @@ def _verify_firmware(spec):
         raise IntegrityError('The supplied firmware changed after the run started')
 
 
-def binding_identity(binding):
-    """Lease physical endpoints, ignoring tuning knobs and permission flags.
-
-    USB and FTDI selectors can omit a serial number, so the first release takes
-    a conservative product-wide lease instead of risking overlapping selectors.
-    """
-    if not isinstance(binding,dict):
-        raise ValueError('binding must be an operator-supplied object')
-    if isinstance(binding.get('host'),str) and type(binding.get('port')) is int:
-        host = binding['host'].strip().lower().rstrip('.')
-        try:
-            address = ipaddress.ip_address(host)
-            host = 'loopback' if address.is_loopback else address.compressed
-        except ValueError:
-            if host == 'localhost': host = 'loopback'
-        return ['tcp',host,binding['port']]
-    if isinstance(binding.get('port'),str) and binding['port'].strip():
-        port = binding['port'].strip()
-        if port.upper().startswith(('COM','\\\\.\\COM')):
-            port = port.upper().removeprefix('\\\\.\\')
-        else:
-            port = str(Path(port).expanduser().resolve())
-        return ['serial',port]
-    if isinstance(binding.get('url'),str) and binding['url'].lower().startswith('ftdi://'):
-        # A selector may be a serial, bus address or index for the same adapter.
-        # All FTDI connections share a lease until selector resolution is added.
-        return ['ftdi']
-    if type(binding.get('vendor_id')) is int and type(binding.get('product_id')) is int:
-        return ['usb',binding['vendor_id'],binding['product_id']]
-    raise ValueError('Unsupported binding shape; use host/port, serial port, FTDI url, or USB vendor_id/product_id')
-
-
-def _lease(binding):
-    """The key of the lease a run holds on a device binding."""
-    return hashlib.sha256(json_text(binding_identity(binding)).encode()).hexdigest()
-
-
-def _is_serial_binding(binding):
-    """A serial binding names a port string or a USB vendor/product identity."""
-    if not isinstance(binding, dict):
-        return False
-    if isinstance(binding.get('port'), str) and binding['port'].strip():
-        return True
-    return type(binding.get('vendor_id')) is int and type(binding.get('product_id')) is int
-
-
 def _model_json(path):
     """A model.json read as the runtime reads it, with its strict bounded reader: the configurator judges the bytes the
     runtime executes. It accepts a byte-order mark or UTF-16 as the runtime does, and raises ValueError for a duplicate
@@ -353,10 +291,6 @@ def _refuse_invalid_model(model_dir):
     if not checked['ok']:
         raise ValueError('The model fails validation, so the runtime would refuse it before opening the device; '
                          'nothing was dispatched: ' + str(checked['defects']))
-
-
-class SafetyError(ValueError):
-    """A device binding conflict: the run stops for safety."""
 
 
 @dataclass(frozen=True)
@@ -1127,7 +1061,7 @@ def _unreachable(binding, state, grants):
     listening needs no grant."""
     if not binding:
         return UNBOUND
-    if grants is None or 'reset' in grants or not _is_serial_binding(binding) or not isinstance(state, dict):
+    if grants is None or 'reset' in grants or not is_serial_binding(binding) or not isinstance(state, dict):
         return None
     if state.get('resets_on_open'):
         return UNREACHABLE
@@ -1340,7 +1274,6 @@ class Controller:
     any other way, as a test builds one, it runs every tool inline, so that a replacement for `toolkit.call_tool`
     takes effect, and what such a call raises still reaches its caller once the call is on record as abandoned."""
     def __init__(self, home, *, for_service=False):
-        self._for_service = for_service
         self.home = Path(home).expanduser().resolve()
         self.home.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.store = RunStore(self.home / 'runs.sqlite3')
@@ -1351,6 +1284,8 @@ class Controller:
         self._operations = {}
         self._inflight = set()
         self._closing = False
+        self.kit = tool_process.KitTools(self.store, self.home, self.log, for_service=for_service,
+                                         cancel_of=self._cancel_of, closing=lambda: self._closing)
         # The record looks `db` and `event` up at each call: a replacement of either on the store takes effect.
         self.dispatch_record = dispatch_record.DispatchRecord(lambda: self.store.db(), self._lock,
                                                               lambda *event: self.store.event(*event))
@@ -1399,7 +1334,6 @@ class Controller:
                 db.execute("UPDATE assignments SET state='interrupted' WHERE run_id=? AND state='active'", (row['id'],))
                 self.store.event(row['id'],'run.recovered',{'uncertain_effect':bool(uncertain)},db)
 
-        from .device_access import DeviceAccess
         self.device_access = DeviceAccess(self)
 
     def call(self, method, params=None):
@@ -1767,6 +1701,12 @@ class Controller:
                 if row and not row['uncertain'] and run_id not in self._inflight:
                     db.execute('DELETE FROM bindings WHERE run_id=?', (run_id,))
             raise
+
+    def _cancel_of(self, run_id):
+        """The event that cancels the run's thread, or None while it has none."""
+        with self._lock:
+            worker = self._workers.get(run_id)
+        return worker[0] if worker else None
 
     def _run(self, run_id, cancel):
         spec = stage = asked = None
@@ -2286,7 +2226,7 @@ class Controller:
     def _prepare(self, spec, stage, run_dir, workspace, accepted):
         _verify_firmware(spec)
         if spec.get('device'):
-            from .supplied.stages import prepare_stage
+            from .supplied.stages import prepare_stage, stage_options
             prepared = prepare_stage(stage, run_dir, workspace, accepted, stage_options(spec),
                                      firmware=spec['firmware'], mission=spec['mission'])
             if prepared.get('binding') and not prepared.get('skip'):
@@ -2546,9 +2486,7 @@ class Controller:
         shutdown and when the run's budget runs out, as a gateway call is."""
         from . import kit_analysis
         run_id = run_dir.name
-        with self._lock:
-            worker = self._workers.get(run_id)
-        cancel = worker[0] if worker else None
+        cancel = self._cancel_of(run_id)
         limits = []
 
         def stop():
@@ -2791,7 +2729,7 @@ class Controller:
         if spec.get('device'):
             # Truth-free observation of a supplied run: the stage package's evidence and notes, and for probe and
             # ground the configurator's own device evidence and diff. No evaluator runs and nothing is graded.
-            from .supplied.stages import observe_stage
+            from .supplied.stages import observe_stage, stage_options
             options = stage_options(spec)
             lost = self._device_lost(run_dir.name, assignment)
             if lost:
@@ -2838,7 +2776,7 @@ class Controller:
             prepared = assignment.get('collection')
             if not prepared:
                 return handed([], [{'name':'sealed_model_collection','passed':False,'reason':'No pinned interpretation preparation record'}])
-            result = self._check_tool(call_tool, run_dir.name, stage, 'interpret_collect', {
+            result = self.kit.check(call_tool, run_dir.name, stage, 'interpret_collect', {
                 'run_dir':prepared['run_dir'],'expected_seal_sha256':prepared['expected_seal_sha256']})
             reason = result.get('reason') or result.get('error')
             if not result.get('ok') and re.search(r'(?i)seal|changed|differ', str(result.get('reason') or '')):
@@ -2846,8 +2784,8 @@ class Controller:
             model = Path(prepared['model_dir'])
             intact = bool(result.get('ok') or result.get('sealed_inputs_unchanged') is True)
             present = intact and (model / 'model.json').is_file()
-            validation = self._check_tool(call_tool, run_dir.name, stage, 'model_validate',
-                                          {'run_dir':str(workspace/'checks'),'model_dir':str(model)}) if present else {}
+            validation = self.kit.check(call_tool, run_dir.name, stage, 'model_validate',
+                                        {'run_dir':str(workspace/'checks'),'model_dir':str(model)}) if present else {}
             return handed([str(model)] if present else [], [
                 {'name':'sealed_model_collection','passed':bool(result.get('ok')),**({} if result.get('ok') else {'reason':reason})},
                 {'name':'executable_model_contract','passed':bool(validation.get('ok')),
@@ -2927,8 +2865,8 @@ class Controller:
             for package in candidates:
                 # The check's own records go outside the worker's workspace, so nothing the worker leaves there can
                 # make the configurator's check fail for the host.
-                result = self._check_tool(call_tool, run_dir.name, stage, 'emit_check',
-                                          {'package_dir':str(package),'run_dir':str(run_dir/'checks'/assignment['id'])})
+                result = self.kit.check(call_tool, run_dir.name, stage, 'emit_check',
+                                        {'package_dir':str(package),'run_dir':str(run_dir/'checks'/assignment['id'])})
                 # Decision D1: budget exhaustion stops for the operator; timeout, a process ending without a result,
                 # or a host fault stops for the host (resumable); MemoryError rejects the package.
                 unfinished = result.get('unfinished')
@@ -3009,13 +2947,13 @@ class Controller:
                 shutil.copytree(raw, model)
                 if digest(model) != expected:
                     return changed('Assigned model differs from its recorded hash: ' + raw)
-                validation = self._check_tool(call_tool, run_dir.name, stage, 'model_validate',
-                                              {'run_dir': str(scratch), 'model_dir': str(model)})
+                validation = self.kit.check(call_tool, run_dir.name, stage, 'model_validate',
+                                            {'run_dir': str(scratch), 'model_dir': str(model)})
                 if validation.get('ok') is True and not tables:
                     # The same copy's behaviour table, checked offline against the model that has just validated.
                     operations = _model_json(model / 'model.json').get('operations') or {}
-                    tables[raw] = (self._check_tool(call_tool, run_dir.name, stage, 'behaviour_check',
-                                                    {'run_dir': str(scratch), 'model_dir': str(model)}),
+                    tables[raw] = (self.kit.check(call_tool, run_dir.name, stage, 'behaviour_check',
+                                                  {'run_dir': str(scratch), 'model_dir': str(model)}),
                                    {name for name, op in operations.items() if op.get('effect') != 'read'})
             contracts[raw] = _replaced(validation, [(str(model), raw)])
         if contracts:
@@ -3131,7 +3069,8 @@ class Controller:
                 if self._closing:
                     raise RuntimeError('Recovery cancelled before durable reconciliation')
                 if progress['device'].get('binding'):
-                    db.execute('DELETE FROM bindings WHERE identity=? AND run_id=?', (_lease(progress['device']['binding']), run_id))
+                    db.execute('DELETE FROM bindings WHERE identity=? AND run_id=?',
+                               (lease_key(progress['device']['binding']), run_id))
                 self._claim_binding(recovery['receipt']['binding'], run_id, db)
                 self.dispatch_record.resolve_by_replacement(run_id, db)
             db.execute('INSERT INTO handoffs VALUES(?,?,?,?,?)',
@@ -3181,8 +3120,8 @@ class Controller:
             shutil.copyfile(source, model / 'model.json')
             if digest(model / 'model.json') != expected:
                 raise IntegrityError('Accepted interpretation bytes changed: ' + source.name)
-            validation = _replaced(self._check_tool(call_tool, run_dir.name, None, 'model_validate',
-                                                    {'run_dir': str(scratch), 'model_dir': str(model)}),
+            validation = _replaced(self.kit.check(call_tool, run_dir.name, None, 'model_validate',
+                                                  {'run_dir': str(scratch), 'model_dir': str(model)}),
                                    [(str(model), 'model')])
         defects = validation.get('defects') if validation.get('ok') is not True and isinstance(validation.get('defects'), list) else []
         found = {'name': 'model.json', 'sha256': expected, 'passed': validation.get('ok') is True,
@@ -3193,45 +3132,6 @@ class Controller:
                            {'name': 'emulator_wiring', 'passed': False, 'reason': unwired['reason']}],
                 'device_diff': [{'source': 'model_contract', 'model': {'name': 'model.json', 'sha256': expected},
                                  'defects': [*defects, wiring]}]}
-
-    def _limits(self, run_id, spec, created, expires):
-        """The limits of one kit tool the configurator runs for a run, in a child process: None for a controller built
-        outside the service and for a run on a supplied device, which run their tools inline with none. `expires` is
-        when the tool's `LIMIT_SECONDS` end, on the monotonic clock."""
-        if not self._for_service or spec.get('device'):
-            return None
-        with self._lock:
-            worker = self._workers.get(run_id)
-        cancel = worker[0] if worker else None
-        return tool_process.Limits(expires=expires, budget_ends=created + spec['budget_seconds'],
-                                   cancelled=lambda: cancel is not None and cancel.is_set(),
-                                   closing=lambda: self._closing)
-
-    def _kit_tool(self, call_tool, name, arguments, *, run_id, stage, limits):
-        """The result of a kit tool the configurator runs for a run: within `limits` in a child process, which raises
-        `tool_process.Unfinished` when the tool is stopped or ends without a result, or inline with `call_tool` when
-        there are none (`_limits`)."""
-        if limits is None:
-            return call_tool(name, arguments)
-        return tool_process.run(name, arguments, directory=self.home / 'runs' / run_id / 'tool-calls', stop=limits.stop,
-                                context={'log': str(self.log.path), 'run_id': run_id, 'stage': stage})
-
-    def _check_tool(self, call_tool, run_id, stage, name, arguments):
-        """The result of a kit tool one of the configurator's own checks runs, within the limits of a gateway call
-        counted from now (`_limits`). A check the configurator stopped, or whose process ended without a result, gives
-        a failed result instead: its `error` names the tool and the cause and `unfinished` holds the reason, for the
-        stage's notes. It is a failed check, never a stop."""
-        limits = None
-        if self._for_service:
-            row = self.store.row(run_id)
-            limits = self._limits(run_id, json.loads(row['spec']), row['created'],
-                                  time.monotonic() + tool_process.LIMIT_SECONDS)
-        try:
-            return self._kit_tool(call_tool, name, arguments, run_id=run_id, stage=stage, limits=limits)
-        except tool_process.Unfinished as unfinished:
-            self.log.abandoned(unfinished, run_id=run_id, stage=stage, step='check')
-            return {'ok': False, '_exit': 1, 'error': str(unfinished), 'unfinished': unfinished.reason,
-                    **({'unfinished_kind': unfinished.kind} if unfinished.kind is not None else {})}
 
     def _abandoned(self, run, marker, name, error):
         """Record a dispatched gateway call that ended without a result as `tool.abandoned`, never as finished, and
@@ -3271,7 +3171,7 @@ class Controller:
                                  tool=params.get('name'))
             elif calling and 'dispatched' in marker:
                 reply = self._abandoned(run, marker, params.get('name'), error)
-                if self._for_service:
+                if self.kit.for_service:
                     # Only the service answers a worker. Any other caller gets the exception, as it always did.
                     return reply
             raise
@@ -3406,7 +3306,7 @@ class Controller:
             arguments['address'] = '%04x:%04x' % (binding['vendor_id'], binding['product_id'])
             if isinstance(binding.get('serial_number'), str) and binding['serial_number']:
                 arguments['serial_number'] = binding['serial_number']
-        serial_binding = _is_serial_binding(binding)
+        serial_binding = is_serial_binding(binding)
         # A USB identity can also identify a serial adapter, but an explicit descriptor request never opens its port.
         serial_tool = name in ('acquire_serial_listen','acquire_flash') or (name == 'acquire_classify' and serial_binding and not selfdescribing)
         model_tool = name in ('probe_run','interface_execute') and not arguments.get('replay')
@@ -3484,7 +3384,7 @@ class Controller:
                  **({'condition_id': condition_id} if condition_requested else {})}
         # A generic run's kit tool runs in a child process within the call's limits, when the service turned that on.
         kit_tool = device is None
-        limits = self._limits(run['id'], spec, run['created'], marker['expires']) if kit_tool else None
+        limits = self.kit.limits(run['id'], spec, run['created'], marker['expires']) if kit_tool else None
         def in_time(db):
             passed = limits.passed() if limits is not None else None
             if passed:
@@ -3503,8 +3403,8 @@ class Controller:
             result, undispatched = self._device_call(run, assignment, name, arguments, device, invoke,
                 condition_id=condition_id, expected_session_id=(progress.get('device') or {}).get('session_id'))
         else:
-            result = self._kit_tool(call_tool, name, arguments, run_id=run['id'], stage=assignment['stage'],
-                                    limits=limits)
+            result = self.kit.call(call_tool, name, arguments, run_id=run['id'], stage=assignment['stage'],
+                                   limits=limits)
         if name == BEHAVIOUR_STATUS and isinstance(result.get('behaviour'), dict):
             # The marks are the configurator's: those the latest handoff left for this model and table, then those of
             # this assignment's device calls so far.

@@ -705,15 +705,14 @@ class CheckTests(unittest.TestCase):
         """Give a check of the service's that runs `tool` no time at all, until the test ends; every other tool keeps
         its limit."""
         from generative_driver import tool_process
-        from generative_driver.configurator import Controller
-        real = Controller._check_tool
+        real = tool_process.KitTools.check
 
-        def check_tool(controller, call_tool, run_id, stage, name, arguments):
+        def check(kit, call_tool, run_id, stage, name, arguments):
             if name != tool:
-                return real(controller, call_tool, run_id, stage, name, arguments)
+                return real(kit, call_tool, run_id, stage, name, arguments)
             with patch.object(tool_process, 'LIMIT_SECONDS', 0):
-                return real(controller, call_tool, run_id, stage, name, arguments)
-        checking = patch.object(Controller, '_check_tool', check_tool)
+                return real(kit, call_tool, run_id, stage, name, arguments)
+        checking = patch.object(tool_process.KitTools, 'check', check)
         checking.start()
         self.addCleanup(checking.stop)
 

@@ -66,7 +66,7 @@ class OwnerGeneratedTests(unittest.TestCase):
             owner = Controller(root/'owner')
             session = owner.call('device_open', {'package_dir': str(package), 'binding': {'host':'127.0.0.1','port':1},
                 'effects': ['read','write','reset']})
-            from generative_driver.configurator import SafetyError
+            from generative_driver.device_access import SafetyError
             with owner.store.db() as db, self.assertRaises(SafetyError):
                 owner._claim_binding({'host':'127.0.0.1','port':1},'another-run',db)
             failure = {'schema':'driver-result/1','operation':'set_level','ok':False,'outputs':{},'warnings':[],

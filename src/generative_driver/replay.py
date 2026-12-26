@@ -18,6 +18,8 @@ import shutil
 import sys
 from pathlib import Path
 
+from .integrity import digest
+
 # The runtime name a run records for the replay executor.
 RUNTIME = 'replay'
 SCHEMA = 'replay-candidate/1'
@@ -99,7 +101,6 @@ def load_candidate(directory):
 def candidate_config(config):
     """The replay runtime's configuration: the candidate's absolute path and the sha256 of its files, checked against
     one recorded before. It names no command: the installed replay worker runs every replay."""
-    from .configurator import digest
     if not isinstance(config, dict) or set(config) - {'runtime', 'candidate', 'candidate_sha256'}:
         raise ValueError('The replay executor takes only its saved candidate: executor_config {"candidate": <directory>}')
     if not isinstance(config.get('candidate'), str) or not config['candidate']:
@@ -194,7 +195,6 @@ async def _replay(root, steps, context, gateway, workspace):
 
 def replay_stage(candidate, candidate_sha256, stage, prompt, gateway, workspace):
     """Replay one stage of the candidate in `workspace` and return its stage report: a claim, as every report is."""
-    from .configurator import digest
     workspace = Path(workspace).resolve()
     root = Path(candidate)
     try:

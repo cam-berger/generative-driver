@@ -1032,14 +1032,14 @@ class DeviceRepairTests(unittest.TestCase):
         # The gateway checks a copy of its own against the assignment and gives the tool that copy: a table rewritten
         # in the workspace after the check is never the one reported.
         from unittest.mock import patch
-        from generative_driver import configurator
+        from generative_driver.tool_process import KitTools
         from test_behaviour_table import Firmware
         got, rewrite = {}, []
-        real = configurator.Controller._kit_tool
-        def racing(controller, call_tool, name, arguments, **more):
+        real = KitTools.call
+        def racing(kit, call_tool, name, arguments, **more):
             if name == 'behaviour_status' and rewrite:
                 rewrite.pop()()
-            return real(controller, call_tool, name, arguments, **more)
+            return real(kit, call_tool, name, arguments, **more)
         def probe(call, assigned, workspace):
             call('interface_execute', model_dir=assigned, operation='read_level', row='read_level.ok')
             table = Path(assigned) / 'behaviour.json'
@@ -1050,7 +1050,7 @@ class DeviceRepairTests(unittest.TestCase):
                 got['status'] = call('behaviour_status')
             finally:
                 table.write_bytes(original)
-        with patch.object(configurator.Controller, '_kit_tool', racing):
+        with patch.object(KitTools, 'call', racing):
             result, events, seen = self.dimmer_stage(Firmware(), {'probe': probe})
         self.assertEqual(result['status'], 'completed', result)
         self.assertEqual(rewrite, [])    # The table was rewritten between the gateway's check and the tool's read.
@@ -2990,7 +2990,8 @@ class FinalVerdictTests(unittest.TestCase):
 
     def test_resuming_a_stopped_run_with_a_verdict_completes_from_it_without_budget_binding_or_worker(self):
         from unittest.mock import patch
-        from generative_driver.configurator import Controller, SafetyError
+        from generative_driver.configurator import Controller
+        from generative_driver.device_access import SafetyError
         with tempfile.TemporaryDirectory() as directory:
             controller = Controller(Path(directory) / 'home')
             try:
@@ -3303,7 +3304,8 @@ class FinalVerdictTests(unittest.TestCase):
         device leased to another run. Restart recovery assumes no outstanding effect from its write grant: reuse
         was accepted, so nothing is dispatched."""
         from unittest.mock import patch
-        from generative_driver.configurator import Controller, SafetyError
+        from generative_driver.configurator import Controller
+        from generative_driver.device_access import SafetyError
         for stop in ('host fault', 'restart'):
             with self.subTest(stop=stop), tempfile.TemporaryDirectory() as directory:
                 home = Path(directory) / 'home'
@@ -4001,7 +4003,6 @@ class RealToolVerdictTests(unittest.TestCase):
         and a timeout or a process that ends without a result stops for the host so resume can check it again."""
         from unittest.mock import patch
         from generative_driver import tool_process
-        from generative_driver.configurator import Controller
         # MemoryError from emit_check rejects the package without stopping for the host.
         with tempfile.TemporaryDirectory() as directory:
             result, events = self.run_generic(
@@ -4014,8 +4015,8 @@ class RealToolVerdictTests(unittest.TestCase):
             check = next(c for c in emitted['checks'] if c['name'] == 'package_integrity_and_replay')
             self.assertFalse(check['passed'])
             self.assertIn('MemoryError', check['rejected'][0]['reason'])
-        # Unfinished reasons through _kit_tool: budget -> operator stop; timeout / ToolProcessExit -> host stop.
-        real_check_tool = Controller._check_tool
+        # Unfinished reasons through KitTools.call: budget -> operator stop; timeout / ToolProcessExit -> host stop.
+        real_check = tool_process.KitTools.check
         for label, unfinished, expected_status, expected_category in (
                 ('budget', tool_process.Unfinished('emit_check', 'budget'), 'blocked', 'operator'),
                 ('timeout', tool_process.Unfinished('emit_check', 'timeout'), 'failed', 'host'),
@@ -4023,13 +4024,13 @@ class RealToolVerdictTests(unittest.TestCase):
                  'failed', 'host')):
             with self.subTest(label), tempfile.TemporaryDirectory() as directory:
                 calls = []
-                def check_tool(controller, call_tool, run_id, stage, name, arguments):
+                def check(kit, call_tool, run_id, stage, name, arguments):
                     if name == 'emit_check' and not calls:
                         calls.append(1)
-                        with patch.object(controller, '_kit_tool', side_effect=unfinished):
-                            return real_check_tool(controller, call_tool, run_id, stage, name, arguments)
-                    return real_check_tool(controller, call_tool, run_id, stage, name, arguments)
-                with patch.object(Controller, '_check_tool', check_tool):
+                        with patch.object(kit, 'call', side_effect=unfinished):
+                            return real_check(kit, call_tool, run_id, stage, name, arguments)
+                    return real_check(kit, call_tool, run_id, stage, name, arguments)
+                with patch.object(tool_process.KitTools, 'check', check):
                     (stopped, result), _ = self.run_generic(Path(directory) / 'home', self.reads, resume=True)
                 self.assertEqual((stopped['status'], stopped['outcome_category'], stopped['stage']),
                                  (expected_status, expected_category, 'emit'), stopped)
@@ -5613,7 +5614,8 @@ class DeviceReleaseAndRecoveryTests(unittest.TestCase):
     """Feature 3: a device is never held or left running without a way out."""
 
     def test_03_B2_restart_blocked_run_without_uncertain_effect_keeps_binding_claimed_until_resumed_or_cancelled(self):
-        from generative_driver.configurator import Controller, SafetyError
+        from generative_driver.configurator import Controller
+        from generative_driver.device_access import SafetyError
         binding = {'host': '127.0.0.1', 'port': 45679}
         params = {'goal': 'Restart lease contract', 'binding': binding, 'effects': ['read'],
                   'executor_config': {'command': [sys.executable, '-c', 'import time; time.sleep(30)']}}

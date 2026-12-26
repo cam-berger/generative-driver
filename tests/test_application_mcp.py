@@ -39,7 +39,7 @@ class ApplicationMcpTests(unittest.TestCase):
                     application.register(ToolSpec(name='adjust', description='Set the fixture level.',
                         parameters={}, outputs={}, dependencies={'output': ['set_level']}, effect='write'),
                         lambda context, args: context.invoke('output', 'set_level', {'level': 37})['outputs'])
-                    execute, event = owner.device_access.execute, owner._event
+                    execute, event = owner.device_access.execute, owner.store.event
                     def arriving(params):
                         arrived.set()
                         return execute(params)
@@ -49,7 +49,7 @@ class ApplicationMcpTests(unittest.TestCase):
                             cancellation_seen.set()
                         return result
                     with patch.object(owner.device_access, 'execute', side_effect=arriving), \
-                            patch.object(owner, '_event', side_effect=observed):
+                            patch.object(owner.store, 'event', side_effect=observed):
                         with owner.device_access.lease(driver.session_id):
                             worker = threading.Thread(target=lambda: outcomes.append(application.invoke(
                                 'adjust', {'_request_id': 'queued-parent'}, cancel=cancelled)), daemon=True)

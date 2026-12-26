@@ -78,7 +78,7 @@ class DeadlineAndRepairsTests(StatusCase):
     @staticmethod
     def save_progress(controller, run, change):
         """Replace the run's saved progress by `change` of it."""
-        with controller._db() as db:
+        with controller.store.db() as db:
             saved = db.execute('SELECT payload FROM progress WHERE run_id=?', (run['run_id'],)).fetchone()[0]
             db.execute('UPDATE progress SET payload=? WHERE run_id=?',
                        (json.dumps(change(json.loads(saved))), run['run_id']))
@@ -107,7 +107,7 @@ class DeadlineAndRepairsTests(StatusCase):
         self.save_progress(controller, run, lambda saved: {key: saved[key] for key in saved if key != 'repairs'})
         status = controller.call('status', run)
         self.assertIsNone(status['repairs'])
-        with controller._db() as db:
+        with controller.store.db() as db:
             db.execute('DELETE FROM progress WHERE run_id=?', (run['run_id'],))
         self.assertIsNone(controller.call('status', run)['repairs'])
 
@@ -139,7 +139,7 @@ class DeadlineAndRepairsTests(StatusCase):
                  'gated progress': ({'budget_seconds': 600}, json.dumps({'maintenance_cycles': 2, 'stage': 'probe'})),
                  'no object': ({'budget_seconds': 600}, json.dumps(['repairs'])),
                  'no json': ({'budget_seconds': 600}, 'not json')}
-        with controller._db() as db:
+        with controller.store.db() as db:
             for index, (spec, progress) in enumerate(saved.values()):
                 db.execute('INSERT INTO runs(id,request_id,spec,status,stage,created,updated) VALUES(?,?,?,?,?,?,?)',
                            ('run-saved-' + str(index), None, json.dumps(spec), 'blocked', 'probe', 1000.0, 2000.0))
@@ -177,7 +177,7 @@ class WorkerTests(StatusCase):
         controller = self.controller()
         first, second = self.root / 'first', self.root / 'second'
         run, assignment = self.assigned(controller, [sys.executable, '-c', self.PRINTING, str(first), str(second)])
-        with controller._db() as db:
+        with controller.store.db() as db:
             began = db.execute('SELECT created FROM assignments WHERE id=?', (assignment['id'],)).fetchone()[0]
         # Before the worker prints or calls anything, its last activity is its start. A stage is assigned a moment
         # before its worker counts as running, so the first status may still name none.

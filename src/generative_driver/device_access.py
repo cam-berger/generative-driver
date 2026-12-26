@@ -13,6 +13,8 @@ import threading
 import time
 import uuid
 
+from .run_store import json_text
+
 
 class DeviceAccess:
     """One owner of binding claims and finalized-package use. Its dispatches go through the configurator's dispatch
@@ -20,7 +22,7 @@ class DeviceAccess:
 
     def __init__(self, owner):
         self.owner = owner
-        with owner._db() as db:
+        with owner.store.db() as db:
             db.execute('''CREATE TABLE IF NOT EXISTS device_sessions (
                 id TEXT PRIMARY KEY, request_id TEXT UNIQUE, spec TEXT NOT NULL,
                 status TEXT NOT NULL, cancelled INTEGER DEFAULT 0, uncertain INTEGER DEFAULT 0,
@@ -44,7 +46,7 @@ class DeviceAccess:
             for session_id, uncertain in interrupted.items():
                 db.execute("UPDATE device_sessions SET status='blocked',updated=? WHERE id=?",
                            (time.time(), session_id))
-                owner._event(session_id, 'device.recovered', {
+                owner.store.event(session_id, 'device.recovered', {
                     'reason': 'Owner restarted with an unfinished invocation; confirm prior execution has stopped before reconciliation',
                     'uncertain_effect': bool(uncertain)}, db)
 
@@ -59,8 +61,8 @@ class DeviceAccess:
     def claim_binding(self, binding, owner_id, db):
         if not binding:
             return
-        from .configurator import binding_identity, _json
-        identity = hashlib.sha256(_json(binding_identity(binding)).encode()).hexdigest()
+        from .configurator import binding_identity
+        identity = hashlib.sha256(json_text(binding_identity(binding)).encode()).hexdigest()
         self._claim(identity, owner_id, db, 'Device binding is already owned by another run or session')
 
     def claim_probe(self, owner_id, db):
@@ -122,14 +124,13 @@ class DeviceAccess:
         return after_finish
 
     def _session(self, session_id):
-        with self.owner._db() as db:
+        with self.owner.store.db() as db:
             row = db.execute('SELECT * FROM device_sessions WHERE id=?', (session_id,)).fetchone()
         if row is None:
             raise ValueError('Unknown device session')
         return row, json.loads(row['spec'])
 
     def open(self, params):
-        from .configurator import _json
         from ._toolchain.interface import checked_copy, refusal_text
         from interface_runtime.package import digest, the_driver
         from interface_runtime.transports import validate_binding
@@ -142,7 +143,7 @@ class DeviceAccess:
         configuration = {'source': str(package), 'manifest_sha256': pin, 'binding': binding, 'effects': grants}
         request_id = params.get('request_id') or uuid.uuid4().hex
         with self.owner._lock:
-            with self.owner._db() as db:
+            with self.owner.store.db() as db:
                 previous = db.execute('SELECT * FROM device_sessions WHERE request_id=?', (request_id,)).fetchone()
             if previous:
                 saved = json.loads(previous['spec'])
@@ -160,9 +161,9 @@ class DeviceAccess:
                 validate_binding(the_driver(checked)[1]['channel'], binding)
                 spec = {'configuration': configuration, 'package_dir': str(snapshot),
                         'manifest_sha256': pin, 'binding': binding, 'effects': grants}
-                with self.owner._db() as db:
+                with self.owner.store.db() as db:
                     db.execute('INSERT INTO device_sessions(id,request_id,spec,status,created,updated) VALUES(?,?,?,?,?,?)',
-                               (session_id, request_id, _json(spec), 'open', time.time(), time.time()))
+                               (session_id, request_id, json_text(spec), 'open', time.time(), time.time()))
                     self.claim_binding(binding, session_id, db)
             except Exception:
                 shutil.rmtree(storage)
@@ -173,11 +174,11 @@ class DeviceAccess:
         if type(request_id) is not str or not 1 <= len(request_id) <= 128:
             raise ValueError('Device execution requires a bounded unique request_id')
         payload = json.dumps({'operation': operation, 'parameters': parameters}, sort_keys=True, allow_nan=False)
-        with self.owner._db() as db:
+        with self.owner.store.db() as db:
             previous = db.execute('SELECT * FROM device_invocations WHERE session_id=? AND request_id=?',
                                   (owner_id, request_id)).fetchone()
         if previous is None:
-            with self.owner._db() as db:
+            with self.owner.store.db() as db:
                 cancelled = db.execute('SELECT result FROM device_cancellations WHERE owner_id=? AND request_id=?', (owner_id, request_id)).fetchone()
                 if cancelled:
                     result = {**json.loads(cancelled['result']), 'operation': operation}
@@ -272,7 +273,7 @@ class DeviceAccess:
         catalog = render_mcp(checked['drivers'])
         if method in ('tools', 'mcp_tools'):
             if method == 'mcp_tools':
-                self.owner._event(run['id'], 'mcp.catalog_served', {
+                self.owner.store.event(run['id'], 'mcp.catalog_served', {
                     'assignment_id': assignment['id'], **configured})
             return {'ok': True, 'tools': catalog['tools'], 'server': catalog['server']}
         if method != 'mcp_tool':
@@ -297,14 +298,14 @@ class DeviceAccess:
         if not binding:
             raise ValueError('No operator-owned device binding for this stage')
         if _is_serial_binding(binding):
-            state = self.owner._binding_state(run['id'])
+            state = self.owner.store.binding_state(run['id'])
             usb = channel.get('type') == 'usb' and 'port' not in binding
             if 'reset' not in assignment['effects'] and (state['resets_on_open'] or not usb and not state['listened']):
                 raise ValueError('Listen to the bound serial device first, or supply a reset grant')
             if state['resets_on_open'] and not channel.get('resets_on_open'):
                 raise ValueError('The model omits resets_on_open observed on this device')
         spec = json.loads(run['spec'])
-        progress = self.owner._workflow_progress(run['id']) if spec.get('device') else {}
+        progress = self.owner.store.progress(run['id']) if spec.get('device') else {}
         if spec.get('device') and binding != (progress.get('device') or {}).get('binding'):
             raise ValueError('Assigned binding differs from the supplied device')
         facts = {'connected': True, 'argument_sha256': {'package_dir': assignment['inputs'][str(package)]},
@@ -351,7 +352,7 @@ class DeviceAccess:
                         'in_flight': session_id in self.owner._inflight,
                         'manifest_sha256': spec['manifest_sha256'], 'effects': spec['effects']}
             if 'request_id' in params:
-                with self.owner._db() as db:
+                with self.owner.store.db() as db:
                     invocation = db.execute('SELECT * FROM device_invocations WHERE session_id=? AND request_id=?',
                                             (session_id, params['request_id'])).fetchone()
                     cancelled = db.execute('SELECT result FROM device_cancellations WHERE owner_id=? AND request_id=?', (session_id, params['request_id'])).fetchone()
@@ -375,7 +376,7 @@ class DeviceAccess:
 
     def stop(self, params, *, close=False):
         session_id = params['session_id']
-        with self.owner._lock, self.owner._db() as db:
+        with self.owner._lock, self.owner.store.db() as db:
             row = db.execute('SELECT * FROM device_sessions WHERE id=?', (session_id,)).fetchone()
             if row is None:
                 raise ValueError('Unknown device session')
@@ -388,13 +389,13 @@ class DeviceAccess:
                         time.time(), session_id))
             if close:
                 db.execute('DELETE FROM bindings WHERE run_id=?', (session_id,))
-            self.owner._event(session_id, 'device.closed' if close else 'device.cancelled', {}, db)
+            self.owner.store.event(session_id, 'device.closed' if close else 'device.cancelled', {}, db)
         return self.status(params)
 
     def reconcile(self, params):
         session_id = params['session_id']
         observation = params.get('observation')
-        with self.owner._lock, self.owner._db() as db:
+        with self.owner._lock, self.owner.store.db() as db:
             row, spec = self._session(session_id)
             if row['status'] == 'closed' or not row['uncertain']:
                 raise ValueError('Only an owned session with an uncertain outcome can be reconciled')
@@ -403,7 +404,7 @@ class DeviceAccess:
             resolved = self.owner.dispatch_record.resolve_by_operator(
                 session_id, kind='session', effect_resolution=params.get('effect_resolution'), observation=observation,
                 db=db)
-            evidence = self.owner._event(session_id, 'device.reconciled', {
+            evidence = self.owner.store.event(session_id, 'device.reconciled', {
                 'observation': observation, 'effect_resolution': 'confirmed_safe',
                 'resolved_dispatch_ids': resolved}, db)
             interrupted = db.execute('SELECT * FROM device_invocations WHERE session_id=? AND result IS NULL',
@@ -425,7 +426,7 @@ class DeviceAccess:
         request_id = params.get('request_id')
         if type(request_id) is not str or not 1 <= len(request_id) <= 128:
             raise ValueError('Cancellation requires a bounded request_id')
-        with self.owner._lock, self.owner._db() as db:
+        with self.owner._lock, self.owner.store.db() as db:
             if assignment:
                 current = db.execute('SELECT state,stage,payload FROM assignments WHERE id=? AND run_id=?',
                     (params.get('assignment_id'), owner_id)).fetchone()
@@ -450,7 +451,7 @@ class DeviceAccess:
                 result.update(dispatch_id=str(prior['dispatch_id']), uncertain_effect=any(
                     effect['dispatch_id'] == prior['dispatch_id'] for effect in pending))
             db.execute('INSERT OR IGNORE INTO device_cancellations VALUES(?,?,?)', (owner_id, request_id, json.dumps(result)))
-            self.owner._event(owner_id, 'device.invocation_cancelled', {'request_id': request_id,
+            self.owner.store.event(owner_id, 'device.invocation_cancelled', {'request_id': request_id,
                 'assignment_id': params.get('assignment_id'), 'dispatch_id': str(prior['dispatch_id']) if prior else None}, db)
             return result
 

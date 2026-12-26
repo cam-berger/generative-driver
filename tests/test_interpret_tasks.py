@@ -343,7 +343,7 @@ class RecordTests(TaskCase):
             self.assertTrue((Path(workspace) / '_agent_events.jsonl').is_file(), workspace)
         # A reports row per task, under an id of its own, naming the assignment and the task: the stage's token total
         # sums every task.
-        with controller._db() as db:
+        with controller.store.db() as db:
             rows = [(row['id'], json.loads(row['payload'])) for row in db.execute(
                 "SELECT id, payload FROM reports WHERE run_id=? AND stage='interpret' ORDER BY created",
                 (run['run_id'],))]

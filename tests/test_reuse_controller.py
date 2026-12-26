@@ -143,7 +143,7 @@ class FreshReuseControllerTests(unittest.TestCase):
                     'executor_config': {'command': ['missing-scripted-runtime']}})
                 self.wait_stopped(controller, run)
                 before = controller.call('events', run)['events']
-                with controller._db() as db:
+                with controller.store.db() as db:
                     db.execute('UPDATE progress SET payload=? WHERE run_id=?',
                                (json.dumps(progress), run['run_id']))
                 controller.close()
@@ -190,7 +190,7 @@ class FreshReuseControllerTests(unittest.TestCase):
             run = controller.call('start', {'goal': 'Historical recovery contract',
                 'executor_config': {'command': ['missing-scripted-runtime']}})
             self.wait_stopped(controller, run)
-            with controller._db() as db:
+            with controller.store.db() as db:
                 db.execute('UPDATE progress SET payload=? WHERE run_id=?',
                     (json.dumps({'revision': 0, 'next_stage': 'maintain', 'repairs': 0,
                                  'maintenance_cycles': 0, 'feedback': None}), run['run_id']))

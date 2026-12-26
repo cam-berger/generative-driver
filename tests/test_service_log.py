@@ -218,7 +218,7 @@ class RunEntryTests(ControllerCase):
                 'device': {'schema': 'device-descriptor/2'},
                 'firmware': {'path': str(self.root / 'firmware.bin'), 'sha256': '0' * 64},
                 'mission': {'tasks': {}, 'reuse_objective': 'x'}}
-        with controller._db() as db:
+        with controller.store.db() as db:
             db.execute('INSERT INTO runs(id,request_id,spec,status,stage,created,updated) VALUES(?,?,?,?,?,?,?)',
                        ('run-lost-device', None, json.dumps(spec), 'blocked', 'probe', time.time(), time.time()))
             db.execute('INSERT INTO progress VALUES(?,?)', ('run-lost-device', json.dumps(
@@ -244,7 +244,7 @@ class RunEntryTests(ControllerCase):
         controller = self.controller()
         # A run an earlier version left running, whose saved progress this version does not continue.
         spec = {'goal': 'x', 'executor': 'codex', 'executor_config': {}, 'budget_seconds': 600, 'effects': ['read']}
-        with controller._db() as db:
+        with controller.store.db() as db:
             db.execute('INSERT INTO runs(id,request_id,spec,status,stage,created,updated) VALUES(?,?,?,?,?,?,?)',
                        ('run-earlier', None, json.dumps(spec), 'running', 'probe', time.time(), time.time()))
             db.execute('INSERT INTO progress VALUES(?,?)', ('run-earlier', json.dumps({'maintenance_cycles': 1})))
@@ -258,7 +258,7 @@ class RunEntryTests(ControllerCase):
         self.assertIn('step=recover', written.splitlines()[0])
         self.assertIn('ValueError: ' + status['reason'], written.splitlines()[0])
         self.assertIn('Traceback (most recent call last):', written)
-        self.assertRegex(written, r'in _workflow_progress\n')
+        self.assertRegex(written, r'in progress\n')
 
 
 class FailureEventEntryTests(ControllerCase):
@@ -324,8 +324,8 @@ class FailureEventEntryTests(ControllerCase):
                 'actor': 'worker'}
         started = controller.dispatch_record.begin(run_id, kind='run', name='interface_execute', actor='worker',
                                                    effects=['write'], stage='acquire', assignment_id=assignment['id'])
-        with controller._db() as db:
-            controller._event(run_id, 'tool.finished', {**call, 'ok': False, 'dispatch_id': str(started),
+        with controller.store.db() as db:
+            controller.store.event(run_id, 'tool.finished', {**call, 'ok': False, 'dispatch_id': str(started),
                 'effects_reconciled': False, 'result': {'schema': 'interface-result/1', 'ok': False,
                     'identity_verified': True, 'transport_open_attempted': True, 'transcript': [{'tx': '00'}],
                     'error': {'fault': 'model', 'code': 'unexpected_reply', 'message': 'scripted'}}}, db)

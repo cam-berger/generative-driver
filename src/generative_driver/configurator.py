@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import sqlite3
 import threading
 import time
 import uuid
@@ -15,7 +14,7 @@ import ipaddress
 import tempfile
 import math
 import re
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from .setup import SUPPORTED_EXECUTORS, resolve_executor
@@ -28,9 +27,9 @@ from .verdict_labels import equivalence_label, verdict_reason as _verdict_reason
 # The client interface defines the protocol's label, the rules of a posted verdict and the driver it must name. Other
 # modules take `PROTOCOL` from the configurator, so it keeps the name.
 from .client_interface import PROTOCOL, frozen_driver, verdict_errors
+from .run_store import (FINAL, STAGES, TERMINAL, RunStore, final_verdict, has_terminal_final_failure,
+                        json_text)
 
-STAGES = ('acquire', 'interpret', 'probe', 'ground', 'emit', 'reuse')
-TERMINAL = {'completed', 'failed', 'cancelled', 'blocked'}
 # Generic stage inputs, each taken from the latest accepted handoff of its stage that has artifacts. Emit's are a model
 # and a record it wrote (`Controller._emit_inputs`).
 STAGE_INPUTS = {'probe': (('interpret', 'interpreted model'),),
@@ -77,10 +76,6 @@ def _earlier_case_run(spec):
     """Whether an earlier version started the stored run of `spec` on a benchmark case. The service knows no case,
     so such a run is neither resumed nor graded."""
     return bool(spec.get('case'))
-
-
-def _json(value):
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
 
 
 def validate_scoped_approval(spec):
@@ -201,7 +196,7 @@ def _client_record(params):
     if 'client_record' not in params:
         return
     record = params['client_record']
-    if not isinstance(record, dict) or len(_json(record).encode('utf-8')) > CLIENT_RECORD_BYTES:
+    if not isinstance(record, dict) or len(json_text(record).encode('utf-8')) > CLIENT_RECORD_BYTES:
         raise ValueError('client_record must be a JSON object of at most ' + str(CLIENT_RECORD_BYTES) + ' bytes')
 
 
@@ -286,7 +281,7 @@ def binding_identity(binding):
 
 def _lease(binding):
     """The key of the lease a run holds on a device binding."""
-    return hashlib.sha256(_json(binding_identity(binding)).encode()).hexdigest()
+    return hashlib.sha256(json_text(binding_identity(binding)).encode()).hexdigest()
 
 
 def _is_serial_binding(binding):
@@ -826,8 +821,6 @@ def stage_notes(accepted):
     return [summary for summary in (_notes_summary(latest[stage]) for stage in STAGES if stage in latest) if summary]
 
 
-# The run's one final verdict is stored in verdicts under this id suffix; it is not an evaluator stage verdict.
-FINAL = ':final'
 # How emit_check verified a handed-off package (the emit check's `verified_by`); only REPLAYED meets Ruling 7. A
 # replay passes from whatever exchanges the package bundles; it replays device exchanges only when the package's probe
 # evidence was recorded live from the device, not from a replay the worker supplied.
@@ -835,11 +828,6 @@ REPLAYED, SUPPLIED = 'replay of the recorded device exchanges', 'replay of suppl
 UNCERTAIN_AFTER_VERDICT = 'Outstanding effect is uncertain after the final verdict; operator reconciliation is required'
 UNCERTAIN_AWAITING = ('Outstanding effect is uncertain after fresh reuse; reconcile it, then resume, and the frozen driver '
                       'awaits its grade')
-
-
-def _final_verdict(db, run_id):
-    row = db.execute('SELECT payload FROM verdicts WHERE id=?', (run_id + FINAL,)).fetchone()
-    return json.loads(row['payload']) if row else None
 
 
 def _packages(handoff):
@@ -1133,7 +1121,7 @@ def _ungranted(package, grants):
 def _unreachable(binding, state, grants):
     """Why the gateway refused every connection to the run's device (`_dispatch`), or None when it may have opened one.
     UNBOUND when the operator bound no device. For a serial `binding`, while the operator's `grants` (None when not
-    known) hold no reset, by the run's binding `state` as of fresh reuse (`Controller._binding_state`): UNREACHABLE when
+    known) hold no reset, by the run's binding `state` as of fresh reuse (`RunStore.binding_state`): UNREACHABLE when
     the run observed the device resetting on open; otherwise, when no listen succeeded, UNHEARD if one failed outside
     the worker's own arguments and UNLISTENED if no worker tried. Only UNLISTENED is the candidate pipeline's omission:
     listening needs no grant."""
@@ -1344,21 +1332,6 @@ def _integrity_checked():
         raise
 
 
-def _has_terminal_final_failure(db, run_id):
-    """Only the gated protocol's terminal shapes, which no stage produces any more and runs recorded before keep: the
-    progress flag, or a frozen final evaluation that failed for the model inside reuse. The final verdict
-    (`<run_id>:final`) ends a completed run whatever it says, so it is never one of them."""
-    saved = db.execute('SELECT payload FROM progress WHERE run_id=?', (run_id,)).fetchone()
-    if saved and json.loads(saved['payload']).get('terminal_final_failure'):
-        return True
-    # Also recognize verdicts saved by versions that could lose the progress
-    # marker to cancellation, or by a process that stopped after saving a verdict.
-    verdicts = db.execute("SELECT payload FROM verdicts WHERE run_id=? AND stage!='finalize'", (run_id,)).fetchall()
-    return any(value.get('final_evaluation') is True and value.get('fault') == 'model'
-               and value.get('verdict') == 'failed' and not value.get('route')
-               for value in (json.loads(row['payload']) for row in verdicts))
-
-
 class Controller:
     """Public request interface; the daemon owns this object, clients do not.
 
@@ -1370,7 +1343,7 @@ class Controller:
         self._for_service = for_service
         self.home = Path(home).expanduser().resolve()
         self.home.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.db_path = self.home / 'runs.sqlite3'
+        self.store = RunStore(self.home / 'runs.sqlite3')
         self.log = ServiceLog(self.home / LOG_NAME)
         self._stage_workers = run_status.Workers()
         self._lock = threading.RLock()
@@ -1378,42 +1351,12 @@ class Controller:
         self._operations = {}
         self._inflight = set()
         self._closing = False
-        # The record looks `_db` and `_event` up at each call: a replacement of either on this object takes effect.
-        self.dispatch_record = dispatch_record.DispatchRecord(lambda: self._db(), self._lock,
-                                                              lambda *event: self._event(*event))
-        with self._db() as db:
-            db.executescript('''
-                CREATE TABLE IF NOT EXISTS runs (
-                    id TEXT PRIMARY KEY, request_id TEXT UNIQUE, spec TEXT NOT NULL,
-                    status TEXT NOT NULL, stage TEXT, reason TEXT, created REAL NOT NULL,
-                    updated REAL NOT NULL, cancelled INTEGER DEFAULT 0, uncertain INTEGER DEFAULT 0);
-                CREATE TABLE IF NOT EXISTS events (
-                    seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL,
-                    kind TEXT NOT NULL, payload TEXT NOT NULL, created REAL NOT NULL);
-                CREATE TABLE IF NOT EXISTS reports (
-                    id TEXT PRIMARY KEY, run_id TEXT NOT NULL, stage TEXT NOT NULL,
-                    payload TEXT NOT NULL, created REAL NOT NULL);
-                CREATE TABLE IF NOT EXISTS handoffs (
-                    id TEXT PRIMARY KEY, run_id TEXT NOT NULL, stage TEXT NOT NULL,
-                    payload TEXT NOT NULL, created REAL NOT NULL);
-                CREATE TABLE IF NOT EXISTS verdicts (
-                    id TEXT PRIMARY KEY, run_id TEXT NOT NULL, stage TEXT NOT NULL,
-                    payload TEXT NOT NULL, created REAL NOT NULL);
-                CREATE TABLE IF NOT EXISTS assignments (
-                    id TEXT PRIMARY KEY, run_id TEXT NOT NULL, stage TEXT NOT NULL,
-                    state TEXT NOT NULL, payload TEXT NOT NULL, created REAL NOT NULL);
-                CREATE TABLE IF NOT EXISTS bindings (
-                    identity TEXT PRIMARY KEY, run_id TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS progress (
-                    run_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-            ''')
-            columns = {row['name'] for row in db.execute('PRAGMA table_info(runs)')}
-            if 'outcome_category' not in columns:
-                db.execute("ALTER TABLE runs ADD COLUMN outcome_category TEXT NOT NULL DEFAULT 'unknown'")
-            if 'sealed' not in columns:
-                db.execute('ALTER TABLE runs ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0')
+        # The record looks `db` and `event` up at each call: a replacement of either on the store takes effect.
+        self.dispatch_record = dispatch_record.DispatchRecord(lambda: self.store.db(), self._lock,
+                                                              lambda *event: self.store.event(*event))
+        with self.store.db() as db:
             for row in db.execute("SELECT * FROM runs WHERE status IN ('queued','running')").fetchall():
-                final = _final_verdict(db, row['id'])
+                final = final_verdict(db, row['id'])
                 if final:
                     # A recorded verdict is never graded again: the run completes from it unless an effect is uncertain.
                     held = bool(row['uncertain'])
@@ -1421,19 +1364,19 @@ class Controller:
                                ('blocked' if held else 'completed', 'safety' if held else 'completed',
                                 UNCERTAIN_AFTER_VERDICT if held else _verdict_reason(final['equivalence']), time.time(), row['id']))
                     db.execute("UPDATE assignments SET state='interrupted' WHERE run_id=? AND state='active'", (row['id'],))
-                    self._event(row['id'], 'run.recovered', {'final_verdict': True, 'uncertain_effect': held}, db)
+                    self.store.event(row['id'], 'run.recovered', {'final_verdict': True, 'uncertain_effect': held}, db)
                     continue
-                if _has_terminal_final_failure(db, row['id']):
+                if has_terminal_final_failure(db, row['id']):
                     db.execute("UPDATE runs SET status='failed',outcome_category='model',reason=?,updated=? WHERE id=?",
                                ('Frozen final evaluation failed', time.time(), row['id']))
                     db.execute("UPDATE assignments SET state='failed' WHERE run_id=? AND state='active'", (row['id'],))
-                    self._event(row['id'], 'run.recovered', {'terminal_final_failure': True}, db)
+                    self.store.event(row['id'], 'run.recovered', {'terminal_final_failure': True}, db)
                     continue
                 spec = json.loads(row['spec'])
                 uncertain = row['uncertain']
                 reason = 'Configurator restarted; explicit resume required'
                 try:
-                    progress = self._workflow_progress(row['id'], db)
+                    progress = self.store.progress(row['id'], db)
                 except ValueError as error:
                     self.log.error(error, step='recover', run_id=row['id'], stage=row['stage'])
                     reason = str(error)
@@ -1442,86 +1385,22 @@ class Controller:
                         if spec.get('device') and not uncertain:
                             # A supplied run's finalize only records the tool's own verdict and that the frozen
                             # driver awaits its client's.
-                            db.execute('INSERT OR REPLACE INTO progress VALUES(?,?)', (row['id'], _json(
+                            db.execute('INSERT OR REPLACE INTO progress VALUES(?,?)', (row['id'], json_text(
                                 {**progress, 'next_stage': None, 'equivalence': 'pending',
                                  'own_verdict': self._own_verdict(row['id'])})))
                             db.execute("UPDATE runs SET status='completed',outcome_category='completed',reason=?,updated=? WHERE id=?",
                                        (PENDING, time.time(), row['id']))
                             db.execute("UPDATE assignments SET state='interrupted' WHERE run_id=? AND state='active'", (row['id'],))
-                            self._event(row['id'], 'run.recovered', {'awaiting_evaluation': True, 'uncertain_effect': False}, db)
+                            self.store.event(row['id'], 'run.recovered',
+                                             {'awaiting_evaluation': True, 'uncertain_effect': False}, db)
                             continue
                 db.execute("UPDATE runs SET status='blocked',reason=?,updated=? WHERE id=?",
                            (reason, time.time(),row['id']))
                 db.execute("UPDATE assignments SET state='interrupted' WHERE run_id=? AND state='active'", (row['id'],))
-                self._event(row['id'],'run.recovered',{'uncertain_effect':bool(uncertain)},db)
+                self.store.event(row['id'],'run.recovered',{'uncertain_effect':bool(uncertain)},db)
 
         from .device_access import DeviceAccess
         self.device_access = DeviceAccess(self)
-
-    @contextmanager
-    def _db(self):
-        db = sqlite3.connect(self.db_path, timeout=20)
-        try:
-            db.row_factory = sqlite3.Row
-            db.execute('PRAGMA journal_mode=WAL')
-            db.execute('PRAGMA busy_timeout=20000')
-            with db:
-                yield db
-        finally:
-            db.close()
-
-    def _event(self, run_id, kind, payload, db=None):
-        if db is None:
-            with self._db() as own:
-                return self._event(run_id, kind, payload, own)
-        cursor = db.execute('INSERT INTO events(run_id,kind,payload,created) VALUES(?,?,?,?)',
-                   (run_id, kind, _json(payload), time.time()))
-        return cursor.lastrowid
-
-    def _state(self, run_id, status, reason=None, stage=None, *, outcome_category=None, from_verdict=False, db=None):
-        """Change a run's status unless it was cancelled. Cancellation never replaces the completed status of a run
-        with a final verdict.
-
-        `from_verdict` completes the run from its recorded final verdict, even when a cancellation arrived after the
-        verdict was committed: the verdict ends the run whatever happens next. Given `db`, the change commits with the
-        caller's transaction."""
-        category = status if status in ('completed', 'cancelled') else outcome_category or 'unknown'
-        if category not in ('completed','safety','integrity','operator','host','model','cancelled','unknown'):
-            raise ValueError('Invalid owner outcome category')
-        if from_verdict and status != 'completed':
-            raise ValueError('Only completion follows from a final verdict')
-        with self._db() if db is None else nullcontext(db) as db:
-            if from_verdict:
-                changed = db.execute('UPDATE runs SET status=?,reason=?,stage=COALESCE(?,stage),updated=?,outcome_category=?,cancelled=0 '
-                                     'WHERE id=? AND EXISTS(SELECT 1 FROM verdicts WHERE id=?)',
-                                     (status, reason, stage, time.time(), category, run_id, run_id + FINAL))
-            else:
-                changed = db.execute('UPDATE runs SET status=?,reason=?,stage=COALESCE(?,stage),updated=?,outcome_category=? WHERE id=? '
-                                     "AND (cancelled=0 OR ?='cancelled') AND NOT (?='cancelled' AND status='completed' "
-                                     'AND EXISTS(SELECT 1 FROM verdicts WHERE id=?))',
-                                     (status, reason, stage, time.time(), category, run_id, status, status, run_id + FINAL))
-            if changed.rowcount:
-                if status in TERMINAL:
-                    db.execute("UPDATE assignments SET state=? WHERE run_id=? AND state='active'",(status,run_id))
-                self._event(run_id, 'run.' + status, {'stage': stage, 'reason': reason, 'outcome_category': category}, db)
-
-    def _row(self, run_id):
-        with self._db() as db:
-            row = db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
-        if row is None:
-            raise ValueError('Unknown run_id')
-        return row
-
-    def _run_of_request(self, request_id):
-        """The id of the run that was started with `request_id`: a client that never got its `start`'s reply finds
-        its run by the id it chose, and starts nothing by asking."""
-        found = None
-        if isinstance(request_id, str):
-            with self._db() as db:
-                found = db.execute('SELECT id FROM runs WHERE request_id=?', (request_id,)).fetchone()
-        if found is None:
-            raise ValueError('Unknown request_id')
-        return found['id']
 
     def call(self, method, params=None):
         params = params or {}
@@ -1533,8 +1412,8 @@ class Controller:
             return self.start(params)
         run_id = params.get('run_id')
         if method == 'status' and run_id is None and 'request_id' in params:
-            run_id = self._run_of_request(params['request_id'])
-        row = self._row(run_id)
+            run_id = self.store.run_of_request(params['request_id'])
+        row = self.store.row(run_id)
         if method in ('tool', 'tools', 'mcp_tool', 'mcp_tools'):
             # A call's time counts from here, where its request arrives, through any wait behind another call of its
             # run; its arrival is also a sign of life of the worker that makes it (`status`).
@@ -1545,21 +1424,21 @@ class Controller:
                 operation_lock = self._operations.setdefault(run_id,threading.RLock())
             with operation_lock:
                 if method in ('tools', 'mcp_tools'):
-                    return self._tool(method,params,self._row(run_id))
+                    return self._tool(method,params,self.store.row(run_id))
                 with self._active_operation(run_id):
-                    return self._tool(method, params, self._row(run_id), expires)
+                    return self._tool(method, params, self.store.row(run_id), expires)
         if method == 'status':
             with self._lock:
                 # Cleanup updates the durable outcome and worker ownership under
                 # this lock. Read both together, so that no client takes a run for
                 # ended while a worker of it still stops.
-                row = self._row(run_id)
+                row = self.store.row(run_id)
                 stopping = row['status'] in TERMINAL and (run_id in self._workers or run_id in self._inflight)
                 out = {'ok': True, **{k: row[k] for k in ('status', 'stage', 'reason', 'created', 'updated', 'outcome_category')},
                        'run_id': run_id, 'uncertain_effect': bool(row['uncertain']), 'stopping': stopping,
                        **({'sealed': True} if row['sealed'] else {})}
-            with self._db() as db:
-                final = _final_verdict(db, run_id)
+            with self.store.db() as db:
+                final = final_verdict(db, run_id)
                 accepted = [json.loads(r['payload']) for r in db.execute('SELECT payload FROM handoffs WHERE run_id=? ORDER BY created', (run_id,))]
                 saved = db.execute('SELECT payload FROM progress WHERE run_id=?', (run_id,)).fetchone()
             # The final verdict and the latest notes of each stage; neither is an evaluator stage verdict.
@@ -1567,7 +1446,7 @@ class Controller:
                     **run_status.added(row, saved['payload'] if saved else None, self._stage_workers.of(run_id),
                                        self.log.path)}
         if method == 'events':
-            with self._db() as db:
+            with self.store.db() as db:
                 events = db.execute('SELECT * FROM events WHERE run_id=? AND seq>? ORDER BY seq LIMIT 500',
                                     (run_id, int(params.get('after', 0)))).fetchall()
             return {'ok': True, 'run_id': run_id,
@@ -1577,7 +1456,7 @@ class Controller:
             out = self.call('status', {'run_id': run_id})
             spec=json.loads(row['spec'])
             config=spec['executor_config']
-            with self._db() as db:
+            with self.store.db() as db:
                 seen = db.execute("SELECT payload FROM events WHERE run_id=? AND kind='runtime.observed' "
                                   'ORDER BY seq DESC LIMIT 1', (run_id,)).fetchone()
             seen = json.loads(seen['payload']) if seen else {}
@@ -1596,7 +1475,7 @@ class Controller:
                 # The params of the run's `start` as the service received them. A run an earlier version stored
                 # without them gives none.
                 out['request'] = spec['_submitted_intent']
-            with self._db() as db:
+            with self.store.db() as db:
                 for table, key in (('reports', 'worker_reports'), ('handoffs', 'accepted_handoffs'), ('verdicts', 'evaluator_verdicts')):
                     # The final verdict is `equivalence`, apart from evaluator stage verdicts.
                     out[key] = [json.loads(r['payload']) for r in db.execute('SELECT payload FROM ' + table + ' WHERE run_id=?' +
@@ -1610,7 +1489,7 @@ class Controller:
             return out
         if method == 'cancel':
             with self._lock:
-                with self._db() as db:
+                with self.store.db() as db:
                     # A run completed from its final verdict, or completed awaiting the independent evaluation after it,
                     # keeps that status; there is nothing left to cancel.
                     saved = db.execute('SELECT payload FROM progress WHERE run_id=?', (run_id,)).fetchone()
@@ -1624,9 +1503,9 @@ class Controller:
                 if worker:
                     worker[0].set()
                 wait_for_worker = worker is not None and run_id not in self._inflight
-                self._state(run_id, 'cancelled', 'Cancellation requested; retain outstanding-effect uncertainty')
+                self.store.state(run_id, 'cancelled', 'Cancellation requested; retain outstanding-effect uncertainty')
                 if worker is None and run_id not in self._inflight:
-                    with self._db() as db:
+                    with self.store.db() as db:
                         current = db.execute('SELECT uncertain FROM runs WHERE id=?', (run_id,)).fetchone()
                         if current and not current['uncertain']:
                             db.execute('DELETE FROM bindings WHERE run_id=?', (run_id,))
@@ -1638,30 +1517,31 @@ class Controller:
         if method == 'seal':
             # The mark alone: `status` and `result` show it, and `resume` and `attach_device` refuse the run from
             # here on. Nothing else of the run changes, so the same call again answers the same.
-            with self._db() as db:
+            with self.store.db() as db:
                 db.execute('UPDATE runs SET sealed=1 WHERE id=?', (run_id,))
             return {'ok': True, 'run_id': run_id, 'sealed': True}
         if method == 'respond':
             observation = params.get('observation')
-            message = params.get('message') or (_json(observation) if isinstance(observation,dict) and observation else None)
+            message = params.get('message') or (json_text(observation) if isinstance(observation,dict) and observation
+                                                else None)
             resolution = params.get('effect_resolution') or (observation.get('effect_resolution') if isinstance(observation,dict) else None)
             if not isinstance(message,str) or not message.strip():
                 raise ValueError('respond requires an operator message')
             with self._lock:
-                row = self._row(run_id)
+                row = self.store.row(run_id)
                 if row['status'] not in TERMINAL or row['status'] == 'completed':
                     raise ValueError('Respond only while the run is stopped')
                 if resolution is not None and (run_id in self._inflight or run_id in self._workers):
                     raise ValueError('Previous worker or operation is still stopping; reconcile after it finishes')
-                with self._db() as db:
+                with self.store.db() as db:
                     resolved = {}
                     if resolution is not None:
                         resolved = {'resolved_dispatch_ids': self.dispatch_record.resolve_by_operator(
                             run_id, kind='run', effect_resolution=resolution, observation=observation, db=db)}
-                    self._event(run_id,'operator.response',{'message':message,'observation':observation,
-                                                            'effect_resolution':resolution,**resolved},db)
+                    self.store.event(run_id,'operator.response',{'message':message,'observation':observation,
+                                                                 'effect_resolution':resolution,**resolved},db)
             return self.call('status', {'run_id': run_id})
-        if method in ('attach_device', 'resume') and self._row(run_id)['sealed']:
+        if method in ('attach_device', 'resume') and self.store.row(run_id)['sealed']:
             # Before anything asks the device, so a stray resume cannot turn a fault into an integrity failure.
             raise ValueError('A sealed run does not resume or take a device: ' + run_id)
         if method in ('attach_device', 'record_evaluation', 'resume') and _earlier_case_run(json.loads(row['spec'])):
@@ -1673,34 +1553,34 @@ class Controller:
         if method == 'resume':
             if row['status'] in ('blocked', 'failed', 'cancelled') and not row['uncertain']:
                 saved_executor = json.loads(row['spec']).get('executor', 'codex')
-                if saved_executor not in SUPPORTED_EXECUTORS and self._workflow_progress(run_id)['next_stage'] in STAGES:
+                if saved_executor not in SUPPORTED_EXECUTORS and self.store.progress(run_id)['next_stage'] in STAGES:
                     raise ValueError('The saved run uses an unsupported executor. Start a new run with Codex.')
             self._resume_device(run_id)
             with self._lock:
-                row=self._row(run_id)
+                row=self.store.row(run_id)
                 if self._closing:
                     raise ValueError('Configurator is stopping')
                 if run_id in self._workers or run_id in self._inflight:
                     raise ValueError('Previous worker is still stopping')
                 if row['status'] not in ('blocked','failed','cancelled'):
                     raise ValueError('Only a stopped incomplete run can resume')
-                with self._db() as db:
-                    if _has_terminal_final_failure(db, run_id):
+                with self.store.db() as db:
+                    if has_terminal_final_failure(db, run_id):
                         raise ValueError('Frozen final evaluation failure is terminal; start a new trial')
                 if row['uncertain']:
                     raise ValueError('Outstanding effect is uncertain; operator must respond with confirmed_safe after reconciliation')
-                with self._db() as db:
-                    final = _final_verdict(db, run_id)
+                with self.store.db() as db:
+                    final = final_verdict(db, run_id)
                 if final is not None:
                     # The recorded verdict is never graded again, and completing from it runs no stage and touches no
                     # device: no budget, binding claim or worker. The run's own lease is released as a finished run's is.
-                    with self._db() as db:
+                    with self.store.db() as db:
                         db.execute('DELETE FROM bindings WHERE run_id=?', (run_id,))
                         db.execute("UPDATE assignments SET state='superseded' WHERE run_id=? AND state='active'", (run_id,))
-                        self._event(run_id, 'run.resumed', {'final_verdict': True}, db)
-                    self._state(run_id, 'completed', _verdict_reason(final['equivalence']), from_verdict=True)
+                        self.store.event(run_id, 'run.resumed', {'final_verdict': True}, db)
+                    self.store.state(run_id, 'completed', _verdict_reason(final['equivalence']), from_verdict=True)
                     return self.call('status', {'run_id': run_id})
-                progress = self._workflow_progress(run_id)
+                progress = self.store.progress(run_id)
                 original_spec=json.loads(row['spec'])
                 spec = dict(original_spec)
                 # A run stopped after fresh reuse only finalizes: a run without a supplied device computes its verdict
@@ -1716,7 +1596,7 @@ class Controller:
                             self._verify_handoff(handoff)
                 except IntegrityError as error:
                     self.log.error(error, method='resume', run_id=run_id)
-                    self._state(run_id, 'blocked', str(error), outcome_category='integrity')
+                    self.store.state(run_id, 'blocked', str(error), outcome_category='integrity')
                     raise
                 budget_change=None
                 if params.get('budget_seconds') is not None:
@@ -1738,7 +1618,7 @@ class Controller:
                     validate_scoped_approval(spec)
                 if not finalizing and time.time() >= row['created'] + spec['budget_seconds']:
                     raise ValueError('Run budget exhausted; supply an explicitly approved larger budget or start a new run')
-                with self._db() as db:
+                with self.store.db() as db:
                     if not finalizing:
                         self._claim_binding(spec.get('binding'),run_id,db)
                         self._claim_probe(spec, run_id, db)
@@ -1746,15 +1626,16 @@ class Controller:
                         self._claim_binding((progress.get('device') or {}).get('binding') if spec.get('device') else None,
                                             run_id, db)
                     if spec!=original_spec:
-                        db.execute('UPDATE runs SET spec=? WHERE id=?',(_json(spec),run_id))
+                        db.execute('UPDATE runs SET spec=? WHERE id=?',(json_text(spec),run_id))
                     if budget_change:
-                        self._event(run_id,'run.budget_extended',budget_change,db)
+                        self.store.event(run_id,'run.budget_extended',budget_change,db)
                     if spec.get('scoped_tool_approval')!=original_spec.get('scoped_tool_approval'):
-                        self._event(run_id,'run.authorization',{'scoped_tool_approval':spec['scoped_tool_approval'],
+                        self.store.event(run_id,'run.authorization',{
+                            'scoped_tool_approval':spec['scoped_tool_approval'],
                             'scope':'Assigned tools only; saved binding and effect grants apply'},db)
                     db.execute("UPDATE assignments SET state='superseded' WHERE run_id=? AND state='active'",(run_id,))
                     db.execute("UPDATE runs SET cancelled=0,status='queued',outcome_category='unknown',reason=NULL,updated=? WHERE id=?",(time.time(),run_id))
-                    self._event(run_id,'run.resumed',{},db)
+                    self.store.event(run_id,'run.resumed',{},db)
                 self._spawn(run_id)
             return self.call('status',{'run_id':run_id})
         raise ValueError('Unknown method: ' + str(method))
@@ -1767,15 +1648,15 @@ class Controller:
         """Start a run of `params`, or find the run an earlier `start` with the same `request_id` and inputs
         started. The run keeps the params as the request it was started with, which `result` gives back."""
         # The request is compared before reading mutable defaults or resources.
-        params = json.loads(_json(params))
+        params = json.loads(json_text(params))
         with self._lock:
             if params.get('request_id'):
-                with self._db() as db:
+                with self.store.db() as db:
                     found = db.execute('SELECT id,spec FROM runs WHERE request_id=?', (params['request_id'],)).fetchone()
                 if found:
                     saved = json.loads(found['spec'])
                     if '_submitted_intent' in saved:
-                        if _json(saved['_submitted_intent']) != _json(params):
+                        if json_text(saved['_submitted_intent']) != json_text(params):
                             raise ValueError('request_id was already used with different inputs')
                         return {'ok': True, 'run_id': found['id'], 'duplicate': True}
             return self._start_new(params)
@@ -1828,11 +1709,11 @@ class Controller:
         debug_probe.settle(spec, self.home)
         validate_scoped_approval(spec)
         device = _supplied_device(spec) if supplied else None
-        encoded = _json(spec)
+        encoded = json_text(spec)
         with self._lock:
             if self._closing:
                 raise ValueError('Configurator is stopping')
-            with self._db() as db:
+            with self.store.db() as db:
                 if params.get('request_id'):
                     found = db.execute('SELECT id,spec FROM runs WHERE request_id=?', (params['request_id'],)).fetchone()
                     if found:
@@ -1846,7 +1727,7 @@ class Controller:
                                      '`generative-driver configure --executor codex --command <path>`.')
                 if supplied and executor == 'replay':
                     config = spec['executor_config'] = _copy_candidate(config, self.home / 'runs' / run_id)
-                    encoded = _json(spec)
+                    encoded = json_text(spec)
                 self._claim_binding(spec.get('binding'),run_id,db)
                 self._claim_probe(spec, run_id, db)
                 if device:
@@ -1854,33 +1735,19 @@ class Controller:
                 now = time.time()
                 db.execute('INSERT INTO runs(id,request_id,spec,status,stage,created,updated) VALUES(?,?,?,?,?,?,?)',
                            (run_id, params.get('request_id'), encoded, 'queued', 'acquire', now, now))
-                db.execute('INSERT INTO progress VALUES(?,?)',(run_id,_json({'revision':0,'next_stage':'acquire','repairs':0,
-                    'feedback':None,'protocol':PROTOCOL,**({'device':device} if device else {})})))
-                self._event(run_id, 'run.started', {'goal': goal, 'executor': executor, 'budget_seconds': budget}, db)
+                db.execute('INSERT INTO progress VALUES(?,?)',(run_id,json_text({'revision':0,'next_stage':'acquire',
+                    'repairs':0,'feedback':None,'protocol':PROTOCOL,**({'device':device} if device else {})})))
+                self.store.event(run_id, 'run.started',
+                                 {'goal': goal, 'executor': executor, 'budget_seconds': budget}, db)
             self._spawn(run_id)
         return {'ok': True, 'run_id': run_id, 'duplicate': False}
-
-    def _workflow_progress(self, run_id, db=None):
-        if db is None:
-            with self._db() as own:
-                return self._workflow_progress(run_id, own)
-        saved = db.execute('SELECT payload FROM progress WHERE run_id=?', (run_id,)).fetchone()
-        progress = json.loads(saved['payload']) if saved else None
-        if (not isinstance(progress, dict) or 'maintenance_cycles' in progress
-                or not {'revision', 'next_stage', 'repairs', 'feedback'} <= progress.keys()
-                or progress['next_stage'] not in (*STAGES, 'finalize', None) or progress.get('protocol', PROTOCOL) != PROTOCOL):
-            raise ValueError('Unsupported saved workflow progress; start a new six-stage run')
-        if 'protocol' not in progress:
-            # Its quality gates and evaluator feedback are never replayed under the assistive protocol.
-            raise ValueError('Run was created under the earlier gated protocol; start a new run')
-        return progress
 
     def _ask_runtime(self, run_id, spec):
         """The run's Codex command, asked for its version now: the answer becomes the run's `runtime.observed` event.
         A run on another runtime asks nothing and records nothing."""
         def record(version, reason):
             try:
-                self._event(run_id, 'runtime.observed', {'runtime': 'codex', 'version': version, 'reason': reason})
+                self.store.event(run_id, 'runtime.observed', {'runtime': 'codex', 'version': version, 'reason': reason})
             except Exception as error:
                 self.log.error(error, step='runtime_version', run_id=run_id)
         return _RuntimeAsked(spec['executor_config'] if spec['executor'] == 'codex' else None, record)
@@ -1893,9 +1760,9 @@ class Controller:
             thread.start()
         except BaseException as error:
             self._workers.pop(run_id, None)
-            with self._db() as db:
-                self._state(run_id, 'failed', 'Could not start run worker: ' + type(error).__name__ + ': ' + str(error),
-                            outcome_category='host', db=db)
+            with self.store.db() as db:
+                self.store.state(run_id, 'failed', 'Could not start run worker: ' + type(error).__name__ + ': '
+                                 + str(error), outcome_category='host', db=db)
                 row = db.execute('SELECT uncertain FROM runs WHERE id=?', (run_id,)).fetchone()
                 if row and not row['uncertain'] and run_id not in self._inflight:
                     db.execute('DELETE FROM bindings WHERE run_id=?', (run_id,))
@@ -1907,10 +1774,10 @@ class Controller:
         # This thread runs nothing but this run: what a kit tool catches in its checks is logged with the run.
         running = service_log.here(self.log, run_id)
         try:
-            row = self._row(run_id)
+            row = self.store.row(run_id)
             spec = json.loads(row['spec'])
             accepted = self.call('result', {'run_id': run_id})['accepted_handoffs']
-            progress = self._workflow_progress(run_id)
+            progress = self.store.progress(run_id)
             revision = progress['revision']
             # After reuse the queue is empty and next_stage is 'finalize' until the final verdict is recorded.
             queue = list(STAGES[STAGES.index(progress['next_stage']):]) if progress['next_stage'] in STAGES else []
@@ -1921,7 +1788,8 @@ class Controller:
                     return
                 remaining = row['created'] + spec['budget_seconds'] - time.time()
                 if remaining <= 0:
-                    self._state(run_id, 'blocked', 'Run exhausted its wall-clock budget', outcome_category='operator')
+                    self.store.state(run_id, 'blocked', 'Run exhausted its wall-clock budget',
+                                     outcome_category='operator')
                     return
                 attempt = uuid.uuid4().hex
                 workspace = run_dir / 'work' / stage / attempt
@@ -1929,7 +1797,7 @@ class Controller:
                 for prior in accepted:
                     self._verify_handoff(prior)
                 current_spec = {**spec, '_revision':revision, '_feedback':progress.get('feedback'), '_device':progress.get('device')}
-                with self._db() as db:
+                with self.store.db() as db:
                     responses=db.execute("SELECT payload FROM events WHERE run_id=? AND kind='operator.response' ORDER BY seq",(run_id,)).fetchall()
                 current_spec['_operator_observations']=[value.get('observation') or {'message':value['message']} for value in (json.loads(r['payload']) for r in responses)]
                 try:
@@ -1939,23 +1807,24 @@ class Controller:
                     # The kit analysis was stopped (`_kit_analysis`): a cancel or a shutdown ends the run as it ends a
                     # worker, and a spent budget blocks it as it blocks a stage.
                     if unfinished.reason == 'budget':
-                        self._state(run_id, 'blocked', 'Run exhausted its wall-clock budget', stage,
-                                    outcome_category='operator')
+                        self.store.state(run_id, 'blocked', 'Run exhausted its wall-clock budget', stage,
+                                         outcome_category='operator')
                     return
                 if prepared.get('blocked'):
                     # Preparation waits for the operator: a binding, a grant, a reference or the device a client
                     # supplies.
-                    self._state(run_id,'blocked',prepared['blocked'],stage,outcome_category='operator')
+                    self.store.state(run_id,'blocked',prepared['blocked'],stage,outcome_category='operator')
                     return
                 if prepared.get('skip'):
                     # No worker runs. A difference preparation found in the model (one the device binding cannot carry)
                     # is decided like any other device diff: it revises within the budget, then the run advances.
                     diff = prepared.get('device_diff')
-                    outcome = (_outcome(stage, {}, {'device_diff': diff}, uncertain=bool(self._row(run_id)['uncertain']),
+                    outcome = (_outcome(stage, {}, {'device_diff': diff},
+                                        uncertain=bool(self.store.row(run_id)['uncertain']),
                                         repairs=progress['repairs'], max_repairs=int(spec.get('max_revisions', 2)))
                                if diff else Outcome('advance', prepared['skip']))
                     if outcome.kind == 'stop':
-                        self._state(run_id, 'blocked', outcome.reason, stage, outcome_category=outcome.category)
+                        self.store.state(run_id, 'blocked', outcome.reason, stage, outcome_category=outcome.category)
                         return
                     if outcome.kind == 'revise':
                         progress.update(revision=revision+1, next_stage='interpret', repairs=progress['repairs']+1, feedback=outcome.diff)
@@ -1989,14 +1858,14 @@ class Controller:
                     # Once for each time the run is set going, beside its first worker: the command can change between.
                     asked = self._ask_runtime(run_id, spec)
                 began = time.time()
-                with self._db() as db:
+                with self.store.db() as db:
                     self._claim_binding(assignment.get('binding'),run_id,db)
                     self._claim_probe(spec, run_id, db)
                     db.execute('INSERT INTO assignments VALUES(?,?,?,?,?,?)',
-                               (attempt, run_id, stage, 'active', _json(assignment), began))
-                    self._event(run_id, 'stage.assigned', assignment, db)
+                               (attempt, run_id, stage, 'active', json_text(assignment), began))
+                    self.store.event(run_id, 'stage.assigned', assignment, db)
                     # One transaction, so whoever sees the stage assigned also reads it as the run's stage.
-                    self._state(run_id, 'running', stage=stage, db=db)
+                    self.store.state(run_id, 'running', stage=stage, db=db)
                 prompt = prepared.get('prompt')
                 if prompt is None:
                     prompt = ('Execute exactly the assigned stage. Do not start another stage. Return a JSON stage report. '
@@ -2004,7 +1873,7 @@ class Controller:
                               'Report status and checks honestly: pass, fail or not_run. Use needs_revision for a candidate '
                               'protocol, decoder, unit or capability discrepancy and blocked for missing host tools, operator '
                               'input or permission. Every report is kept as notes and the run continues; preserve partial '
-                              'artifacts and observations.\n' + _json({
+                              'artifacts and observations.\n' + json_text({
                                   'stage': stage, 'objective': prepared.get('objective', spec['goal']),
                                   'inputs': list(input_hashes), 'context': prepared.get('context', {}),
                                   'allowed_tools': assignment['allowed_tools'], 'effect_grants': spec['effects'],
@@ -2044,11 +1913,13 @@ class Controller:
                     self._stage_workers.ended(run_id)
                 record = {'assignment_id': attempt, 'stage': stage, 'revision':revision,'workspace': str(workspace),
                           **result}
-                with self._db() as db:
+                with self.store.db() as db:
                     if not (ran and ran.get('result')):  # Tasks that ran to the end or stopped have rows of their own.
                         db.execute('INSERT INTO reports VALUES(?,?,?,?,?)',
-                                   (attempt, run_id, stage, _json(record), time.time()))
-                    self._event(run_id, 'worker.finished', {'stage':stage, 'runtime':result['runtime'], 'status':result['status'], 'usage':result.get('usage')}, db)
+                                   (attempt, run_id, stage, json_text(record), time.time()))
+                    self.store.event(run_id, 'worker.finished', {
+                        'stage':stage, 'runtime':result['runtime'], 'status':result['status'],
+                        'usage':result.get('usage')}, db)
                 if cancel.is_set():
                     return
                 # The stage is observed and committed under the run's operation lock: a call of this worker still in the
@@ -2065,14 +1936,15 @@ class Controller:
                     nonlocal settled
                     if recovery and not settled:
                         settled = True
-                        self._event(run_id, 'emulator.recovery_failed', {'assignment_id': attempt, 'reason': reason})
+                        self.store.event(run_id, 'emulator.recovery_failed',
+                                         {'assignment_id': attempt, 'reason': reason})
                 try:
                     if _runtime_stop(result) is None:
                         self._verify_inputs(input_hashes)
                         if spec['executor'] == 'replay':
                             _verify_candidate(spec['executor_config'])
                         with _integrity_checked():
-                            if self._row(run_id)['uncertain']:
+                            if self.store.row(run_id)['uncertain']:
                                 from .device_recovery import reconcile
                                 checked = reconcile(self, run_id, current_spec, assignment, run_dir, progress)
                                 recovery = checked.get('recovery')
@@ -2091,24 +1963,26 @@ class Controller:
                         self._verify_inputs(input_hashes)
                     if recovery and time.time() >= row['created'] + spec['budget_seconds']:
                         abandon('Recovery cancelled before durable reconciliation: the run budget ended')
-                        self._state(run_id, 'blocked', 'Emulator recovery unverified: the run budget ended', stage, outcome_category='safety')
+                        self.store.state(run_id, 'blocked', 'Emulator recovery unverified: the run budget ended', stage,
+                                         outcome_category='safety')
                         return
-                    outcome = _outcome(stage, result, checked, uncertain=bool(self._row(run_id)['uncertain']) and not recovery,
+                    outcome = _outcome(stage, result, checked,
+                                       uncertain=bool(self.store.row(run_id)['uncertain']) and not recovery,
                                        repairs=progress['repairs'], max_repairs=int(spec.get('max_revisions',2)))
                     if outcome.kind == 'stop':
                         # A stop of the stage's own observation (integrity when bytes it observed changed) keeps its category.
                         abandon(outcome.reason)
-                        self._state(run_id, result['status'] if _runtime_stop(result) else 'blocked', outcome.reason, stage,
-                                    outcome_category=outcome.category)
+                        self.store.state(run_id, result['status'] if _runtime_stop(result) else 'blocked',
+                                         outcome.reason, stage, outcome_category=outcome.category)
                         return
-                    with self._db() as db:
+                    with self.store.db() as db:
                         rows = db.execute("SELECT payload FROM events WHERE run_id=? AND kind='tool.refused' ORDER BY seq", (run_id,)).fetchall()
                     refusals = [{'name': event.get('name'), 'reason': event.get('reason')} for event in (json.loads(r['payload']) for r in rows)
                                 if event.get('assignment_id') == attempt and event.get('actor') == 'worker']
                     if assignment.get('device_first'):
                         from . import device_first
                         prepared['interpretation'] = {**prepared['interpretation'], 'device_calls': device_first.calls(
-                            self._started(run_id, assignment), self._finished(run_id, assignment))}
+                            self.store.started(run_id, assignment), self.store.finished(run_id, assignment))}
                     final = _emitted_ledger(accepted, input_hashes) if stage == 'emit' else None
                     if final:
                         # The emit handoff holds the run's final behaviour ledger: the one of the model it was given.
@@ -2133,7 +2007,8 @@ class Controller:
                     abandon(type(error).__name__ + ': ' + str(error))
                     if isinstance(error, IntegrityError):
                         raise
-                    self._state(run_id, 'blocked', 'Emulator recovery unverified: ' + str(error), stage, outcome_category='safety')
+                    self.store.state(run_id, 'blocked', 'Emulator recovery unverified: ' + str(error), stage,
+                                     outcome_category='safety')
                     return
                 finally:
                     abandon('The stage ended before the emulator recovery committed')
@@ -2147,20 +2022,20 @@ class Controller:
             final = self._finalize(run_id, spec, accepted)
             if final:
                 # Once recorded, the verdict completes the run even if a cancellation landed after it.
-                self._state(run_id, 'completed', _verdict_reason(final['equivalence']), from_verdict=True)
+                self.store.state(run_id, 'completed', _verdict_reason(final['equivalence']), from_verdict=True)
             elif spec.get('device'):
-                self._state(run_id, 'completed', PENDING if completion == 'Fresh reuse accepted'
-                            else completion + '; the run awaits independent evaluation')
+                self.store.state(run_id, 'completed', PENDING if completion == 'Fresh reuse accepted'
+                                 else completion + '; the run awaits independent evaluation')
             else:
-                self._state(run_id, 'completed', completion)
+                self.store.state(run_id, 'completed', completion)
         except Exception as exc:
             from .device_client import DeviceUnavailable
             # A supplied device that cannot be reached or verified is the operator's to restore: nothing was dispatched.
             category = ('integrity' if isinstance(exc, IntegrityError) else 'safety' if isinstance(exc, SafetyError)
                         else 'operator' if isinstance(exc, DeviceUnavailable) else 'host')
             self.log.error(exc, step='run', run_id=run_id, stage=stage)
-            self._state(run_id, 'failed' if category == 'host' else 'blocked', type(exc).__name__ + ': ' + str(exc),
-                        outcome_category=category)
+            self.store.state(run_id, 'failed' if category == 'host' else 'blocked',
+                             type(exc).__name__ + ': ' + str(exc), outcome_category=category)
         finally:
             if asked is not None:
                 asked.stop()
@@ -2176,7 +2051,7 @@ class Controller:
                     except Exception as exc:
                         self.log.error(exc, step='release', run_id=run_id, stage=stage)
                 with self._lock:
-                    with self._db() as db:
+                    with self.store.db() as db:
                         row = db.execute('SELECT uncertain FROM runs WHERE id=?', (run_id,)).fetchone()
                         if row and not row['uncertain'] and run_id not in self._inflight:
                             db.execute('DELETE FROM bindings WHERE run_id=?', (run_id,))
@@ -2189,7 +2064,7 @@ class Controller:
         first, its tool calls and its attempts at fresh reuse. A record that changed raises."""
         for handoff in accepted:
             self._verify_handoff(handoff)
-        with self._db() as db:
+        with self.store.db() as db:
             rows = db.execute("SELECT seq,kind,payload FROM events WHERE run_id=? AND kind IN ('tool.started','tool.finished') "
                               "ORDER BY seq", (run_id,)).fetchall()
             # Every reuse attempt, including one that stopped before its handoff and was resumed.
@@ -2208,7 +2083,7 @@ class Controller:
                                for row in rows if row['kind'] == 'tool.started'],
                               [{'id': row['id'], 'inputs': json.loads(row['payload']).get('inputs')} for row in reuses],
                               spec.get('effects'),
-                              _unreachable(binding, self._binding_state(run_id, until), spec.get('effects')))
+                              _unreachable(binding, self.store.binding_state(run_id, until), spec.get('effects')))
 
     def _own_verdict(self, run_id):
         """What the tool itself says of the driver a run on a supplied device froze, as {equivalent, basis, diff}: the
@@ -2222,13 +2097,13 @@ class Controller:
         probes among the run's events."""
         from interface_runtime.package import verify_package
         try:
-            with self._db() as db:
+            with self.store.db() as db:
                 accepted = [json.loads(row['payload']) for row in db.execute(
                     'SELECT payload FROM handoffs WHERE run_id=? ORDER BY created', (run_id,))]
             emits = [handoff for handoff in accepted if handoff['stage'] == 'emit']
             for handoff in emits:
                 handoff['checks'] = [{'verified_by': [REPLAYED], **check} for check in handoff['checks']]
-            verdict = self._judged(run_id, json.loads(self._row(run_id)['spec']), accepted)
+            verdict = self._judged(run_id, json.loads(self.store.row(run_id)['spec']), accepted)
             # An emit check passed each of these packages, so a refusal now is of its format, not of its driver.
             refused = [defect['what'] for handoff in emits for package in _packages(handoff)
                        for defect in verify_package(package['path'])['defects']]
@@ -2249,28 +2124,30 @@ class Controller:
         supplied device, whose stages were observed without truth: it records `progress.equivalence = 'pending'` for
         the independent grade after the run, which its client posts with record_evaluation, and beside it what the
         tool itself would have said, as `progress.own_verdict` (`_own_verdict`)."""
-        with self._db() as db:
-            final = _final_verdict(db, run_id)
+        with self.store.db() as db:
+            final = final_verdict(db, run_id)
         if final is not None:
             return final
         equivalence, awaiting = None, {}
         if spec.get('device'):
             awaiting = {'equivalence': 'pending', 'own_verdict': self._own_verdict(run_id)}
         else:
-            self._state(run_id, 'running', stage='finalize')
+            self.store.state(run_id, 'running', stage='finalize')
             equivalence = self._judged(run_id, spec, accepted)
-        with self._db() as db:
+        with self.store.db() as db:
             if db.execute('SELECT cancelled FROM runs WHERE id=?', (run_id,)).fetchone()['cancelled']:
                 return None
-            progress = {**self._workflow_progress(run_id, db), 'next_stage': None, **awaiting}
-            db.execute('INSERT OR REPLACE INTO progress VALUES(?,?)', (run_id, _json(progress)))
+            progress = {**self.store.progress(run_id, db), 'next_stage': None, **awaiting}
+            db.execute('INSERT OR REPLACE INTO progress VALUES(?,?)', (run_id, json_text(progress)))
             if equivalence is None:
                 return None
             frozen = next((c.get('package') for c in equivalence['checks'] if c['id'] == 'emitted_package_replay'), None)
             final = {'stage': 'finalize', 'equivalence': equivalence, 'protocol': PROTOCOL,
                      'frozen_artifact_sha256': (frozen or {}).get('sha256')}
-            db.execute('INSERT INTO verdicts VALUES(?,?,?,?,?)', (run_id + FINAL, run_id, 'finalize', _json(final), time.time()))
-            self._event(run_id, 'run.finalized', {key: equivalence[key] for key in ('equivalent', 'basis', 'diff')}, db)
+            db.execute('INSERT INTO verdicts VALUES(?,?,?,?,?)',
+                       (run_id + FINAL, run_id, 'finalize', json_text(final), time.time()))
+            self.store.event(run_id, 'run.finalized',
+                             {key: equivalence[key] for key in ('equivalent', 'basis', 'diff')}, db)
         return final
 
     def _release(self, run_id, spec, run_dir):
@@ -2287,7 +2164,7 @@ class Controller:
                 # Live calls hold this lock across the device's window. A cancelled worker's call may still be inside
                 # it: the run lets go of the device only after that call's window has closed and its reading is taken.
                 with operation_lock:
-                    with self._db() as db:
+                    with self.store.db() as db:
                         saved = db.execute('SELECT payload FROM progress WHERE run_id=?', (run_id,)).fetchone()
                     held = (json.loads(saved['payload']) if saved else {}).get('device') or {}
                     open_device(spec['device']).release(held.get('session_id'))
@@ -2303,16 +2180,16 @@ class Controller:
         effect on a run that completed awaiting its independent grade, which an uncertain run cannot record. The
         configurator owns no device resource itself: a run without a supplied device owns nothing, and the client, not
         the configurator, stops and seals a supplied device."""
-        with self._db() as db:
-            final = _final_verdict(db, run_id)
+        with self.store.db() as db:
+            final = final_verdict(db, run_id)
             saved = db.execute('SELECT payload FROM progress WHERE run_id=?', (run_id,)).fetchone()
         awaiting = final is None and saved is not None and json.loads(saved['payload']).get('equivalence') == 'pending'
         for kind, reason, detail in failures:
-            self._event(run_id, kind, {'reason': reason})
-        if (final is not None or awaiting) and self._row(run_id)['uncertain']:
+            self.store.event(run_id, kind, {'reason': reason})
+        if (final is not None or awaiting) and self.store.row(run_id)['uncertain']:
             # The operator's reconciliation and resume complete a run awaiting its grade again.
-            self._state(run_id, 'blocked', UNCERTAIN_AFTER_VERDICT if final is not None else UNCERTAIN_AWAITING,
-                        outcome_category='safety')
+            self.store.state(run_id, 'blocked', UNCERTAIN_AFTER_VERDICT if final is not None else UNCERTAIN_AWAITING,
+                             outcome_category='safety')
 
     @contextmanager
     def _active_operation(self,run_id):
@@ -2323,7 +2200,7 @@ class Controller:
         finally:
             with self._lock:
                 self._inflight.discard(run_id)
-                with self._db() as db:
+                with self.store.db() as db:
                     row=db.execute('SELECT status,uncertain FROM runs WHERE id=?',(run_id,)).fetchone()
                     if row and row['status'] in TERMINAL and not row['uncertain'] and run_id not in self._workers:
                         db.execute('DELETE FROM bindings WHERE run_id=?',(run_id,))
@@ -2473,7 +2350,7 @@ class Controller:
                         inputs['BINDING_CONTEXT.json'] = str(binding_context)
             # The supplementary documents the acquire handoff carries (07-B3), from the calls that wrote them.
             from . import supplementary_documents
-            calls = [call for call in self._finished(run_dir.name, {'id': acquisition['assignment_id']})
+            calls = [call for call in self.store.finished(run_dir.name, {'id': acquisition['assignment_id']})
                      if call.get('ok')] if acquisition and acquisition.get('assignment_id') else []
             documents = supplementary_documents.sealed_inputs(run_dir / 'preparation' / workspace.name / 'context',
                                                               acquisition, calls)
@@ -2624,7 +2501,7 @@ class Controller:
         (06-B10). The worker is bounded by the run's budget (`deadline`) and stopped by a cancel as a stage worker
         is."""
         named = {'assignment_id': assignment['id'], 'stage': assignment['stage'], **task, 'workspace': str(workspace)}
-        self._event(run_id, 'task.started', named)
+        self.store.event(run_id, 'task.started', named)
         self._stage_workers.task(run_id, task)
         try:
             result = execute(StageRequest(stage=assignment['stage'], workspace=workspace, prompt=prompt,
@@ -2636,11 +2513,11 @@ class Controller:
             self._stage_workers.task(run_id, None)
         record = {'assignment_id': assignment['id'], 'stage': assignment['stage'], 'revision': assignment['revision'],
                   'workspace': str(workspace), 'task': task, **result}
-        with self._db() as db:
+        with self.store.db() as db:
             db.execute('INSERT INTO reports VALUES(?,?,?,?,?)',
-                       (uuid.uuid4().hex, run_id, assignment['stage'], _json(record), time.time()))
+                       (uuid.uuid4().hex, run_id, assignment['stage'], json_text(record), time.time()))
             finished = {**named, 'status': result['status'], 'usage': result.get('usage')}
-            self._event(run_id, 'task.finished', finished, db)
+            self.store.event(run_id, 'task.finished', finished, db)
         return result
 
     @staticmethod
@@ -2679,11 +2556,11 @@ class Controller:
             if not limits:
                 limits.append(tool_process.Limits(
                     expires=time.monotonic() + kit_analysis.HELPER_TIMEOUT_SECONDS + kit_analysis.GRACE_SECONDS,
-                    budget_ends=self._row(run_id)['created'] + spec['budget_seconds'],
+                    budget_ends=self.store.row(run_id)['created'] + spec['budget_seconds'],
                     cancelled=lambda: cancel is not None and cancel.is_set(), closing=lambda: self._closing))
             return limits[0].stop()
         return kit_analysis.prepare(run_dir, image, spec, stop=stop,
-                                    event=lambda kind, payload: self._event(run_id, kind, payload),
+                                    event=lambda kind, payload: self.store.event(run_id, kind, payload),
                                     context={'log': str(self.log.path), 'run_id': run_id, 'stage': 'interpret'})
 
     @staticmethod
@@ -2730,13 +2607,13 @@ class Controller:
         afterwards."""
         from .device_client import DeviceUnavailable
         with self._lock:
-            row = self._row(run_id)
+            row = self.store.row(run_id)
             spec = json.loads(row['spec'])
             if (not spec.get('device') or row['status'] not in ('blocked', 'failed', 'cancelled') or row['uncertain']
                     or run_id in self._workers or run_id in self._inflight):
                 return
             try:
-                progress = self._workflow_progress(run_id)
+                progress = self.store.progress(run_id)
             except ValueError:
                 return
             if progress['next_stage'] not in STAGES:
@@ -2747,16 +2624,16 @@ class Controller:
         except DeviceUnavailable as error:
             reason = str(error) if str(error).endswith('attach a verified device') else str(error) + '; attach a verified device'
             with self._lock:
-                current = self._row(run_id)
+                current = self.store.row(run_id)
                 try:
-                    current_progress = self._workflow_progress(run_id)
+                    current_progress = self.store.progress(run_id)
                 except ValueError:
                     current_progress = {}
                 still_stopped = (current['status'] in ('blocked', 'failed', 'cancelled')
                                  and run_id not in self._workers and run_id not in self._inflight)
                 if still_stopped and current_progress.get('device') == checked_device:
                     self.log.error(error, method='resume', run_id=run_id)
-                    self._state(run_id, 'blocked', reason, outcome_category='operator')
+                    self.store.state(run_id, 'blocked', reason, outcome_category='operator')
             refusal = ValueError(reason)
             self.log.written(refusal)  # The stop's entry above is the refusal's entry too.
             raise refusal from None
@@ -2768,7 +2645,7 @@ class Controller:
         and answers, healthy, with the session and binding its descriptor names. The run keeps its recovery receipts;
         its resume leases the new binding. Nothing reaches the device but its status."""
         from .device_client import descriptor_errors, open_device
-        spec = json.loads(self._row(run_id)['spec'])
+        spec = json.loads(self.store.row(run_id)['spec'])
         if not spec.get('device') or not spec.get('evaluation_token_sha256'):
             raise ValueError('Only a run started on a supplied device can attach one')
         token, device = params.get('token'), params.get('device')
@@ -2787,20 +2664,21 @@ class Controller:
             raise ValueError('The supplied device does not answer, healthy, with the session and binding its '
                              'descriptor names')
         with self._lock:
-            row = self._row(run_id)
+            row = self.store.row(run_id)
             if row['status'] not in ('blocked', 'failed', 'cancelled') or run_id in self._workers or run_id in self._inflight:
                 raise ValueError('attach_device only while the run is stopped')
             if row['uncertain']:
                 raise ValueError('Outstanding effect is uncertain; operator must respond with confirmed_safe after reconciliation')
-            with self._db() as db:
-                progress = self._workflow_progress(run_id, db)
+            with self.store.db() as db:
+                progress = self.store.progress(run_id, db)
                 held = progress.get('device') or {}
                 progress['device'] = {'session_id': device['session_id'], 'binding': dict(device['binding']),
                                       'receipts': list(held.get('receipts', []))}
                 saved = {**json.loads(row['spec']), 'device': device}
-                db.execute('UPDATE runs SET spec=? WHERE id=?', (_json(saved), run_id))
-                db.execute('INSERT OR REPLACE INTO progress VALUES(?,?)', (run_id, _json(progress)))
-                self._event(run_id, 'device.attached', {'session_id': device['session_id'], 'binding': device['binding'],
+                db.execute('UPDATE runs SET spec=? WHERE id=?', (json_text(saved), run_id))
+                db.execute('INSERT OR REPLACE INTO progress VALUES(?,?)', (run_id, json_text(progress)))
+                self.store.event(run_id, 'device.attached', {
+                    'session_id': device['session_id'], 'binding': device['binding'],
                     'previous': {'session_id': held.get('session_id'), 'binding': held.get('binding')}}, db)
         return self.call('status', {'run_id': run_id})
 
@@ -2811,7 +2689,7 @@ class Controller:
         its latest emit handoff that handed one on, or none. A graded, no-driver or unknown record becomes the run's
         one final verdict; an identical repeat changes nothing and any other is refused. An unscored one is an event,
         and the run still awaits."""
-        spec = json.loads(self._row(run_id)['spec'])
+        spec = json.loads(self.store.row(run_id)['spec'])
         if not spec.get('evaluation_token_sha256'):
             raise ValueError('Only a run started with an evaluation token can record an evaluation')
         token, record = params.get('token'), params.get('equivalence')
@@ -2822,18 +2700,18 @@ class Controller:
         if errors:
             raise ValueError('Invalid evaluation record: ' + '; '.join(errors))
         with self._lock:
-            row = self._row(run_id)
+            row = self.store.row(run_id)
             if row['status'] != 'completed' or run_id in self._workers or run_id in self._inflight:
                 raise ValueError('record_evaluation only for a completed run')
             if row['uncertain']:
                 raise ValueError('Outstanding effect is uncertain; operator must respond with confirmed_safe after reconciliation')
-            with self._db() as db:
-                final = _final_verdict(db, run_id)
+            with self.store.db() as db:
+                final = final_verdict(db, run_id)
                 if final is not None:
                     if final.get('equivalence') != record:
                         raise ValueError('A different evaluation is already recorded for this run')
                     return self.call('status', {'run_id': run_id})
-                progress = self._workflow_progress(run_id, db)
+                progress = self.store.progress(run_id, db)
                 if progress.get('equivalence') != 'pending':
                     raise ValueError('The run awaits no independent evaluation')
                 accepted = [json.loads(r['payload']) for r in db.execute('SELECT payload FROM handoffs WHERE run_id=? ORDER BY created', (run_id,))]
@@ -2841,19 +2719,22 @@ class Controller:
                 if record['frozen_artifact_sha256'] != frozen:
                     raise IntegrityError('The evaluated package is not the run\'s accepted emitted package')
                 if record['status'] == 'unscored':
-                    self._event(run_id, 'evaluation.unscored', {'diff': record['diff'], 'frozen_artifact_sha256': frozen}, db)
+                    self.store.event(run_id, 'evaluation.unscored',
+                                     {'diff': record['diff'], 'frozen_artifact_sha256': frozen}, db)
                 else:
-                    db.execute('INSERT INTO verdicts VALUES(?,?,?,?,?)', (run_id + FINAL, run_id, 'finalize', _json(
+                    db.execute('INSERT INTO verdicts VALUES(?,?,?,?,?)', (run_id + FINAL, run_id, 'finalize', json_text(
                         {'stage': 'finalize', 'equivalence': record, 'protocol': PROTOCOL, 'frozen_artifact_sha256': frozen}), time.time()))
-                    db.execute('INSERT OR REPLACE INTO progress VALUES(?,?)', (run_id, _json({**progress, 'equivalence': record['status']})))
+                    db.execute('INSERT OR REPLACE INTO progress VALUES(?,?)',
+                               (run_id, json_text({**progress, 'equivalence': record['status']})))
                     db.execute('UPDATE runs SET reason=?,updated=? WHERE id=?', (_verdict_reason(record), time.time(), run_id))
-                    self._event(run_id, 'run.finalized', {key: record[key] for key in ('equivalent', 'basis', 'diff')}, db)
+                    self.store.event(run_id, 'run.finalized',
+                                     {key: record[key] for key in ('equivalent', 'basis', 'diff')}, db)
         return self.call('status', {'run_id': run_id})
 
     def _device_lost(self, run_id, assignment):
         """A stop for the operator when the supplied device failed this assignment's live calls: before a call (it was
         refused, nothing was dispatched) or after one (its result stands)."""
-        with self._db() as db:
+        with self.store.db() as db:
             rows = db.execute("SELECT payload FROM events WHERE run_id=? AND kind='device.unavailable' ORDER BY seq", (run_id,)).fetchall()
         lost = [event for event in (json.loads(row['payload']) for row in rows) if event.get('assignment_id') == assignment['id']]
         if not lost:
@@ -2890,8 +2771,9 @@ class Controller:
             self.log.error(error, tool=name, run_id=run['id'], stage=assignment['stage'])
             lost = ('after' if started else 'before', str(error))
         if lost:
-            self._event(run['id'], 'device.unavailable', {'stage': assignment['stage'], 'assignment_id': assignment['id'],
-                                                          'name': name, 'phase': lost[0], 'reason': lost[1]})
+            self.store.event(run['id'], 'device.unavailable', {
+                'stage': assignment['stage'], 'assignment_id': assignment['id'], 'name': name, 'phase': lost[0],
+                'reason': lost[1]})
         if not started:
             item = {'schema': 'interface-result/1', 'ok': False, 'transport_open_attempted': False, 'outputs': {},
                     'units': {}, 'transcript': [], 'error': {'fault': 'operator', 'code': 'device_unavailable',
@@ -2917,7 +2799,7 @@ class Controller:
             device = {}
             mine = []
             if stage in ('probe', 'ground'):
-                mine = self._finished(run_dir.name, assignment)
+                mine = self.store.finished(run_dir.name, assignment)
                 device = self._observe_device(stage, assignment, mine, accepted,
                                               run_dir, workspace)
                 if device.get('stop'):
@@ -2927,8 +2809,8 @@ class Controller:
                 # The packages it saw emit_package build in this assignment, by the hash it recorded when the tool
                 # returned: the only bytes the emit of a supplied run may hand on. With them, the live probe records
                 # of the run, against which the emit check says how it verified one.
-                options.update(emit_builds=_emit_builds(self._finished(run_dir.name, assignment)),
-                               live_probes=_recorded_live_probes(self._finished(run_dir.name)))
+                options.update(emit_builds=_emit_builds(self.store.finished(run_dir.name, assignment)),
+                               live_probes=_recorded_live_probes(self.store.finished(run_dir.name)))
             checked = observe_stage(stage, run_dir, workspace, report, accepted, options,
                                     firmware=spec['firmware'], mission=spec['mission'])
             if checked.get('stop') or not device:
@@ -2998,7 +2880,7 @@ class Controller:
                 dropped.append({'path':raw,'reason':'Worker artifact hash disagrees with observed bytes'})
                 continue
             paths.append(path.resolve())
-        with self._db() as db:
+        with self.store.db() as db:
             rows = db.execute("SELECT payload FROM events WHERE run_id=? AND kind='tool.finished' ORDER BY seq", (run_dir.name,)).fetchall()
         mine = [event for event in (json.loads(row['payload']) for row in rows) if event.get('assignment_id') == assignment['id']]
         observed = [event for event in mine if event.get('ok')]
@@ -3040,7 +2922,7 @@ class Controller:
             candidates, unobserved, gone = _observed_packages(
                 named, built, given, 'not built by emit_package or given to emit_check through the configurator')
             dropped += gone
-            live_probes = _recorded_live_probes(self._finished(run_dir.name))
+            live_probes = _recorded_live_probes(self.store.finished(run_dir.name))
             verified, rejected = [], []
             for package in candidates:
                 # The check's own records go outside the worker's workspace, so nothing the worker leaves there can
@@ -3079,14 +2961,14 @@ class Controller:
             # This attempt's live operations, judged by the final verdict's rule for the package it received.
             package = next(({'path':raw,'sha256':sha} for raw, sha in (assignment.get('inputs') or {}).items()
                             if (Path(raw) / 'manifest.json').is_file()), None)
-            with self._db() as db:
+            with self.store.db() as db:
                 started = [{**json.loads(row['payload']), 'dispatch_id': str(row['seq'])} for row in db.execute(
                     "SELECT seq,payload FROM events WHERE run_id=? AND kind='tool.started' ORDER BY seq", (run_dir.name,))]
             operations, live = _fresh_reuse(_frozen_package(package) if package else None, mine,
                                             [e for e in started if e.get('assignment_id') == assignment['id']],
                                             spec.get('effects'),
-                                            _unreachable(assignment.get('binding'), self._binding_state(run_dir.name),
-                                                         spec.get('effects')))
+                                            _unreachable(assignment.get('binding'),
+                                                         self.store.binding_state(run_dir.name), spec.get('effects')))
             executed = operations['passed'] is True
             selected = [str(p) for p in paths] if executed else []
             checks.append({'name':'fresh_package_execution','passed':operations['passed'],
@@ -3095,21 +2977,6 @@ class Controller:
                            **({'evidence':selected} if executed else
                               {'reason':'; '.join(d['reason'] for d in live) or 'No live operation of the package'})})
         return handed(selected, checks, dropped)
-
-    def _finished(self, run_id, assignment=None):
-        """The configurator's tool.finished records of one assignment, or of the whole run without one, in order."""
-        with self._db() as db:
-            rows = db.execute("SELECT payload FROM events WHERE run_id=? AND kind='tool.finished' ORDER BY seq", (run_id,)).fetchall()
-        events = [json.loads(row['payload']) for row in rows]
-        return [event for event in events if assignment is None or event.get('assignment_id') == assignment['id']]
-
-    def _started(self, run_id, assignment):
-        """The configurator's tool.started records of one assignment, in order, each with its dispatch id."""
-        with self._db() as db:
-            rows = db.execute("SELECT seq, payload FROM events WHERE run_id=? AND kind='tool.started' ORDER BY seq",
-                              (run_id,)).fetchall()
-        return [{**event, 'dispatch_id': str(row['seq'])} for row in rows for event in [json.loads(row['payload'])]
-                if event.get('assignment_id') == assignment['id']]
 
     def _observe_device(self, stage, assignment, mine, accepted, run_dir, workspace):
         """Probe and ground evidence from the configurator's own record, for a run with or without a supplied device:
@@ -3235,7 +3102,7 @@ class Controller:
                    'checks': checked.get('checks', []), 'validation_scope': checked.get('validation_scope', 'Case evaluator'),
                    'accepted_at': time.time()}
         if notes is not None:
-            notes = json.loads(_json(notes))
+            notes = json.loads(json_text(notes))
             encoded = _notes_bytes(notes)
             path = accepted_dir / 'notes.json'
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -3252,7 +3119,7 @@ class Controller:
             receipt = recovery['receipt']
             saved = {**progress, 'device': {'session_id': receipt['new_session_id'], 'binding': receipt['binding'],
                                             'receipts': [*progress['device'].get('receipts', []), receipt]}}
-        with self._db() as db:
+        with self.store.db() as db:
             active = db.execute('SELECT state FROM assignments WHERE id=? AND run_id=?', (assignment['id'],run_id)).fetchone()
             prior = db.execute('SELECT payload FROM handoffs WHERE run_id=? AND stage=?', (run_id,assignment['stage'])).fetchall()
             duplicate = any(json.loads(p['payload']).get('revision',0)==assignment.get('revision',0) for p in prior)
@@ -3267,18 +3134,19 @@ class Controller:
                     db.execute('DELETE FROM bindings WHERE identity=? AND run_id=?', (_lease(progress['device']['binding']), run_id))
                 self._claim_binding(recovery['receipt']['binding'], run_id, db)
                 self.dispatch_record.resolve_by_replacement(run_id, db)
-            db.execute('INSERT INTO handoffs VALUES(?,?,?,?,?)', (assignment['id'],run_id,assignment['stage'],_json(handoff),time.time()))
+            db.execute('INSERT INTO handoffs VALUES(?,?,?,?,?)',
+                       (assignment['id'],run_id,assignment['stage'],json_text(handoff),time.time()))
             db.execute('UPDATE assignments SET state=? WHERE id=?', ('accepted', assignment['id']))
             if revise:
                 db.execute("UPDATE assignments SET state='superseded' WHERE run_id=? AND state='active'",(run_id,))
                 db.execute('UPDATE runs SET stage=? WHERE id=?',(progress['next_stage'],run_id))
-            db.execute('INSERT OR REPLACE INTO progress VALUES(?,?)',(run_id,_json(saved)))
-            self._event(run_id, 'stage.accepted', handoff, db)
+            db.execute('INSERT OR REPLACE INTO progress VALUES(?,?)',(run_id,json_text(saved)))
+            self.store.event(run_id, 'stage.accepted', handoff, db)
             if recovery:
-                self._event(run_id, 'emulator.recovered', {**recovery, 'revision': progress['revision'],
-                                                           'repairs': progress['repairs']}, db)
+                self.store.event(run_id, 'emulator.recovered', {**recovery, 'revision': progress['revision'],
+                                                                'repairs': progress['repairs']}, db)
             if revise:
-                self._event(run_id,'run.revision', {**saved,'reason':revise},db)
+                self.store.event(run_id,'run.revision', {**saved,'reason':revise},db)
         progress.update(saved)
         return handoff
 
@@ -3289,10 +3157,12 @@ class Controller:
         outcome = outcome or Outcome('advance', reason)
         assignment = {'id': attempt, 'stage': stage, 'workspace': str(workspace), 'inputs': {}, 'allowed_tools': [],
                       'report_required': False, 'binding': None, 'effects': [], 'revision': revision, 'skipped': reason}
-        with self._db() as db:
-            db.execute('INSERT INTO assignments VALUES(?,?,?,?,?,?)', (attempt, run_id, stage, 'active', _json(assignment), time.time()))
-            self._event(run_id, 'stage.skipped', {'stage': stage, 'assignment_id': attempt, 'revision': revision, 'reason': reason}, db)
-            self._state(run_id, 'running', stage=stage, db=db)
+        with self.store.db() as db:
+            db.execute('INSERT INTO assignments VALUES(?,?,?,?,?,?)',
+                       (attempt, run_id, stage, 'active', json_text(assignment), time.time()))
+            self.store.event(run_id, 'stage.skipped',
+                             {'stage': stage, 'assignment_id': attempt, 'revision': revision, 'reason': reason}, db)
+            self.store.state(run_id, 'running', stage=stage, db=db)
         checked = {'artifacts': [], 'checks': list(checks), 'validation_scope': 'No worker ran: ' + reason,
                    'notes': {'checks': list(checks)}, **({'device_diff': device_diff} if device_diff else {})}
         notes = _notes({'status': 'skipped', 'reason': reason}, checked, outcome, missing=[reason])
@@ -3324,40 +3194,6 @@ class Controller:
                 'device_diff': [{'source': 'model_contract', 'model': {'name': 'model.json', 'sha256': expected},
                                  'defects': [*defects, wiring]}]}
 
-    def _binding_state(self, run_id, until=None):
-        """Per-run serial facts, from the run's events up to sequence number `until` when given: whether the device was
-        listened to, whether opening it resets it, and whether, with no listen succeeding, one failed outside the
-        worker's own arguments (`unheard`): it was dispatched and never recorded a result, ended in an error or a
-        declared fault, or the gateway refused it for an operator or host fault (no port matches the bound device). The
-        listen tool's refusal of the worker's own seconds or baudrate declares neither, so it is the worker's to fix."""
-        listened = resets = overridden = failed = False
-        pending = set()
-        with self._db() as db:
-            rows = db.execute("SELECT seq,kind,payload FROM events WHERE run_id=? AND kind IN "
-                              "('tool.started','tool.finished','tool.refused','operator.response')"
-                              + (' AND seq<=?' if until is not None else '') + ' ORDER BY seq',
-                              (run_id,) + ((until,) if until is not None else ())).fetchall()
-        for row in rows:
-            data = json.loads(row['payload'])
-            listen = data.get('name') == 'acquire_serial_listen'
-            if row['kind'] == 'tool.started' and listen:
-                pending.add(str(row['seq']))
-            elif row['kind'] == 'tool.finished' and listen:
-                pending.discard(str(data.get('dispatch_id')))
-                result = data.get('result') if isinstance(data.get('result'), dict) else {}
-                if data.get('ok'):
-                    listened = True
-                    resets = resets or (not overridden and bool(result.get('unsolicited_output')))
-                elif 'error' in result or result.get('fault') in ('operator', 'host'):
-                    failed = True
-            elif row['kind'] == 'tool.refused' and listen and data.get('fault') in ('operator', 'host'):
-                failed = True
-            elif row['kind'] == 'operator.response':
-                observed = data.get('observation') or {}
-                if observed.get('binding_property') == 'resets_on_open' and observed.get('value') is False:
-                    resets, overridden = False, True
-        return {'listened': listened, 'resets_on_open': resets, 'unheard': not listened and (failed or bool(pending))}
-
     def _limits(self, run_id, spec, created, expires):
         """The limits of one kit tool the configurator runs for a run, in a child process: None for a controller built
         outside the service and for a run on a supplied device, which run their tools inline with none. `expires` is
@@ -3387,7 +3223,7 @@ class Controller:
         stage's notes. It is a failed check, never a stop."""
         limits = None
         if self._for_service:
-            row = self._row(run_id)
+            row = self.store.row(run_id)
             limits = self._limits(run_id, json.loads(row['spec']), row['created'],
                                   time.monotonic() + tool_process.LIMIT_SECONDS)
         try:
@@ -3428,7 +3264,7 @@ class Controller:
             if calling and 'assignment' in marker and 'dispatched' not in marker:
                 # A refusal the runtime owns (no port matches the bound device) names its fault.
                 fault = getattr(error, 'fault', None)
-                self._event(run['id'], 'tool.refused', {'stage': marker['assignment']['stage'],
+                self.store.event(run['id'], 'tool.refused', {'stage': marker['assignment']['stage'],
                     'assignment_id': marker['assignment']['id'], 'name': params.get('name'), 'reason': str(error),
                     **({'fault': fault} if fault in ('operator', 'host') else {}), 'actor': 'worker'})
                 self.log.replied(error, method=method, run_id=run['id'], stage=marker['assignment']['stage'],
@@ -3450,13 +3286,13 @@ class Controller:
         from .toolkit import list_tools, call_tool
         if self._closing:
             raise ValueError('Configurator is stopping; no new tools may be dispatched')
-        with self._db() as db:
+        with self.store.db() as db:
             assigned = db.execute('SELECT * FROM assignments WHERE id=? AND run_id=?',
                                   (params.get('assignment_id'), run['id'])).fetchone()
         if not assigned or assigned['state'] != 'active' or run['status'] != 'running' or run['cancelled']:
             raise ValueError('Worker assignment is inactive or unknown')
         assignment = json.loads(assigned['payload'])
-        with self._db() as db:
+        with self.store.db() as db:
             saved=db.execute('SELECT payload FROM progress WHERE run_id=?',(run['id'],)).fetchone()
         progress=json.loads(saved['payload']) if saved else {}
         if assignment['stage'] != run['stage'] or assignment.get('revision',0) != progress.get('revision',0):
@@ -3582,7 +3418,7 @@ class Controller:
         if serial_binding and (serial_tool or model_tool):
             model_channel = _model_channel(arguments) if model_tool else None
             granted = 'reset' in assignment['effects']
-            state = self._binding_state(run['id'])
+            state = self.store.binding_state(run['id'])
             # A USB identity may name a native USB device whose transport never opens a serial port.
             # Keep any reset already observed on this binding subject to the grant checks below.
             usb_connection = (isinstance(model_channel, dict) and model_channel.get('type') == 'usb'
@@ -3673,7 +3509,7 @@ class Controller:
             # The marks are the configurator's: those the latest handoff left for this model and table, then those of
             # this assignment's device calls so far.
             accepted = self.call('result', {'run_id': run['id']})['accepted_handoffs']
-            result = {**result, 'behaviour': _marked(result['behaviour'], self._finished(run['id'], assignment),
+            result = {**result, 'behaviour': _marked(result['behaviour'], self.store.finished(run['id'], assignment),
                                                      assignment, accepted)}
         observed_artifacts = {}
         kept = [workspace, *([records.resolve()] if records else [])]

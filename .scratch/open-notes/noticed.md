@@ -94,8 +94,8 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   rule of `STANDARDS.md`: `model_contract`, `candidate-task-contract/1` and `executable_model_contract`.
   (package-format)
 - `configurator.py:1632`: when `resume` finds an integrity fault on a cancelled run, it calls
-  `_state(run_id, 'blocked', ...)`, which changes nothing while the run is cancelled. The run stays `cancelled` and no
-  event records the fault. (kit-fixes)
+  `RunStore.state(run_id, 'blocked', ...)`, which changes nothing while the run is cancelled. The run stays `cancelled`
+  and no event records the fault. (kit-fixes)
 - `configurator.py:1675`: `_configured_executors` raises on a `config.json` that is not valid JSON or not an object. A
   `start` is then refused with the bare `JSONDecodeError` or `AttributeError` text, which does not name the file.
   (kit-fixes)
@@ -229,7 +229,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `tests/test_configurator.py` took 400 s of the 27 minutes the Windows 3.11 job spent testing `ea67567`, and 73 s on
   macOS 3.13 (run 50655563729). Single tests ran up to 75 times slower there, such as `DeviceRepairTests`'
   `test_unobserved01_C2_…` (15.2 s against 0.2 s), while tests that wait on a clock ran at about the same speed. Each
-  call of `Controller._db` opens a new SQLite connection and sets WAL. The runner's disk is most of the cost: with the
+  call of `RunStore.db` opens a new SQLite connection and sets WAL. The runner's disk is most of the cost: with the
   temporary folder on D: instead of C: (`d229dcd`) its slowest tests ran 2 to 4 times faster in CI. Whether a connection
   for each call multiplies the flushes, on a Windows machine whose temporary folder is on a slow disk, was not
   measured. (test-speed)

@@ -272,7 +272,7 @@ class DeviceSessionTests(unittest.TestCase):
             try:
                 opened = owner.call('device_open', {'package_dir': str(package), 'binding': binding})
                 session = {'session_id': opened['session_id']}
-                with owner._db() as db:
+                with owner.store.db() as db:
                     # As an earlier version left it: the flag is set and no pending effect is recorded.
                     db.execute('UPDATE device_sessions SET uncertain=1 WHERE id=?', (opened['session_id'],))
                 self.assertEqual(owner.dispatch_record.pending(opened['session_id']), [])
@@ -459,7 +459,7 @@ class DeviceSessionTests(unittest.TestCase):
                 replies = [owner.call('device_execute', {**session, 'operation': 'set_level',
                                                          'parameters': {'level': 37}, 'request_id': 'write'}),
                            owner.call('device_execute', {**session, 'operation': 'measure', 'request_id': 'read'})]
-                with owner._db() as db:
+                with owner.store.db() as db:
                     events = [(row['seq'], row['kind'], json.loads(row['payload'])) for row in db.execute(
                         "SELECT seq,kind,payload FROM events WHERE run_id=? AND kind LIKE 'tool.%' ORDER BY seq",
                         (opened['session_id'],))]

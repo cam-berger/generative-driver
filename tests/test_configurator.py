@@ -408,14 +408,14 @@ class AssistiveHandoffTests(unittest.TestCase):
             self.assertEqual(stopped['progress']['protocol'], 'assistive/1')
             earlier = {k: v for k, v in stopped['progress'].items() if k != 'protocol'}
             earlier['feedback'] = {'graded': 'feedback from the earlier protocol'}
-            with controller._db() as db:
+            with controller.store.db() as db:
                 db.execute('UPDATE progress SET payload=? WHERE run_id=?', (json.dumps(earlier), run['run_id']))
             before = controller.call('events', run)['events']
             with self.assertRaisesRegex(ValueError, 'Run was created under the earlier gated protocol; start a new run'):
                 controller.call('resume', run)
             self.assertEqual(controller.call('events', run)['events'], before)
             self.assertEqual(controller.call('status', run)['status'], 'blocked')
-            with controller._db() as db:
+            with controller.store.db() as db:
                 db.execute("UPDATE runs SET status='queued' WHERE id=?", (run['run_id'],))
             controller.close()
             reopened = Controller(root)
@@ -1987,7 +1987,7 @@ def thermometer_package(root, name='package', operations=None, channel=None, pro
 
 
 def final_verdicts(controller, run):
-    with controller._db() as db:
+    with controller.store.db() as db:
         return [(row['id'], json.loads(row['payload'])) for row in
                 db.execute("SELECT id,payload FROM verdicts WHERE run_id=? AND stage='finalize'", (run['run_id'],))]
 
@@ -2340,7 +2340,8 @@ class FinalVerdictTests(unittest.TestCase):
                                                'emit_check without a replay of the recorded device exchanges'})
 
     def test_03_B6_a_driver_that_failed_on_the_device_or_an_unreplayed_package_completes_not_equivalent(self):
-        from generative_driver.configurator import Controller, REPLAY_IDENTITY_ONLY, _has_terminal_final_failure
+        from generative_driver.configurator import Controller, REPLAY_IDENTITY_ONLY
+        from generative_driver.run_store import has_terminal_final_failure
         for name, options, equivalent in (
                 ('failed live operation', {'live': False}, True),
                 ('model fault after an inconclusive call',
@@ -2383,8 +2384,8 @@ class FinalVerdictTests(unittest.TestCase):
                                          self.READ + ' failed on the device (dispatch ' + failed + ')')
                     self.assertEqual(len(final_verdicts(controller, run)), 1)
                     # A verdict of not equivalent is a completed run, never a terminal failure to resume around.
-                    with controller._db() as db:
-                        self.assertFalse(_has_terminal_final_failure(db, run['run_id']))
+                    with controller.store.db() as db:
+                        self.assertFalse(has_terminal_final_failure(db, run['run_id']))
                     with self.assertRaisesRegex(ValueError, 'Only a stopped incomplete run can resume'):
                         controller.call('resume', run)
                 finally:
@@ -2750,7 +2751,7 @@ class FinalVerdictTests(unittest.TestCase):
                                      ('failed', 'host', 'finalize'), stopped)
                     controller.call('respond', {**run, 'message': 'The device does not reset when opened',
                                                 'observation': {'binding_property': 'resets_on_open', 'value': False}})
-                    self.assertIs(controller._binding_state(run['run_id'])['resets_on_open'], False)
+                    self.assertIs(controller.store.binding_state(run['run_id'])['resets_on_open'], False)
                     resume_when_idle(self, controller, run)
                     result = wait_stopped(controller, run)
                 self.assertEqual((result['status'], result['equivalence']['equivalent']), ('completed', None), result)
@@ -3000,7 +3001,7 @@ class FinalVerdictTests(unittest.TestCase):
                 self.assertEqual((stopped['status'], stopped['outcome_category']), ('blocked', 'safety'), stopped)
                 controller.call('respond', {**run, 'effect_resolution': 'confirmed_safe', 'observation': {
                     'source': 'scripted operator', 'message': 'Checked the device', 'prior_execution_stopped': True}})
-                with controller._db() as db:
+                with controller.store.db() as db:
                     # The wall-clock budget has lapsed since the verdict.
                     db.execute('UPDATE runs SET created=created-? WHERE id=?', (10 * 86400, run['run_id']))
                     self.assertEqual(db.execute('SELECT COUNT(*) FROM bindings WHERE run_id=?', (run['run_id'],)).fetchone()[0], 1)
@@ -3012,7 +3013,7 @@ class FinalVerdictTests(unittest.TestCase):
                 result = controller.call('result', run)
                 self.assertEqual((result['status'], result['outcome_category'], result['uncertain_effect']), ('completed', 'completed', False))
                 self.assertEqual(len(final_verdicts(controller, run)), 1)
-                with controller._db() as db:
+                with controller.store.db() as db:
                     self.assertEqual(db.execute('SELECT COUNT(*) FROM bindings WHERE run_id=?', (run['run_id'],)).fetchone()[0], 0)
                 kinds = [e['kind'] for e in controller.call('events', run)['events']]
                 self.assertEqual(kinds[-2:], ['run.resumed', 'run.completed'])
@@ -3023,7 +3024,7 @@ class FinalVerdictTests(unittest.TestCase):
     @staticmethod
     def uncertain_release(controller):
         def release(run_id, spec, run_dir):
-            with controller._db() as db:
+            with controller.store.db() as db:
                 db.execute('UPDATE runs SET uncertain=1 WHERE id=?', (run_id,))
             return []
         return release
@@ -3042,7 +3043,7 @@ class FinalVerdictTests(unittest.TestCase):
                     canceller.start()
                     cancellers.append(canceller)
                     until = time.monotonic() + 5
-                    while controller._row(run_id)['status'] != 'cancelled':
+                    while controller.store.row(run_id)['status'] != 'cancelled':
                         self.assertLess(time.monotonic(), until)
                         time.sleep(.01)
                     return final
@@ -3064,7 +3065,7 @@ class FinalVerdictTests(unittest.TestCase):
                     self.assertEqual((result['status'], result['outcome_category'], result['reason']),
                                      ('completed', 'completed', 'Final verdict: equivalent'), result)
                     self.assertEqual(len(final_verdicts(controller, run)), 1)
-                    with controller._db() as db:
+                    with controller.store.db() as db:
                         self.assertEqual(db.execute('SELECT cancelled FROM runs WHERE id=?', (run['run_id'],)).fetchone()[0], 0)
                 finally:
                     controller.close()
@@ -3076,20 +3077,21 @@ class FinalVerdictTests(unittest.TestCase):
             with self.subTest(uncertain=uncertain), tempfile.TemporaryDirectory() as directory:
                 home = Path(directory) / 'home'
                 controller = Controller(home)
-                real_state = controller._state
+                real_state = controller.store.state
                 def die_on_completion(run_id, status, *args, **kwargs):
                     if status == 'completed':
                         raise SystemExit('scripted configurator death right after the verdict transaction')
                     return real_state(run_id, status, *args, **kwargs)
                 try:
-                    with self.finishing(controller), patch.object(controller, '_state', side_effect=die_on_completion):
+                    with self.finishing(controller), patch.object(controller.store, 'state',
+                                                                  side_effect=die_on_completion):
                         run = self.start(controller)
                         wait_worker_exit(controller, run)
                     crashed = controller.call('result', run)
                     self.assertEqual((crashed['status'], crashed['stage']), ('running', 'finalize'))
                     self.assertTrue(crashed['equivalence']['equivalent'])
                     if uncertain:
-                        with controller._db() as db:
+                        with controller.store.db() as db:
                             db.execute('UPDATE runs SET uncertain=1 WHERE id=?', (run['run_id'],))
                 finally:
                     controller.close()
@@ -3131,7 +3133,7 @@ class FinalVerdictTests(unittest.TestCase):
                         # The configurator seals nothing: the harness does. Releasing a provided device can still fail.
                         return [('device.release_failed', 'DeviceUnavailable: scripted', None)]
                     if mode == 'uncertain':
-                        with controller._db() as db:
+                        with controller.store.db() as db:
                             db.execute('UPDATE runs SET uncertain=1 WHERE id=?', (run_id,))
                     # After the verdict the configurator owns no device resource: generic runs own nothing, and the
                     # bench harness, not the configurator, stops and seals a provided device.
@@ -3146,7 +3148,7 @@ class FinalVerdictTests(unittest.TestCase):
                     failed = [e['data'] for e in controller.call('events', run)['events'] if e['kind'] == kind]
                     self.assertEqual(len(failed), 1)
                     self.assertIn('DeviceUnavailable' if mode == 'release' else 'scripted release failure', failed[0]['reason'])
-                    with controller._db() as db:
+                    with controller.store.db() as db:
                         leased = db.execute('SELECT COUNT(*) FROM bindings WHERE run_id=?', (run['run_id'],)).fetchone()[0]
                     if mode == 'uncertain':
                         # An uncertain effect still blocks for safety and keeps the lease; the verdict stays recorded.
@@ -3322,7 +3324,7 @@ class FinalVerdictTests(unittest.TestCase):
                     self.assertEqual((stopped['stage'], stopped['progress']['next_stage'], stopped['uncertain_effect']),
                                      ('finalize', 'finalize', False), stopped)
                     self.assertEqual(final_verdicts(controller, run), [])
-                    with controller._db() as db:
+                    with controller.store.db() as db:
                         # The wall-clock budget has lapsed, and another run now leases the device.
                         db.execute('UPDATE runs SET created=created-? WHERE id=?', (10 * 86400, run['run_id']))
                     with patch.object(controller, '_claim_binding', side_effect=SafetyError('Device binding is already owned by another run')):
@@ -3380,7 +3382,7 @@ class StageBoundaryTests(unittest.TestCase):
         def work(controller, request, call):
             assignment = gateway_identity(request)['assignment_id']
             def accepted_meanwhile(arguments):
-                with controller._db() as db:
+                with controller.store.db() as db:
                     db.execute("UPDATE assignments SET state='accepted' WHERE id=?", (assignment,))
                 return real_digests(arguments)
             with patch.object(configurator, '_argument_digests', side_effect=accepted_meanwhile):
@@ -3389,7 +3391,7 @@ class StageBoundaryTests(unittest.TestCase):
                                           'probe': str(Path(request.workspace) / 'probe.json')})
                 except ValueError as error:
                     outcome.append(str(error))
-            with controller._db() as db:
+            with controller.store.db() as db:
                 db.execute("UPDATE assignments SET state='active' WHERE id=?", (assignment,))
         def call_tool(name, arguments):
             raise AssertionError('dispatched ' + name)
@@ -3439,7 +3441,7 @@ class StageBoundaryTests(unittest.TestCase):
         from generative_driver.configurator import Controller
         with tempfile.TemporaryDirectory() as directory:
             controller = Controller(Path(directory) / 'home')
-            real_db, reading, run = controller._db, threading.local(), {}
+            real_db, reading, run = controller.store.db, threading.local(), {}
             stale, open_stages = [], set()
             def read_as_a_client():
                 events = controller.call('events', run)['events']
@@ -3467,7 +3469,7 @@ class StageBoundaryTests(unittest.TestCase):
             try:
                 with scripted_stages(controller, check=lambda *_: {'ok': True, 'artifacts': [], 'checks': []},
                                      prepare=prepare), \
-                        unittest.mock.patch.object(controller, '_db', committing):
+                        unittest.mock.patch.object(controller.store, 'db', committing):
                     run.update(controller.call('start', {'goal': 'Scripted stages; no model or device',
                                                          'executor_config': {'command': ['never-launched']}}))
                     result = wait_stopped(controller, run)
@@ -4438,7 +4440,7 @@ class ConfiguratorTests(unittest.TestCase):
                         path.write_text(path.read_text(encoding='utf-8').replace('scripted import', 'rewritten later'), encoding='utf-8')
                     else:
                         acquire['notes']['inline']['worker']['summary'] = 'rewritten later'
-                        with controller._db() as db:
+                        with controller.store.db() as db:
                             db.execute('UPDATE handoffs SET payload=? WHERE id=?', (json.dumps(acquire), acquire['assignment_id']))
                     with self.assertRaisesRegex(IntegrityError, 'Stale handoff'):
                         controller.call('resume', {'run_id': result['run_id']})
@@ -4596,9 +4598,9 @@ class ConfiguratorTests(unittest.TestCase):
                     'executor_config': {'command': ['missing-contract-runtime']}})
                 wait_stopped(controller, run)
                 run_id = run['run_id']
-                spec = json.loads(controller._row(run_id)['spec'])
+                spec = json.loads(controller.store.row(run_id)['spec'])
                 spec['executor'] = spec['executor_config']['runtime'] = 'unknown-runtime'
-                with controller._db() as db:
+                with controller.store.db() as db:
                     db.execute('UPDATE runs SET spec=? WHERE id=?', (json.dumps(spec), run_id))
                 saved = controller.call('result', run)
                 self.assertEqual(saved['agent']['runtime'], 'unknown-runtime')
@@ -4621,7 +4623,7 @@ class ConfiguratorTests(unittest.TestCase):
                 self.assertEqual(len(first['worker_reports']),1,first)
                 # Expire the budget only after its first attempt exists; startup
                 # speed must not decide whether there is a report to preserve.
-                with controller._db() as db:
+                with controller.store.db() as db:
                     db.execute('UPDATE runs SET created=created-121 WHERE id=?',(run['run_id'],))
                 original=controller.call('result',run)
                 with self.assertRaisesRegex(ValueError,'budget exhausted'):
@@ -4860,7 +4862,7 @@ class ConfiguratorTests(unittest.TestCase):
             controller = Controller(Path(directory))
             try:
                 run, assignment = self._idle_run(controller)
-                with controller._db() as db:
+                with controller.store.db() as db:
                     # As an earlier version left it: the flag is set and no pending effect is recorded.
                     db.execute('UPDATE runs SET uncertain=1 WHERE id=?', (run['run_id'],))
                 self.assertEqual(controller.dispatch_record.pending(run['run_id']), [])
@@ -5155,7 +5157,7 @@ class ConfiguratorTests(unittest.TestCase):
             try:
                 run, assignment = self._serial_run(controller)
                 controller.call('tool', {**run, 'assignment_id': assignment['id'], 'name': 'acquire_serial_listen', 'arguments': {}})
-                self.assertTrue(controller._binding_state(run['run_id'])['resets_on_open'])
+                self.assertTrue(controller.store.binding_state(run['run_id'])['resets_on_open'])
                 controller.call('cancel', run)
                 until = time.monotonic() + 5
                 while controller.call('status', run)['status'] in ('queued', 'running') and time.monotonic() < until:
@@ -5163,9 +5165,9 @@ class ConfiguratorTests(unittest.TestCase):
                 for near_miss in ({'binding_property': 'resets_on_open', 'value': 0},
                                   {'binding_property': 'other_property', 'value': False}):
                     controller.call('respond', {**run, 'observation': near_miss})
-                    self.assertTrue(controller._binding_state(run['run_id'])['resets_on_open'])
+                    self.assertTrue(controller.store.binding_state(run['run_id'])['resets_on_open'])
                 controller.call('respond', {**run, 'observation': {'binding_property': 'resets_on_open', 'value': False}})
-                self.assertIs(controller._binding_state(run['run_id'])['resets_on_open'], False)
+                self.assertIs(controller.store.binding_state(run['run_id'])['resets_on_open'], False)
             finally:
                 controller.close()
 
@@ -5180,15 +5182,15 @@ class ConfiguratorTests(unittest.TestCase):
                 run, assignment = self._serial_run(controller)
                 listen = {**run, 'assignment_id': assignment['id'], 'name': 'acquire_serial_listen', 'arguments': {}}
                 controller.call('tool', listen)
-                self.assertTrue(controller._binding_state(run['run_id'])['resets_on_open'])
+                self.assertTrue(controller.store.binding_state(run['run_id'])['resets_on_open'])
                 controller.call('cancel', run)
                 until = time.monotonic() + 5
                 while controller.call('status', run)['status'] in ('queued', 'running') and time.monotonic() < until:
                     time.sleep(.02)
                 controller.call('respond', {**run, 'observation': {'binding_property': 'resets_on_open', 'value': False}})
-                controller._event(run['run_id'], 'tool.finished', {'name': 'acquire_serial_listen', 'ok': True,
+                controller.store.event(run['run_id'], 'tool.finished', {'name': 'acquire_serial_listen', 'ok': True,
                                   'result': {'unsolicited_output': True}})
-                state = controller._binding_state(run['run_id'])
+                state = controller.store.binding_state(run['run_id'])
                 self.assertTrue(state['listened'])
                 self.assertIs(state['resets_on_open'], False)
             finally:
@@ -5627,13 +5629,13 @@ class DeviceReleaseAndRecoveryTests(unittest.TestCase):
                     time.sleep(.02)
                 self.assertEqual(controller.call('status', run)['status'], 'running')
                 # Simulate a hard crash: close without stopping the run cleanly (status stays 'running', bindings stays).
-                with controller._db() as db:
+                with controller.store.db() as db:
                     self.assertEqual(db.execute('SELECT COUNT(*) FROM bindings WHERE run_id=?',
                                                 (run['run_id'],)).fetchone()[0], 1)
                 worker = controller._workers.pop(run['run_id'])
                 worker[0].set()
                 worker[1].join(5)
-                with controller._db() as db:
+                with controller.store.db() as db:
                     db.execute("UPDATE runs SET status='running', cancelled=0, uncertain=0 WHERE id=?", (run['run_id'],))
                     controller._claim_binding(binding, run['run_id'], db)
             finally:
@@ -5700,7 +5702,7 @@ class DeviceReleaseAndRecoveryTests(unittest.TestCase):
                         controller.call('start', {'goal': 'Spawn fail contract', 'binding': binding,
                                                   'executor_config': {'command': [sys.executable, '-c', 'pass']}})
                 self.assertEqual(controller._workers, {})
-                with controller._db() as db:
+                with controller.store.db() as db:
                     row = db.execute('SELECT id, status FROM runs').fetchone()
                     leased = db.execute('SELECT COUNT(*) FROM bindings').fetchone()[0]
                 self.assertEqual((row['status'], leased), ('failed', 0))

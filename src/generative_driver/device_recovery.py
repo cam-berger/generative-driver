@@ -102,21 +102,21 @@ def reconcile(controller, run_id, spec, assignment, run_dir, progress):
     with controller._lock:
         lock = controller._operations.setdefault(run_id, threading.RLock())
     with lock, controller._active_operation(run_id):
-        with controller._db() as db:
+        with controller.store.db() as db:
             category, failed, dispatches = unresolved_outcomes(controller.dispatch_record,db,run_id,assignment)
             allowed = failed and category == 'model' and bool(spec.get('device'))
             if not allowed:
                 return {'stop':{'category':'safety','reason':'Outstanding effect requires operator reconciliation'}}
             evidence = sorted({str(i) for i,_ in failed})
-            controller._event(run_id,'emulator.recovery_started',{'assignment_id':assignment['id'],
+            controller.store.event(run_id,'emulator.recovery_started',{'assignment_id':assignment['id'],
                 'unresolved_evidence_ids':evidence,'unresolved_dispatch_ids':dispatches,'revision':progress['revision']},db)
         def cancelled():
-            return bool(controller._closing or controller._row(run_id)['cancelled']
-                        or time.time() >= controller._row(run_id)['created']+spec['budget_seconds'])
+            return bool(controller._closing or controller.store.row(run_id)['cancelled']
+                        or time.time() >= controller.store.row(run_id)['created']+spec['budget_seconds'])
         try:
             from .device_client import open_device
             held = progress.get('device') or {}
-            remaining = controller._row(run_id)['created'] + spec['budget_seconds'] - time.time()
+            remaining = controller.store.row(run_id)['created'] + spec['budget_seconds'] - time.time()
             receipt = open_device(spec['device']).replace(held.get('session_id'), evidence, dispatches,
                                                           deadline_seconds=max(0.0, remaining))
             if not _verified(receipt, held):
@@ -127,6 +127,6 @@ def reconcile(controller, run_id, spec, assignment, run_dir, progress):
                                 'unresolved_evidence_ids':evidence,'unresolved_dispatch_ids':dispatches}}
         except Exception as error:
             controller.log.error(error, step='emulator-recovery', run_id=run_id, stage=assignment.get('stage'))
-            controller._event(run_id,'emulator.recovery_failed',{'assignment_id':assignment['id'],
+            controller.store.event(run_id,'emulator.recovery_failed',{'assignment_id':assignment['id'],
                 'reason':type(error).__name__+': '+str(error)})
             return {'stop':{'category':'safety','reason':'Emulator recovery unverified: '+str(error)}}

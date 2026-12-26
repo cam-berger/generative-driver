@@ -69,7 +69,7 @@ def graded_runs(home):
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         copied(home, folder)
         with contextlib.closing(Controller(folder)) as controller:
-            with controller._db() as db:
+            with controller.store.db() as db:
                 rows = db.execute('SELECT runs.id, spec, payload FROM runs '
                                   "JOIN verdicts ON verdicts.id = runs.id || ':final'").fetchall()
             for row in rows:

@@ -34,7 +34,8 @@ Scripted runs on an invented gauge showed two more faults in the way:
    - the device contradicts nothing in it, it passes each check the finished driver passed, and it lost no operation;
    - each operation the repair changed worked when a worker of the repair last ran it on the device. An operation whose
      effect was not granted is left out, as long as another changed one worked;
-   - fresh reuse ran it, and both testers completed without a doubt;
+   - fresh reuse ran it, and both testers completed without a doubt. A tester that the operator's grants or the host
+     blocked for the finished driver may be blocked again;
    - the configurator's own verdict holds for it, if it held for the finished driver.
 
    Otherwise the run puts the finished driver back (`run.restored`, with the reason): its handoffs become the latest
@@ -55,9 +56,12 @@ Scripted runs on an invented gauge showed two more faults in the way:
    counts too. That catches more faults and raises more false alarms.
 3. **When both drivers are doubted, the finished one stays (recommended).** *Alternative:* take the repaired one. That
    recovers a driver whose second doubt was the false one, and lets a false first doubt cost a correct driver.
-4. **A repair that drops an operation is refused (recommended),** also when the operation was invented. *Alternative:*
-   accept it when both testers do.
-5. **A stop stays a stop (recommended).** A host fault in the repair, such as a spent Codex allowance, leaves a run to
+4. **A repair that drops an operation is refused (recommended),** also when the operation was invented or has another
+   name now. *Alternative:* accept it when both testers do.
+5. **A tester blocked for both drivers is excused (recommended).** With the default grant, `read`, an objective that
+   writes blocks its tester whatever the driver. *Alternative:* ask both testers to complete. That is stricter, and in
+   such a run no repair could replace a wrong driver.
+6. **A stop stays a stop (recommended).** A host fault in the repair, such as a spent Codex allowance, leaves a run to
    resume. *Alternative:* complete at once with the finished driver, which never waits for the operator and gives up the
    repair.
 

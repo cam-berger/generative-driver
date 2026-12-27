@@ -5,15 +5,15 @@ records hold no difference from the model and start no repair (`device_evidence`
 ground, or the driver in fresh reuse, may see it, and then reports `needs_revision`. That report is a claim and can be
 wrong, so it starts a repair and decides nothing else. The run first finishes its driver as if no one had doubted it,
 and that driver stays the run's until a repaired one earns its place: what the repair changed works on the device, both
-testers finish satisfied, and nothing the finished driver did is lost. Otherwise the run ends with the finished driver,
-as it would have without the repair (docs/adr/0019-a-testers-warning-starts-a-repair.md)."""
+testers finish satisfied, and no operation of the finished driver is lost. Otherwise the run ends with the finished
+driver, as it would have without the repair (docs/adr/0019-a-testers-warning-starts-a-repair.md)."""
 from dataclasses import dataclass
 import json
 from pathlib import Path
 import time
 
 from . import device_evidence, handoffs, verdict
-from .emitted_package import operation_requests, packages_of
+from .emitted_package import packages_of
 from .run_store import STAGES, json_text
 from .supplied._files import accepted_artifact
 
@@ -144,11 +144,13 @@ def _objection(store, run_id, spec, first, now, stage):
         failed = sorted(passed(first[stage]) - passed(now[stage]))
         if failed:
             return 'The repaired driver did not pass ' + ', '.join(failed) + ', as the finished one did'
-    if stage in TESTERS and _said(now[stage]) not in ('completed', _said(first[stage])):
+    # A tester is blocked by what the operator or the host did not give it, so it may be for both drivers.
+    finished_test = _said(now[stage]) == 'completed'
+    if stage in TESTERS and not finished_test and not _said(first[stage]) == _said(now[stage]) == 'blocked':
         return 'The ' + stage + ' worker did not finish its test of the repaired driver'
     if stage != 'reuse':
         return None
-    if _runs(store, run_id, first[stage]) and not _runs(store, run_id, now[stage]):
+    if not _runs(store, run_id, now[stage]) and (finished_test or _runs(store, run_id, first[stage])):
         return 'The reuse worker did not run the repaired driver'
     unseen = _unseen(store, run_id, spec, first, now)
     if unseen:
@@ -222,13 +224,9 @@ def _acts(operation):
 
 
 def _lost(before, after):
-    """The names of the operations of the model `before` that `after` lacks, unless its others ask the device all that
-    they asked. A model the runtime refuses lacks none here: probe says what is wrong with it."""
-    if before is None or after is None:
-        return []
-    asked = set().union(*map(operation_requests, after['operations'].values()))
-    return sorted(name for name, operation in before['operations'].items()
-                  if name not in after['operations'] and not operation_requests(operation) <= asked)
+    """The names of the operations of the model `before` that `after` lacks. A model the runtime refuses lacks none
+    here: probe says what is wrong with it."""
+    return [] if before is None or after is None else sorted(before['operations'].keys() - after['operations'].keys())
 
 
 def _model_file(handoff):

@@ -91,6 +91,9 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `device_evidence.py:294`, `stage_preparation.py:130`, `stage_check.py:84` and `device_first.py:48` name
   things "contract" against the wording rule of `STANDARDS.md`: `model_contract`, `candidate-task-contract/1` and
   `executable_model_contract`. (package-format)
+- `configurator.py:115`: a stage whose differences find no repair left notes "continuing with best revision". The run
+  goes on with the latest one or, in the repair of a finished driver, puts that driver back. Tests pin the text.
+  (warning-repair)
 - `configurator.py:407`: when `resume` finds an integrity fault on a cancelled run, it calls
   `RunStore.state(run_id, 'blocked', ...)`, which changes nothing while the run is cancelled. The run stays `cancelled`
   and no event records the fault. (kit-fixes)

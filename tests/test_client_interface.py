@@ -261,7 +261,7 @@ def backticked(text):
 class FrozenDriverPageTests(unittest.TestCase):
     """The client interface says what a client now reads (Spec 03 of the package-format Run, 03-B17)."""
 
-    def test_warn_W42_the_page_and_the_module_are_version_7_and_the_page_says_a_run_can_finish_several_drivers(self):
+    def test_warn_W43_the_page_and_the_module_are_version_7_and_the_page_says_a_run_can_finish_several_drivers(self):
         self.assertEqual(page()[0], '# Client interface, version 7')
         self.assertEqual(client_interface.VERSION, 7)
         self.assertTrue(client_interface.__doc__.startswith('The client interface, version 7:'),

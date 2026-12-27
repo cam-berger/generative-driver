@@ -49,6 +49,9 @@ RIGHT, WRONG = gauge(), gauge(level=.1)
 # What the runtime returns for a worker it stopped because the run's time had ended.
 OUT_OF_TIME = {'runtime': 'codex', 'status': 'blocked', 'cause': 'run_budget', 'elapsed_seconds': 0, 'usage': None,
                'reason': 'Stage exhausted the remaining run time budget', 'report': None}
+# What it returns for a worker that ended without a report. The run goes on.
+NO_REPORT = {**OUT_OF_TIME, 'status': 'failed', 'cause': 'no_report',
+             'reason': 'Runtime did not produce a structured stage report'}
 
 
 def report(status, summary=CLAIM):
@@ -323,22 +326,35 @@ class WarnedRuns:
         self.assertEqual(self.launched_stages(script), [*STAGES, 'interpret', 'probe'])
 
     def test_warn_W11_a_repaired_driver_that_lost_an_operation_does_not_replace_the_first(self):
-        less = gauge(level=.1)
-        del less['operations']['status']
-        less['provenance'] = [entry for entry in less['provenance'] if entry['item'] != 'operations.status']
-        script = Script([RIGHT, less], ground=('needs_revision', 'completed'), probed=(('level', 'status'), ('level',)),
-                        tested=(('level', 'status'), ('level',)))
-        table = supplied.gauge_table()
+        def with_raw(model, table):
+            """The gauge with an operation that sends what `level` sends and gives the number as the device's code."""
+            model['operations']['raw'] = {**model['operations']['level'], 'outputs': {
+                'raw': {'from': 'reply', 'kind': 'line_number', 'line_prefix': 'L:', 'unit': 'code'}}}
+            model['provenance'].append({'item': 'operations.raw', 'source': 'the supplied firmware'})
+            table['operations']['raw'] = {'rows': [{**table['operations']['level']['rows'][0], 'id': 'raw.ok'}]}
+            return model, table
 
-        def interpret(worker, write=script.interpret):
-            write(worker)
-            if len(script.given) > 1:
-                del table['operations']['status']
-                worker.write('behaviour.json', table)
-        script.interpret = interpret
-        result = self.gauge_run(script)
-        self.assert_ends_with_the_first_driver(result, RIGHT, 'The repair dropped status')
-        self.assertEqual(self.launched_stages(script), [*STAGES, 'interpret'])
+        def without(name, model, table):
+            del model['operations'][name], table['operations'][name]
+            model['provenance'] = [entry for entry in model['provenance'] if entry['item'] != 'operations.' + name]
+            return model, table
+        for lost, first, repaired in (
+                ('status', (gauge(), supplied.gauge_table()),
+                 without('status', gauge(level=.1), supplied.gauge_table())),
+                # Another operation sends the same request, and still nothing gives what this one gave.
+                ('raw', with_raw(gauge(), supplied.gauge_table()), (gauge(), supplied.gauge_table()))):
+            with self.subTest(lost=lost):
+                script = Script([first[0], repaired[0]], ground=('needs_revision', 'completed'), tested=(('level',),),
+                                probed=(('level',),))
+
+                def interpret(worker, write=script.interpret, script=script, tables=(first[1], repaired[1])):
+                    write(worker)
+                    worker.write('behaviour.json', tables[len(script.given) - 1])
+                script.interpret = interpret
+                script.reuse = functools.partial(script.reuse, operations=('level',))
+                result = self.gauge_run(script)
+                self.assert_ends_with_the_first_driver(result, first[0], 'The repair dropped ' + lost)
+                self.assertEqual(self.launched_stages(script), [*STAGES, 'interpret'])
 
     def test_warn_W12_a_repaired_driver_the_device_contradicts_does_not_replace_the_first(self):
         broken = gauge()
@@ -351,13 +367,28 @@ class WarnedRuns:
         self.assert_ends_with_the_first_driver(result, RIGHT, 'The repair left no model')
 
     def test_warn_W14_a_tester_that_did_not_finish_is_no_consent(self):
-        for status in ('blocked', 'failed'):
-            with self.subTest(status=status):
-                result = self.gauge_run(Script([WRONG, RIGHT], ground=('needs_revision', status)))
+        ended = lambda worker: NO_REPORT
+        for first, now, reuse in (('needs_revision', 'blocked', ('completed',)),
+                                  ('needs_revision', 'failed', ('completed',)),
+                                  # Neither is it when the first driver had no more from that tester.
+                                  ('failed', 'failed', ('needs_revision', 'completed')),
+                                  (ended, ended, ('needs_revision', 'completed'))):
+            with self.subTest(first=first, now=now):
+                result = self.gauge_run(Script([WRONG, RIGHT], ground=(first, now), reuse=reuse))
                 self.assert_ends_with_the_first_driver(
                     result, WRONG, 'The ground worker did not finish its test of the repaired driver')
 
-    def test_warn_W15_a_change_that_stopped_working_does_not_replace_the_first(self):
+    def test_warn_W15_a_tester_the_runs_limits_block_for_both_drivers_does_not_keep_the_repaired_one_back(self):
+        # A tester says `blocked` for what the operator or the host did not give it, which is nothing of the driver's.
+        for stage, other in (('ground', 'reuse'), ('reuse', 'ground')):
+            with self.subTest(blocked=stage):
+                script = Script([WRONG, RIGHT], **{stage: ('blocked',), other: ('needs_revision', 'completed')})
+                if stage == 'reuse':
+                    script.reuse = functools.partial(script.reuse, operations=())
+                result = self.gauge_run(script)
+                self.assertEqual((self.driver(result), self.events('run.restored')), (RIGHT, []))
+
+    def test_warn_W16_a_change_that_stopped_working_does_not_replace_the_first(self):
         # The changed operation worked in probe and in ground, and not when it ran last.
         script = Script([WRONG, RIGHT], ground=('needs_revision', 'completed'))
 
@@ -370,14 +401,17 @@ class WarnedRuns:
         self.assert_ends_with_the_first_driver(
             result, WRONG, 'No worker saw level, which the repair changed, work on the device')
 
-    def test_warn_W16_nor_does_a_repaired_driver_that_fresh_reuse_did_not_run(self):
-        script = Script([WRONG, RIGHT], ground=('needs_revision', 'completed'))
-        script.reuse = lambda worker, work=script.reuse: work(
-            worker, () if len(script.of('reuse')) > 1 else ('level', 'status'))
-        self.assert_ends_with_the_first_driver(self.gauge_run(script), WRONG,
-                                               'The reuse worker did not run the repaired driver')
+    def test_warn_W17_nor_does_a_repaired_driver_that_fresh_reuse_did_not_run(self):
+        # Neither when the worker before it doubted the first driver without running it.
+        for tester, first in (('ground', ('level', 'status')), ('reuse', ())):
+            with self.subTest(first_ran=first):
+                script = Script([WRONG, RIGHT], **{tester: ('needs_revision', 'completed')})
+                script.reuse = lambda worker, work=script.reuse, script=script, first=first: work(
+                    worker, () if len(script.of('reuse')) > 1 else first)
+                self.assert_ends_with_the_first_driver(self.gauge_run(script), WRONG,
+                                                       'The reuse worker did not run the repaired driver')
 
-    def test_warn_W17_nor_does_one_that_the_tools_own_verdict_does_not_hold_for(self):
+    def test_warn_W18_nor_does_one_that_the_tools_own_verdict_does_not_hold_for(self):
         # Emit replays the one probe record of the repaired model, which ran its identity alone.
         script = Script([WRONG, RIGHT], ground=('needs_revision', 'completed'),
                         probed=(('level', 'status'), ('identify',)))
@@ -385,14 +419,14 @@ class WarnedRuns:
             self.gauge_run(script), WRONG,
             "The tool's own verdict holds for the finished driver and not for the repaired one")
 
-    def test_warn_W18_nor_does_a_repaired_model_that_became_no_driver(self):
+    def test_warn_W19_nor_does_a_repaired_model_that_became_no_driver(self):
         script = Script([WRONG, RIGHT], ground=('needs_revision', 'completed'))
         script.emit = lambda worker: generic.emit(worker) if len(script.of('emit')) == 1 else None
         result = self.gauge_run(script)
         self.assert_ends_with_the_first_driver(result, WRONG, 'Emit packaged no driver of the repaired model')
         self.assertEqual(self.launched_stages(script), [*STAGES, 'interpret', 'probe', 'ground', 'emit'])
 
-    def test_warn_W19_nor_does_a_model_the_runtime_refuses(self):
+    def test_warn_W20_nor_does_a_model_the_runtime_refuses(self):
         for fault, broken in (('an argument that is a list', {'op': 'exchange', 'tx': [{'arg': []}]}),
                               ('a step that is none', None)):
             with self.subTest(fault=fault):
@@ -401,7 +435,7 @@ class WarnedRuns:
                 result = self.gauge_run(Script([RIGHT, refused], ground=('needs_revision',)), max_revisions=1)
                 self.assert_ends_with_the_first_driver(result, RIGHT, 'Run evidence contradicts the repaired driver')
 
-    def test_warn_W20_a_changed_operation_the_operator_did_not_grant_is_left_out_of_what_must_work(self):
+    def test_warn_W21_a_changed_operation_the_operator_did_not_grant_is_left_out_of_what_must_work(self):
         def zeroing(level, zero):
             """The gauge's model with an operation that writes, which the operator does not grant."""
             model = gauge(**level)
@@ -422,7 +456,7 @@ class WarnedRuns:
             self.assert_ends_with_the_first_driver(
                 result, first, 'No worker saw zero, which the repair changed, work on the device')
 
-    def test_warn_W21_a_repair_of_what_an_operation_says_it_means_counts_as_one(self):
+    def test_warn_W22_a_repair_of_what_an_operation_says_it_means_counts_as_one(self):
         said = gauge()
         said['operations']['level']['description'] = 'The fill level of the tank, not of the pipe.'
         script = Script([RIGHT, said], ground=('needs_revision', 'completed'))
@@ -433,7 +467,7 @@ class WarnedRuns:
 
     # When no repair starts.
 
-    def test_warn_W22_a_warning_starts_no_repair_without_one_left_and_stays_an_open_question(self):
+    def test_warn_W23_a_warning_starts_no_repair_without_one_left_and_stays_an_open_question(self):
         script = Script([WRONG], ground=('needs_revision',))
         result = self.gauge_run(script, max_revisions=0)
         self.assertEqual(self.launched_stages(script), list(STAGES))
@@ -441,7 +475,7 @@ class WarnedRuns:
         self.assertIn('Worker reported needs_revision: ' + CLAIM,
                       self.handoffs(result, 'ground')[0]['notes']['inline']['open_questions'])
 
-    def test_warn_W23_a_tester_that_is_blocked_or_failed_and_a_satisfied_one_start_no_repair(self):
+    def test_warn_W24_a_tester_that_is_blocked_or_failed_and_a_satisfied_one_start_no_repair(self):
         for status in ('blocked', 'failed', 'completed'):
             with self.subTest(status=status):
                 script = Script([WRONG], ground=(status,), reuse=(status,))
@@ -450,7 +484,7 @@ class WarnedRuns:
                 self.assertEqual((self.events('run.revision'), self.events('run.restored')), ([], []))
                 self.assertEqual(len(result['accepted_handoffs']), len(STAGES))
 
-    def test_warn_W24_a_doubt_of_a_model_that_became_no_driver_starts_a_repair_as_well(self):
+    def test_warn_W25_a_doubt_of_a_model_that_became_no_driver_starts_a_repair_as_well(self):
         script = Script([WRONG, RIGHT], ground=('needs_revision', 'completed'))
         script.emit = lambda worker: generic.emit(worker) if len(script.of('emit')) > 1 else None
         result = self.gauge_run(script)
@@ -459,7 +493,7 @@ class WarnedRuns:
 
     # When the run ends in the middle of a repair.
 
-    def test_warn_W25_a_run_whose_time_ends_in_a_repair_ends_with_the_driver_it_had_finished(self):
+    def test_warn_W26_a_run_whose_time_ends_in_a_repair_ends_with_the_driver_it_had_finished(self):
         for when, ending in (('between two stages', {('interpret', 2): lambda worker: self.time_passes()}),
                              ('in a stage', {('probe', 2): lambda worker: OUT_OF_TIME})):
             with self.subTest(ended=when):
@@ -467,7 +501,7 @@ class WarnedRuns:
                 result = self.gauge_run(script)
                 self.assert_ends_with_the_first_driver(result, WRONG, 'The run budget ended before the repair did')
 
-    def test_warn_W26_a_repair_that_was_stopped_goes_on_when_the_run_resumes(self):
+    def test_warn_W27_a_repair_that_was_stopped_goes_on_when_the_run_resumes(self):
         def service_ends(worker):
             raise SystemExit('The service ends')
         for stop, run, status in ((self.cancel, self.gauge_run, 'cancelled'),
@@ -480,7 +514,7 @@ class WarnedRuns:
                 self.assertEqual(self.launched_stages(script), [*STAGES, 'interpret', 'probe', *STAGES[2:]])
                 self.assertEqual(self.events('run.restored'), [])
 
-    def test_warn_W27_once_its_time_has_ended_it_resumes_to_the_driver_it_had_finished_without_worker_or_device(self):
+    def test_warn_W28_once_its_time_has_ended_it_resumes_to_the_driver_it_had_finished_without_worker_or_device(self):
         script = Script([WRONG, RIGHT], ground=('needs_revision', 'completed'), endings={('probe', 2): self.cancel})
         self.assertEqual(self.gauge_run(script)['status'], 'cancelled')
         self.time_passes()
@@ -489,7 +523,7 @@ class WarnedRuns:
         self.assert_ends_with_the_first_driver(result, WRONG, 'The run budget ended before the repair did')
         self.assertEqual(self.launched_stages(script), [*STAGES, 'interpret', 'probe'])
 
-    def test_warn_W28_a_resume_that_gives_it_more_time_goes_on_with_the_repair(self):
+    def test_warn_W29_a_resume_that_gives_it_more_time_goes_on_with_the_repair(self):
         script = Script([WRONG, RIGHT], ground=('needs_revision', 'completed'), endings={('probe', 2): self.cancel})
         self.gauge_run(script)
         self.time_passes()
@@ -497,7 +531,7 @@ class WarnedRuns:
         self.assertEqual((result['status'], self.driver(result)), ('completed', RIGHT), result['reason'])
         self.assertEqual(self.events('run.restored'), [])
 
-    def test_warn_W29_a_repair_that_leaves_an_effect_uncertain_stays_stopped_until_the_operator_answers(self):
+    def test_warn_W30_a_repair_that_leaves_an_effect_uncertain_stays_stopped_until_the_operator_answers(self):
         def uncertain(worker):
             with self.controller.store.db() as db:
                 db.execute('UPDATE runs SET uncertain=1')
@@ -514,7 +548,7 @@ class WarnedRuns:
         self.assert_ends_with_the_first_driver(self.resume_with({}), WRONG,
                                                'The run budget ended before the repair did')
 
-    def test_warn_W30_a_service_that_ends_right_after_the_finished_driver_was_put_back_leaves_only_the_verdict(self):
+    def test_warn_W31_a_service_that_ends_right_after_the_finished_driver_was_put_back_leaves_only_the_verdict(self):
         script = Script([RIGHT], ground=('needs_revision',))
         with patch.object(Controller, '_finalize', side_effect=SystemExit('The service ends')):
             result = self.run_through_a_restart(script)
@@ -523,7 +557,7 @@ class WarnedRuns:
             result = self.resume_with(self.work)
         self.assert_ends_with_the_first_driver(result, RIGHT, 'The repair handed back the same driver')
 
-    def test_warn_W31_a_clock_that_is_set_back_in_a_repair_does_not_change_which_driver_is_the_last(self):
+    def test_warn_W32_a_clock_that_is_set_back_in_a_repair_does_not_change_which_driver_is_the_last(self):
         back = {('interpret', 2): lambda worker: self.time_passes(-60)}
         script = Script([WRONG, RIGHT], ground=('needs_revision', 'completed'), endings=back)
         self.assertEqual(self.driver(self.gauge_run(script)), RIGHT)
@@ -532,7 +566,7 @@ class WarnedRuns:
 
     # What the workers of a repair are told.
 
-    def test_warn_W32_the_repairs_probe_and_ground_workers_are_asked_to_run_what_it_changed(self):
+    def test_warn_W33_the_repairs_probe_and_ground_workers_are_asked_to_run_what_it_changed(self):
         script = Script([WRONG, RIGHT], ground=('needs_revision', 'completed'))
         self.gauge_run(script)
         for stage in ('probe', 'ground'):
@@ -543,7 +577,7 @@ class WarnedRuns:
         self.assertNotIn(CLAIM, json.dumps(script.of('ground')[1].task))
         self.assertNotIn(CLAIM, json.dumps(script.of('reuse')[1].task))
 
-    def test_warn_W33_a_call_of_a_model_the_tester_wrote_itself_says_so_and_no_path_of_its_workspace_goes_on(self):
+    def test_warn_W34_a_call_of_a_model_the_tester_wrote_itself_says_so_and_no_path_of_its_workspace_goes_on(self):
         def doubting(worker):
             worker.write('mine/model.json', gauge(level=.01))
             worker.tool('interface_execute', model_dir=str(worker.workspace / 'mine'), operation='level')
@@ -558,7 +592,7 @@ class WarnedRuns:
         self.assertNotIn('assignment_id', entry)
         self.assertNotIn(script.of('ground')[0].workspace.name, script.given[1][self.FEEDBACK])
 
-    def test_warn_W34_the_newest_device_calls_that_fit_go_on_and_the_others_are_counted(self):
+    def test_warn_W35_the_newest_device_calls_that_fit_go_on_and_the_others_are_counted(self):
         script = Script([WRONG, RIGHT], ground=('needs_revision', 'completed'),
                         tested=(('level',) * 6 + ('status',), ('level',)))
         with patch.object(warning_repair, 'CALLS_SIZE', 2000):
@@ -568,7 +602,7 @@ class WarnedRuns:
         self.assertGreater(len(entry['calls']), 1)
         self.assertEqual(len(entry['calls']) + entry['calls_omitted'], 7)
 
-    def test_warn_W35_the_activity_of_the_run_says_what_the_warning_did(self):
+    def test_warn_W36_the_activity_of_the_run_says_what_the_warning_did(self):
         self.gauge_run(Script([RIGHT], ground=('needs_revision',)))
         lines = [dashboard._event_line(event)['message'] for event in self.events('run.revision', 'run.restored')]
         self.assertEqual(lines, [
@@ -599,7 +633,7 @@ class OnTheOperatorsBinding(WarnedRuns, RunCase):
                                            'inputs': {'firmware.bin': str(firmware)}, **params})
 
 
-    def test_warn_W36_a_run_without_a_device_starts_no_repair(self):
+    def test_warn_W37_a_run_without_a_device_starts_no_repair(self):
         # Nothing could bear a repair out.
         script = Script([WRONG], ground=('needs_revision',))
         result = self.gauge_run(script, binding=None)
@@ -630,13 +664,13 @@ class OnASuppliedDevice(WarnedRuns, supplied.ScriptedCase):
         [path] = [artifact['path'] for artifact in probe['artifacts'] if artifact['path'].endswith('capabilities.json')]
         return json.loads(Path(path).read_text(encoding='utf-8'))
 
-    def test_warn_W37_a_warning_can_be_about_the_mapping_alone(self):
+    def test_warn_W38_a_warning_can_be_about_the_mapping_alone(self):
         script = Script([RIGHT], ground=('needs_revision', 'completed'), mappings=(self.SWAPPED, supplied.MAPPING))
         result = self.gauge_run(script)
         self.assertEqual(self.launched_stages(script), [*STAGES, *STAGES[1:]], result['reason'])
         self.assertEqual((self.mapped(result), self.events('run.restored')), (supplied.MAPPING, []))
 
-    def test_warn_W38_the_worker_that_maps_a_repaired_model_starts_from_the_mapping_before_and_knows_the_warning(self):
+    def test_warn_W39_the_worker_that_maps_a_repaired_model_starts_from_the_mapping_before_and_knows_the_warning(self):
         script = Script([WRONG, RIGHT], ground=('needs_revision', 'completed'),
                         mappings=(self.SWAPPED, supplied.MAPPING))
         self.gauge_run(script)
@@ -650,7 +684,7 @@ class OnASuppliedDevice(WarnedRuns, supplied.ScriptedCase):
         self.assertNotIn('TESTER_WARNING.json', told[0])
         self.assertIn('TESTER_WARNING.json says why the driver is repaired', told[1])
 
-    def test_warn_W39_a_repaired_model_whose_mapping_no_longer_holds_does_not_replace_the_first(self):
+    def test_warn_W40_a_repaired_model_whose_mapping_no_longer_holds_does_not_replace_the_first(self):
         less = {**supplied.MAPPING, 'tasks': {'read_level': supplied.MAPPING['tasks']['read_level']}}
         script = Script([RIGHT, WRONG], ground=('needs_revision', 'completed'), mappings=(supplied.MAPPING, less))
         result = self.gauge_run(script)
@@ -658,7 +692,7 @@ class OnASuppliedDevice(WarnedRuns, supplied.ScriptedCase):
             result, RIGHT, 'The repaired driver did not pass capability_mapping, as the finished one did')
         self.assertEqual(self.launched_stages(script), [*STAGES, 'interpret', 'probe'])
 
-    def test_warn_W40_the_clients_verdict_is_about_the_driver_the_run_ends_with(self):
+    def test_warn_W41_the_clients_verdict_is_about_the_driver_the_run_ends_with(self):
         for script, last in ((Script([WRONG, RIGHT], reuse=('needs_revision', 'completed')), 1),
                              (Script([RIGHT, WRONG], reuse=('needs_revision',)), 0)):
             with self.subTest(ends_with=last):
@@ -676,7 +710,7 @@ class OnASuppliedDevice(WarnedRuns, supplied.ScriptedCase):
 
 class InTaskMode(unittest.TestCase):
 
-    def test_warn_W41_a_testers_doubt_goes_to_the_single_interpret_worker_and_the_notes_say_why(self):
+    def test_warn_W42_a_testers_doubt_goes_to_the_single_interpret_worker_and_the_notes_say_why(self):
         doubt = [{'source': 'tester', 'stage': 'ground', 'revision': 0, 'claim': {'summary': CLAIM}, 'calls': []}]
         ran = [{'stage': 'interpret', 'artifacts': [], 'notes': {'inline': {'configurator': {
             'interpretation': {'mode': 'tasks', 'record': '/a/record.json'}}}}}]

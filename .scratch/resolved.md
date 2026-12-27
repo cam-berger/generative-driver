@@ -449,11 +449,11 @@ both paths, and the configurator only takes the step it names. Tests `test_warn_
 Three faults stood in the way and are corrected with it:
 
 - After a repair a run went on with its latest revision, not with its best. A driver the run had finished now stays
-  until a repaired one earns its place (W6 to W21).
+  until a repaired one earns its place (W6 to W22).
 - The calls of fresh reuse were saved for the whole run under the request ids the worker chose, so the second fresh
   worker of a run could be given the first driver's reading (W1, W4). Fresh reuse ran once in a run before this.
 - The handoffs were read in the order of the clock. A clock set back in a repair made the driver before it the latest
-  (W31). They are read in the order they were written, as `docs/client-interface.md` says.
+  (W32). They are read in the order they were written, as `docs/client-interface.md` says.
 
 No model ran. Left open: how often an interpreter takes up a true warning and refuses a false one.
 

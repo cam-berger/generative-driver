@@ -397,11 +397,11 @@ Left open: `capabilities.bind_task` has no caller in the kit, only in tests.
 
 ### split-configurator
 
-[PR 71](https://github.com/cam-berger/generative-driver/pull/71), the second change the user chose on 2026-12-25 (see
-dead-code). `configurator.py` held 3,705 lines, and a reader of one rule about a run had to find it among all the
-others. The code is moved, not rewritten, and no run behaves differently. What is left in the file is the life of a run:
-its start, the loop over its stages, its stop and resume, and the requests of its clients. The rest stands in modules
-named for what they answer:
+[PR 71](https://github.com/cam-berger/generative-driver/pull/71), merged 2026-12-26 (`ac047c5`), the second change the
+user chose on 2026-12-25 (see dead-code). `configurator.py` held 3,705 lines, and a reader of one rule about a run had
+to find it among all the others. The code is moved, not rewritten, and no run behaves differently. What is left in the
+file is the life of a run: its start, the loop over its stages, its stop and resume, and the requests of its clients.
+The rest stands in modules named for what they answer:
 
 | Module | What a reader finds there |
 |---|---|
@@ -438,6 +438,24 @@ A test older than the split is corrected with it: in `tests/test_dashboard.py`,
 `test_reconnect_only_read_has_a_reply_deadline_without_retrying_the_owner` waited forever when a busy machine needed
 more than 50 ms to reach the owner, and so held the pull request's first run on Windows until its limit. It did not
 notice a client that asks twice either, and now does.
+
+### warning-repair
+
+[PR 72](https://github.com/cam-berger/generative-driver/pull/72). On 2026-12-26 the user asked that a warning of the
+last testing stage start a repair, and that the repair break no correct driver. The rule and the choices it leaves to
+the user are [ADR 0019](../docs/adr/0019-a-testers-warning-starts-a-repair.md). `warning_repair.py` holds the rule for
+both paths, and the configurator only takes the step it names. Tests `test_warn_*`.
+
+Three faults stood in the way and are corrected with it:
+
+- After a repair a run went on with its latest revision, not with its best. A driver the run had finished now stays
+  until a repaired one earns its place (W6 to W22).
+- The calls of fresh reuse were saved for the whole run under the request ids the worker chose, so the second fresh
+  worker of a run could be given the first driver's reading (W1, W4). Fresh reuse ran once in a run before this.
+- The handoffs were read in the order of the clock. A clock set back in a repair made the driver before it the latest
+  (W32). They are read in the order they were written, as `docs/client-interface.md` says.
+
+No model ran. Left open: how often an interpreter takes up a true warning and refuses a false one.
 
 ## Removed earlier
 

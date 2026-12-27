@@ -144,6 +144,14 @@ class DeviceAccess:
         if (effect != 'read' and effect not in grants) or (resets and 'reset' not in grants):
             raise ValueError('Operation or transport opening requires an effect grant the operator has not supplied')
 
+    @staticmethod
+    def _caller(run_id, assignment):
+        """The owner of a worker's invocations: its run or, in a repair, that revision of it. Workers choose their
+        request ids, and the fresh worker that tests a repaired driver does not know those of the worker that tested
+        the one before: an id both chose names two calls, not one whose reply was lost."""
+        revision = assignment.get('revision', 0)
+        return run_id + ':' + str(revision) if revision else run_id
+
     def _unstopped(self, owner_id, request_id):
         """What the dispatch record asks before it marks the dispatch of an invocation: refuse it while the
         configurator is stopping, and give it up without an error when its request was cancelled while it was queued."""
@@ -381,9 +389,10 @@ class DeviceAccess:
         if effect != 'read' and effect not in assignment['effects']:
             raise ValueError('Operation requires an effect grant the operator has not supplied')
         request_id = params.get('request_id')
-        request_payload, previous = self._invocation(run['id'], request_id, operation, arguments, run['uncertain'])
+        caller = self._caller(run['id'], assignment)
+        request_payload, previous = self._invocation(caller, request_id, operation, arguments, run['uncertain'])
         if previous is not None:
-            return previous
+            return {**previous, 'session_id': run['id']}
         channel = model['channel']
         self._effectful(effect, channel, assignment['effects'])
         binding = assignment.get('binding')
@@ -405,10 +414,11 @@ class DeviceAccess:
                  **({'device_session_id': (progress.get('device') or {}).get('session_id')} if spec.get('device') else {})}
         dispatch = self.owner.dispatch_record.begin(
             run['id'], kind='run', name=name, actor='worker', effects=[effect], stage=assignment['stage'],
-            assignment_id=assignment['id'], facts=facts, before_mark=self._unstopped(run['id'], request_id),
-            after_start=self._invocation_row(run['id'], request_id, request_payload))
+            assignment_id=assignment['id'], facts=facts, before_mark=self._unstopped(caller, request_id),
+            after_start=self._invocation_row(caller, request_id, request_payload))
         if dispatch is None:
-            return self._invocation(run['id'], request_id, operation, arguments, run['uncertain'])[1]
+            return {**self._invocation(caller, request_id, operation, arguments, run['uncertain'])[1],
+                    'session_id': run['id']}
         if marker is not None:
             marker.update(dispatched=dispatch)
         proof = {'schema': 'driver-mcp-call/1', 'tool_name': name,
@@ -430,7 +440,7 @@ class DeviceAccess:
         evidence = self.owner.dispatch_record.finish(
             run['id'], dispatch, result, kind='run', name=name, actor='worker', generated=True,
             undispatched=undispatched, stage=assignment['stage'], assignment_id=assignment['id'], facts=facts,
-            after_finish=self._saved_result(run['id'], request_id, dispatch, result))
+            after_finish=self._saved_result(caller, request_id, dispatch, result))
         return {**result, 'session_id': run['id'], 'request_id': request_id,
                 'dispatch_id': str(dispatch), 'evidence_id': str(evidence)}
 
@@ -514,7 +524,7 @@ class DeviceAccess:
         return self.status(params)
 
     def cancel_invocation(self, params, *, assignment=False):
-        owner_id = params['run_id'] if assignment else params['session_id']
+        owner_id = caller = params['run_id'] if assignment else params['session_id']
         request_id = params.get('request_id')
         if type(request_id) is not str or not 1 <= len(request_id) <= 128:
             raise ValueError('Cancellation requires a bounded request_id')
@@ -527,12 +537,13 @@ class DeviceAccess:
                         or run['cancelled'] or current['stage'] != run['stage']
                         or not json.loads(current['payload']).get('device_mcp')):
                     raise ValueError('Worker assignment is inactive or unknown')
+                caller = self._caller(owner_id, json.loads(current['payload']))
             elif db.execute('SELECT id FROM device_sessions WHERE id=?', (owner_id,)).fetchone() is None:
                 raise ValueError('Unknown device session')
             prior = db.execute('SELECT * FROM device_invocations WHERE session_id=? AND request_id=?',
-                (owner_id, request_id)).fetchone()
+                (caller, request_id)).fetchone()
             if prior and prior['result']:
-                return json.loads(prior['result'])
+                return {**json.loads(prior['result']), 'session_id': owner_id}
             result = {'schema': 'driver-result/1', 'operation': json.loads(prior['payload'])['operation'] if prior else None,
                 'ok': False, 'outputs': {}, 'warnings': [], 'session_id': owner_id, 'request_id': request_id,
                 'error': {'code': 'cancelled', 'fault': 'operator', 'message': 'Invocation cancelled; inspect its durable status before any new intent.'}}
@@ -542,7 +553,7 @@ class DeviceAccess:
                 pending = self.owner.dispatch_record.pending(owner_id, db)
                 result.update(dispatch_id=str(prior['dispatch_id']), uncertain_effect=any(
                     effect['dispatch_id'] == prior['dispatch_id'] for effect in pending))
-            db.execute('INSERT OR IGNORE INTO device_cancellations VALUES(?,?,?)', (owner_id, request_id, json.dumps(result)))
+            db.execute('INSERT OR IGNORE INTO device_cancellations VALUES(?,?,?)', (caller, request_id, json.dumps(result)))
             self.owner.store.event(owner_id, 'device.invocation_cancelled', {'request_id': request_id,
                 'assignment_id': params.get('assignment_id'), 'dispatch_id': str(prior['dispatch_id']) if prior else None}, db)
             return result

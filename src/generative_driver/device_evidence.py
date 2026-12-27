@@ -126,6 +126,34 @@ def _live_run(event, assignment):
             and result_of(event).get('evidence_kind', 'live') == 'live' and ran_assigned_model(event, assignment))
 
 
+def ran_assigned(event, assignment):
+    """Whether a tool ran what the assignment was given: its model (`ran_assigned_model`) or, in fresh reuse, its
+    package."""
+    sha = (event.get('argument_sha256') or {}).get('package_dir')
+    return (ran_assigned_model(event, assignment)
+            or sha is not None and sha in set((assignment.get('inputs') or {}).values()))
+
+
+def last_runs(events, assignment):
+    """{operation: whether it worked} for each operation that the live calls among `events` ran on the device through
+    the model or the package `assignment` was given, by its newest run. A run worked when it succeeded or the device
+    gave an answer the model's behaviour table predicts. One that a host or operator fault ended says nothing, and
+    neither does one refused before the device was contacted."""
+    runs = {}
+    for event in events:
+        result = result_of(event)
+        if (event.get('connected') is not True or result.get('evidence_kind', 'live') != 'live'
+                or not ran_assigned(event, assignment)):
+            continue
+        operation = next((run['operation'] for run in [result, *_listed(result.get('results'))]
+                          if run.get('operation')), None)
+        outcome = ('succeeded' if _table_reading(result)[0] == 'answer' else
+                   dispatch_outcome.read(event.get('name'), result).outcome)
+        if operation is not None and outcome in ('succeeded', 'failed'):
+            runs[operation] = outcome == 'succeeded'
+    return runs
+
+
 def _device_answers(events, assignment):
     """The rejections and silences of one assignment that the assigned model's behaviour table predicts: the
     device's answers, not differences from the model. Each is `{source, dispatch_id, operation, answer, rows}`, with

@@ -184,8 +184,9 @@ class Worker:
 
 class RunCase(unittest.TestCase):
     """In-process generic runs in a temporary folder. `script` maps a stage to `work(worker)`, which may return the
-    worker's report; a stage without one does nothing and reports completed. Each launch is kept in `self.launched`
-    as (request, the files of its workspace when it started)."""
+    worker's report, or the runtime's whole result (it names its `runtime`) of a worker that ended without one; a
+    stage without a `work` does nothing and reports completed. Each launch is kept in `self.launched` as (request, the
+    files of its workspace when it started)."""
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -201,6 +202,17 @@ class RunCase(unittest.TestCase):
         self.homes.append(controller.home)
         self.addCleanup(controller.close)
         self.controller = controller
+        return self.set_going('start', script, timeout, {'goal': 'Recover the interface from the acquired evidence',
+                                                         'executor_config': {'command': ['never-launched']}, **params})
+
+    def resume_with(self, script, *, timeout=TIMEOUT, **params):
+        """The result of that run, resumed with `params` and the scripted workers, once it stopped again."""
+        return self.set_going('resume', script, timeout, {**self.run, **params})
+
+    def set_going(self, method, script, timeout, params):
+        """The result of the run that `method` (`start` or `resume`) sets going with the scripted workers, once it
+        stopped."""
+        controller = self.controller
 
         def execute(request, config, cancel):
             worker = Worker(controller, request)
@@ -213,14 +225,15 @@ class RunCase(unittest.TestCase):
             except Exception as error:  # The test fails on it below, not on the run it stopped.
                 self.worker_errors.append((request.stage, error))
                 raise
+            if report and 'runtime' in report:
+                return report
             return {'runtime': 'codex', 'status': 'completed', 'reason': None, 'elapsed_seconds': 0, 'usage': None,
                     'report': report or {'status': 'completed', 'summary': 'scripted ' + request.stage,
                                          'artifacts': [], 'checks': [], 'unresolved': []}}
         with patch('generative_driver.configurator.execute', execute):
-            run = controller.call('start', {'goal': 'Recover the interface from the acquired evidence',
-                                            'executor_config': {'command': ['never-launched']}, **params})
-            self.run = run
-            result = self.stopped(controller, run, timeout)
+            run = controller.call(method, params)
+            self.run = {'run_id': run['run_id']}
+            result = self.stopped(controller, self.run, timeout)
         if self.worker_errors:
             stage, error = self.worker_errors[0]
             raise AssertionError('The scripted ' + stage + ' worker raised ' + repr(error)) from error

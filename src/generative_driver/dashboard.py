@@ -59,6 +59,8 @@ def _event_line(event):
         message = f"{stage}: {data.get('name', 'tool')} {outcome}"
     elif kind == 'run.revision':
         message = f"Repair {data.get('repairs', data.get('revision', 0))}: {data.get('reason', 'revision requested')}"
+    elif kind == 'run.restored':
+        message = f"Kept the driver finished before the repair: {data.get('reason', 'no reason recorded')}"
     elif kind == 'run.finalized':
         # The event holds no status. An evaluator's unscored grade never finalizes a run, so its grade with no verdict is an
         # unknown one; a generic run's self-evidence with none is unscored.

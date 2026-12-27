@@ -94,11 +94,11 @@ def reconcile(controller, run_id, spec, assignment, run_dir, progress):
     device a client supplies (a run on an operator's bound device has none to replace), is replaced, at any
     stage. A verified replacement is returned as `recovery` for the stage's handoff to commit, in one transaction
     with the new binding and session, the cleared uncertainty and any route its device diff takes. During emit or fresh
-    reuse the failed write is evidence about the frozen driver: the handoff advances and the driver is graded after the
-    run, never repaired. This never routes the run or clears uncertainty itself: until that commit the failed write
-    stays uncertain, and it is never re-executed. A provider that cannot be reached, a failed or cancelled replacement
-    and an unverified receipt are recorded as a failed recovery and stop for safety. The repair budget plays no part:
-    replacing the emulator is as safe with no repair left as with one."""
+    reuse the failed write is evidence about the frozen driver: the handoff advances, the write alone starts no repair,
+    and the driver is graded after the run. This never routes the run or clears uncertainty itself: until that commit
+    the failed write stays uncertain, and it is never re-executed. A provider that cannot be reached, a failed or
+    cancelled replacement and an unverified receipt are recorded as a failed recovery and stop for safety. The repair
+    budget plays no part: replacing the emulator is as safe with no repair left as with one."""
     with controller._lock:
         lock = controller._operations.setdefault(run_id, threading.RLock())
     with lock, controller._active_operation(run_id):

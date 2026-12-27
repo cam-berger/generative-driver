@@ -22,7 +22,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from . import analysis_index, supplementary_documents
+from . import analysis_index, supplementary_documents, warning_repair
 from .integrity import IntegrityError
 
 # The values of the `interpretation` start parameter; the first is the default.
@@ -61,6 +61,9 @@ def choose(spec, analysis, accepted):
                           + '), so the single worker interpreted.'], None
     if not spec.get('_revision'):
         return 'tasks', [], None
+    if warning_repair.from_testers(spec.get('_feedback')):
+        return 'single', ['A doubt of a tester names no operation to repair as a task, so the single worker '
+                          'interprets.'], None
     handoff = next((h for h in reversed(accepted) if h['stage'] == 'interpret'), None) or {}
     account = (((handoff.get('notes') or {}).get('inline') or {}).get('configurator') or {}).get('interpretation') or {}
     model = next((a['path'] for a in handoff.get('artifacts') or () if (Path(a['path']) / 'model.json').is_file()),

@@ -166,7 +166,13 @@ class RunStore:
             with self.db() as own:
                 return self.accepted(run_id, own)
         return [json.loads(row['payload']) for row in
-                db.execute('SELECT payload FROM handoffs WHERE run_id=? ORDER BY created', (run_id,))]
+                db.execute('SELECT payload FROM handoffs WHERE run_id=? ORDER BY rowid', (run_id,))]
+
+    def assignment(self, assignment_id):
+        """What the worker of one assignment was given, as it was recorded when the stage began."""
+        with self.db() as db:
+            row = db.execute('SELECT payload FROM assignments WHERE id=?', (assignment_id,)).fetchone()
+        return json.loads(row['payload'])
 
     def finished(self, run_id, assignment=None):
         """The configurator's tool.finished records of one assignment, or of the whole run without one, in order."""

@@ -24,7 +24,7 @@ from functools import partial
 from .setup import SUPPORTED_EXECUTORS
 from .agents import StageRequest, execute, reported_version
 from . import (debug_probe, device_evidence, dispatch_record, handoffs, run_status, service_log, stage_check,
-               stage_preparation, start_request, tool_process, verdict)
+               stage_preparation, start_request, tool_process, verdict, warning_repair)
 from .service_log import LOG_NAME, ServiceLog
 from .device_access import DeviceAccess, SafetyError, binding_identity, lease_key
 from .integrity import IntegrityError, digest
@@ -285,7 +285,7 @@ class Controller:
                 for table, key in (('reports', 'worker_reports'), ('handoffs', 'accepted_handoffs'), ('verdicts', 'evaluator_verdicts')):
                     # The final verdict is `equivalence`, apart from evaluator stage verdicts.
                     out[key] = [json.loads(r['payload']) for r in db.execute('SELECT payload FROM ' + table + ' WHERE run_id=?' +
-                                (" AND stage!='finalize'" if table == 'verdicts' else '') + ' ORDER BY created', (run_id,))]
+                                (" AND stage!='finalize'" if table == 'verdicts' else '') + ' ORDER BY rowid', (run_id,))]
                 recoveries = db.execute("SELECT payload FROM events WHERE run_id=? AND kind='emulator.recovered' ORDER BY seq",(run_id,)).fetchall()
                 out['emulator_recoveries'] = [json.loads(r['payload']) for r in recoveries]
                 out['emulator_recovery_count'] = len(recoveries)
@@ -362,6 +362,7 @@ class Controller:
                 saved_executor = json.loads(row['spec']).get('executor', 'codex')
                 if saved_executor not in SUPPORTED_EXECUTORS and self.store.progress(run_id)['next_stage'] in STAGES:
                     raise ValueError('The saved run uses an unsupported executor. Start a new run with Codex.')
+            self._end_spent_repair(run_id, params)
             self._resume_device(run_id)
             with self._lock:
                 row=self.store.row(run_id)
@@ -540,11 +541,8 @@ class Controller:
         try:
             row = self.store.row(run_id)
             spec = json.loads(row['spec'])
-            accepted = self.store.accepted(run_id)
             progress = self.store.progress(run_id)
-            revision = progress['revision']
-            # After reuse the queue is empty and next_stage is 'finalize' until the final verdict is recorded.
-            queue = list(STAGES[STAGES.index(progress['next_stage']):]) if progress['next_stage'] in STAGES else []
+            accepted, revision, queue = self._position(run_id, progress)
             completion = 'Fresh reuse accepted'
             while queue:
                 stage = running.stage = queue.pop(0)
@@ -552,6 +550,8 @@ class Controller:
                     return
                 remaining = row['created'] + spec['budget_seconds'] - time.time()
                 if remaining <= 0:
+                    if self._keep_finished(run_id, progress):
+                        break
                     self.store.state(run_id, 'blocked', 'Run exhausted its wall-clock budget',
                                      outcome_category='operator')
                     return
@@ -594,12 +594,11 @@ class Controller:
                         progress.update(revision=revision+1, next_stage='interpret', repairs=progress['repairs']+1, feedback=outcome.diff)
                     else:
                         progress['next_stage'] = queue[0] if queue else 'finalize'
-                    accepted.append(self._skip(run_id, stage, attempt, revision, run_dir, workspace.resolve(), progress,
-                                               prepared['skip'], checks=prepared.get('checks', ()), device_diff=diff, outcome=outcome))
-                    if outcome.kind == 'revise':
-                        revision, queue = progress['revision'], list(STAGES[1:])
-                    elif stage == STAGES[-1]:
+                    self._skip(run_id, stage, attempt, revision, run_dir, workspace.resolve(), progress,
+                               prepared['skip'], checks=prepared.get('checks', ()), device_diff=diff, outcome=outcome)
+                    if stage == STAGES[-1] and progress['revision'] == revision:
                         completion = prepared['skip']
+                    accepted, revision, queue = self._position(run_id, progress)
                     continue
                 workspace = Path(prepared.get('work_dir', workspace)).resolve()
                 workspace.mkdir(parents=True, exist_ok=True)
@@ -736,6 +735,10 @@ class Controller:
                     if outcome.kind == 'stop':
                         # A stop of the stage's own observation (integrity when bytes it observed changed) keeps its category.
                         abandon(outcome.reason)
+                        spent = (result.get('cause') == 'run_budget'
+                                 or time.time() >= row['created'] + spec['budget_seconds'])
+                        if spent and outcome.category == 'operator' and self._keep_finished(run_id, progress):
+                            break
                         self.store.state(run_id, result['status'] if _runtime_stop(result) else 'blocked',
                                          outcome.reason, stage, outcome_category=outcome.category)
                         return
@@ -760,8 +763,8 @@ class Controller:
                         progress.update(revision=revision+1,next_stage='interpret',repairs=progress['repairs']+1,feedback=outcome.diff)
                     else:
                         progress['next_stage'] = queue[0] if queue else 'finalize'
-                    handoff = self._accept(run_id, assignment, checked, run_dir, workspace, progress, notes,
-                                           revise=outcome.reason if outcome.kind == 'revise' else None, recovery=recovery)
+                    self._accept(run_id, assignment, checked, run_dir, workspace, progress, notes,
+                                 revise=outcome.reason if outcome.kind == 'revise' else None, recovery=recovery)
                     settled = True
                 except Exception as error:
                     if not recovery:
@@ -778,13 +781,11 @@ class Controller:
                 finally:
                     abandon('The stage ended before the emulator recovery committed')
                     operation_lock.release()
-                accepted.append(handoff)
-                if outcome.kind == 'revise':
-                    revision, queue = progress['revision'], list(STAGES[1:])
+                accepted, revision, queue = self._position(run_id, progress)
             if cancel.is_set():
                 return
             stage = running.stage = 'finalize'
-            final = self._finalize(run_id, spec, accepted)
+            final = self._finalize(run_id, spec, self.store.accepted(run_id))
             if final:
                 # Once recorded, the verdict completes the run even if a cancellation landed after it.
                 self.store.state(run_id, 'completed', _verdict_reason(final['equivalence']), from_verdict=True)
@@ -823,6 +824,40 @@ class Controller:
             finally:
                 with self._lock:
                     self._workers.pop(run_id, None)
+
+    def _position(self, run_id, progress):
+        """Where the run goes on by its `progress`: the handoffs it has accepted, its revision and the stages left. None
+        is left after reuse, while next_stage is 'finalize' until the final verdict is recorded."""
+        stage = progress['next_stage']
+        return (self.store.accepted(run_id), progress['revision'],
+                list(STAGES[STAGES.index(stage):]) if stage in STAGES else [])
+
+    def _keep_finished(self, run_id, progress):
+        """Whether a run whose budget ended can end with a driver all the same: one it had finished before the repair
+        it is in, which is put back, so that only the verdict is left. A run with an uncertain effect stays stopped."""
+        step = warning_repair.put_back(self.store.accepted(run_id), progress['revision'],
+                                       'The run budget ended before the repair did')
+        if step is None or progress['next_stage'] not in STAGES or self.store.row(run_id)['uncertain']:
+            return False
+        progress.update(step.progress)
+        with self.store.db() as db:
+            self._take(run_id, step, progress, db)
+        return True
+
+    def _end_spent_repair(self, run_id, params):
+        """A stopped run whose budget has ended keeps the driver it had finished before its repair, when a resume gives
+        it no more time: it then has only its verdict left, which needs neither time nor the device."""
+        with self._lock:
+            row = self.store.row(run_id)
+            if (params.get('budget_seconds') is not None or row['status'] not in ('blocked', 'failed', 'cancelled')
+                    or run_id in self._workers or run_id in self._inflight
+                    or time.time() < row['created'] + json.loads(row['spec'])['budget_seconds']):
+                return
+            try:
+                progress = self.store.progress(run_id)
+            except ValueError:
+                return  # The resume gives the reason.
+            self._keep_finished(run_id, progress)
 
     def _finalize(self, run_id, spec, accepted):
         """Record the run's one final verdict after reuse, as `<run_id>:final`, and end the queue in the same
@@ -1081,7 +1116,8 @@ class Controller:
 
     def _accept(self, run_id, assignment, checked, run_dir, workspace, progress, notes=None, *, revise=None, recovery=None):
         """Accept what the stage observed, even nothing, with hashed notes. A revise (its reason) commits the
-        new revision, the route to interpret and the run.revision event in the same transaction. A verified emulator
+        new revision, the route to interpret and the run.revision event in the same transaction, and so does a repair
+        that a tester's doubt starts or a finished driver that is put back (`warning_repair`). A verified emulator
         `recovery` of the supplied device commits there too: the run's device becomes the replacement (its session,
         binding and receipt), the lease moves from the stopped emulator's binding to the replacement's, and the
         outstanding effect it replaced is cleared."""
@@ -1120,6 +1156,10 @@ class Controller:
             receipt = recovery['receipt']
             saved = {**progress, 'device': {'session_id': receipt['new_session_id'], 'binding': receipt['binding'],
                                             'receipts': [*progress['device'].get('receipts', []), receipt]}}
+        step = (warning_repair.Step(revise, {}) if revise else
+                warning_repair.next_step(self.store, run_id, [*self.store.accepted(run_id), handoff], progress))
+        if step:
+            saved = {**saved, **step.progress}
         with self.store.db() as db:
             active = db.execute('SELECT state FROM assignments WHERE id=? AND run_id=?', (assignment['id'],run_id)).fetchone()
             prior = db.execute('SELECT payload FROM handoffs WHERE run_id=? AND stage=?', (run_id,assignment['stage'])).fetchall()
@@ -1139,18 +1179,28 @@ class Controller:
             db.execute('INSERT INTO handoffs VALUES(?,?,?,?,?)',
                        (assignment['id'],run_id,assignment['stage'],json_text(handoff),time.time()))
             db.execute('UPDATE assignments SET state=? WHERE id=?', ('accepted', assignment['id']))
-            if revise:
-                db.execute("UPDATE assignments SET state='superseded' WHERE run_id=? AND state='active'",(run_id,))
-                db.execute('UPDATE runs SET stage=? WHERE id=?',(progress['next_stage'],run_id))
             db.execute('INSERT OR REPLACE INTO progress VALUES(?,?)',(run_id,json_text(saved)))
             self.store.event(run_id, 'stage.accepted', handoff, db)
             if recovery:
                 self.store.event(run_id, 'emulator.recovered', {**recovery, 'revision': progress['revision'],
                                                                 'repairs': progress['repairs']}, db)
-            if revise:
-                self.store.event(run_id,'run.revision', {**saved,'reason':revise},db)
+            if step:
+                self._take(run_id, step, saved, db)
         progress.update(saved)
         return handoff
+
+    def _take(self, run_id, step, saved, db):
+        """Commit with the caller's transaction a step out of the order of the stages (`warning_repair.Step`), after
+        which the run's progress is `saved`: back to interpretation for a repair, or to where the run was after the
+        fresh reuse of a finished driver, whose handoffs become its latest."""
+        db.execute("UPDATE assignments SET state='superseded' WHERE run_id=? AND state='active'", (run_id,))
+        db.execute('UPDATE runs SET stage=? WHERE id=?', (STAGES[-1] if step.restored else saved['next_stage'], run_id))
+        for handoff in step.restored:
+            db.execute('INSERT INTO handoffs VALUES(?,?,?,?,?)',
+                       (uuid.uuid4().hex, run_id, handoff['stage'], json_text(handoff), time.time()))
+        db.execute('INSERT OR REPLACE INTO progress VALUES(?,?)', (run_id, json_text(saved)))
+        self.store.event(run_id, 'run.restored' if step.restored else 'run.revision',
+                         {**saved, 'reason': step.reason}, db)
 
     def _skip(self, run_id, stage, attempt, revision, run_dir, workspace, progress, reason, *, checks=(), device_diff=None,
               outcome=None):

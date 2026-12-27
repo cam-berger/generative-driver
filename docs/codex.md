@@ -80,7 +80,7 @@ Interpretation runs as one worker unless the run starts with `interpretation` se
 {"goal": "...", "ghidra_home": "/absolute/path/to/ghidra", "java_home": "/absolute/path/to/jdk", "interpretation": "tasks"}
 ```
 
-A task-mode attempt is an inventory of the firmware's commands, one fresh worker per command, and a cross-check of the model the configurator assembles from their pieces. A repair re-runs only the commands the device contradicted. The mode needs the analysis; without it, or when an inventory or the identity command's piece is unusable, the attempt runs the single worker and its notes say so. While a task runs, `driver_status` names it in `worker.task`.
+A task-mode attempt is an inventory of the firmware's commands, one fresh worker per command, and a cross-check of the model the configurator assembles from their pieces. A repair re-runs only the commands the device contradicted; a repair that a tester's warning starts names no command, so the single worker does it. The mode needs the analysis; without it, or when an inventory or the identity command's piece is unusable, the attempt runs the single worker and its notes say so. While a task runs, `driver_status` names it in `worker.task`.
 
 Task mode is unmeasured: whether it costs fewer tokens or makes better drivers than the single worker is a hypothesis until model runs compare them. Each task's token use is recorded for that comparison, in its `task.finished` event and in a `reports` row of its own under the stage's assignment. A run on a supplied device gets no kit analysis and no task mode.
 

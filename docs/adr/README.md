@@ -26,12 +26,14 @@ noticed and left open is in [the open notes](../../.scratch/open-notes/noticed.m
 | [0016](0016-the-verdict-says-what-was-tested.md) | The configurator's `equivalent: true` needs ledger coverage; every verdict reports coverage | Proposed |
 | [0017](0017-a-standard-protocol-is-a-runtime-profile.md) | A published protocol is a runtime profile (`modbus-rtu/1` first); the package carries the register map's dictionary | Proposed |
 | [0018](0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md) | A receive rule denotes a self-delimiting reply language (`interface-model/9`) | Accepted |
+| [0019](0019-a-testers-warning-starts-a-repair.md) | A ground or fresh reuse worker's warning starts a repair, and the finished driver stays until a better one replaces it | Proposed, built |
 
 ## Waiting for the owner
 
 Each Proposed record gives a recommended option and its alternative. Nothing marked `needs-triage` should start
 before the record it names under `Blocked by:` is accepted. ADR 0017 amends ADRs 0013 to 0016 where it says so;
-`interface-model-8` ticket 01 can start when either ADR 0015 or ADR 0017 is accepted.
+`interface-model-8` ticket 01 can start when either ADR 0015 or ADR 0017 is accepted. ADR 0019 is built, and its pull
+request waits for the same decision.
 
 Two smaller decisions are tickets: how an emulated I2C or SPI bus reaches the runtime
 ([supplied-transports 03](supplied-transports-03-decide-how-an-emulated-bus-reaches-the-runtime.md), recommended: a

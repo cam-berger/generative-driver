@@ -17,6 +17,7 @@ from ..device_client import offers_readings
 from ..device_evidence import absent_model
 from ..emitted_package import emit_check_failure, observed_packages, packaged_record, verified_by
 from ..integrity import IntegrityError, digest
+from ..warning_repair import MEANING, finished, from_testers
 
 # The behaviour table an interpretation hands on beside its model (`interface_runtime.behaviour`).
 BEHAVIOUR = 'behaviour.json'
@@ -179,6 +180,28 @@ def _candidate_files(accepted, model_sha=None):
     return files
 
 
+def _mapped_before(ws, accepted, options):
+    """What the worker that maps the model of a repair gets of the driver the run had finished before it: the files,
+    which are that driver's capability mapping and what its testers doubt, and how to use them. Nothing in any other
+    probe."""
+    first, files, guidance = finished(accepted or [], options.get('revision', 0)), [], ''
+    if first is None:
+        return files, guidance
+    found = _artifact(first['probe'], 'capabilities.json')
+    if found is not None:
+        files.append(ws/'previous-capabilities.json')
+        files[-1].write_bytes(_verified(found, 'probe'))
+        guidance += (' previous-capabilities.json maps the tasks onto the driver this run finished before the repair. '
+                     'Start from it and change a task only where the model or the device calls for it. Run each '
+                     'operation whose mapping you change at least once.')
+    if from_testers(options.get('feedback')):
+        files.append(ws/'TESTER_WARNING.json')
+        _write(files[-1], options['feedback'])
+        guidance += (' TESTER_WARNING.json says why the driver is repaired. ' + MEANING +
+                     ' The fault can lie in the mapping.')
+    return [str(path) for path in files], guidance
+
+
 def adapt(run_dir, ws, accepted, options):
     """Probe's model: the latest interpreted model, hash-verified and wired to the supplied device's binding in
     `ws/model`, which the run state records; {'binding'} of the supplied device, or a stop for the operator without one.
@@ -245,6 +268,7 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         from .candidate_context import task_contract
         _write(ws/'TASKS.json', task_contract(mission, options.get('configured_effects', [])))
         guidance.append(str(ws/'TASKS.json'))
+        before, using_them = _mapped_before(ws, accepted, options)
         objective = ('Test the supplied immutable model over the emulator binding. Write capabilities.json with '
             'schema capabilities/2 and tasks ' + ', '.join(_required_tasks(mission)) + '. '
             'Each task declares operation, constants, inputs and outputs. Map every requested input and output '
@@ -258,9 +282,9 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
             'when incomplete; report needs_revision and the observed discrepancy if the immutable model needs repair. '
             'Do not invent unsupported units or change the model here. Your observed probe records, capabilities.json and '
             'notes are handed on; where the model fails on the device, that difference goes back to interpretation. '
-            + TESTING)
+            + TESTING + using_them)
         return _development_conditions({'objective': objective,
-                'inputs': [str(ws/'model'), *guidance],
+                'inputs': [str(ws/'model'), *guidance, *before],
                 'context': {'model_dir': str(ws/'model'), 'capabilities_output': str(ws/'capabilities.json')},
                 'allowed_tools': ['interface_describe', 'interface_execute', 'probe_run', 'probe_diff',
                                   'behaviour_status'],

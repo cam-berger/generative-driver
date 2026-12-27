@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ._files import write_json as _write
 from ..device_answers import ANSWERED, REPAIRING
+from ..warning_repair import CHECKING, MEANING, from_testers
 
 
 def _state(run_dir):
@@ -74,7 +75,8 @@ def remember(run_dir, stage, files, report=None, workspace=None):
 
 
 def repair_sources(run_dir, workspace, feedback, *, readings=True, answers=()):
-    """Reverify this run's saved evidence before interpretation seals its copy; `feedback` is the device diff.
+    """Reverify this run's saved evidence before interpretation seals its copy; `feedback` is the device diff, or what
+    the testers of a finished driver doubt.
     `readings` says whether the device offers instrument readings, of which the journals then hold some. `answers`
     are the rejections and silences the behaviour table predicted in the revision under repair, given as context."""
     _, state = _state(run_dir)
@@ -95,17 +97,21 @@ def repair_sources(run_dir, workspace, feedback, *, readings=True, answers=()):
             sources[relative] = str(copied)
             files[name] = relative
         history.append({'revision': entry['revision'], 'stage': entry['stage'], 'files': files})
+    doubted = from_testers(feedback)
+    what = ('DEFECTS.json holds what the testers of the latest candidate doubt. ' + MEANING if doubted else
+            'DEFECTS.json is what the device did that the previous candidate did not predict, '
+            'from the configurator\'s own record of the device connection it supplied, and defects its own '
+            'validation of the candidate and check of its behaviour table found: device evidence, not a grade.')
     context = Path(workspace)/'REPAIR_CONTEXT.json'
     _write(context, {'schema': 'candidate-repair-context/1', 'mode': 'repair',
         'task_contract': 'TASKS.json', 'feedback': 'DEFECTS.json', 'history': history,
         **({'device_answers': list(answers)} if answers else {}),
-        'evidence_policy': 'DEFECTS.json is what the device did that the previous candidate did not predict, '
-            'from the configurator\'s own record of the device connection it supplied, and defects its own '
-            'validation of the candidate and check of its behaviour table found: device evidence, not a grade. The history holds this run\'s '
+        'evidence_policy': what + ' The history holds this run\'s '
             'previous candidates with their probe records and live journals'
             + ('; instrument readings in those journals are readings of the emulated device, device evidence like any '
                'other' if readings else '')
-            + '. Use them to correct the latest candidate. ' + REPAIRING + ' ' + (ANSWERED + ' ' if answers else '')
+            + '. ' + (CHECKING if doubted else 'Use them to correct the latest candidate.') + ' ' + REPAIRING + ' '
+            + (ANSWERED + ' ' if answers else '')
             + 'Worker reports are claims; compare them '
             'with the observed '
             'records. Do not access other '

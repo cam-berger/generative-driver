@@ -1,4 +1,4 @@
-# Client interface, version 6
+# Client interface, version 7
 
 A client that brings its own device, firmware and mission asks five things of the tool: start a run on a device it supplies, replace that device, post one final verdict, read the run's records and its frozen driver, and stop or seal a run. This page says what the client sends, what it gets back and when the tool refuses. The module `generative_driver.client_interface` holds the same in code, and its `VERSION` is the number in the title.
 
@@ -19,6 +19,7 @@ A supplied device is one the client owns: the client starts it before the run an
 | `evaluation_token_sha256` | The SHA-256, as 64 lowercase hex characters, of the UTF-8 bytes of a token the client keeps to itself. The token later proves who may replace the device and post the verdict. |
 | `effects` | The effects the client grants the run: any of `read`, `write`, `actuate` and `reset`. Without it, `read` alone. |
 | `budget_seconds` | The run's time budget: positive, at most seven days. Without it, three hours. |
+| `max_revisions` | How many times the run may go back to interpretation for a repair, a whole number. Without it, 2. With 0 there is no repair. |
 | `executor` | The worker runtime, `codex` or `replay`. Without it, `codex`. |
 | `executor_config` | Settings of that runtime for this run. On a supplied run it is the whole configuration, and without it the run has what the operator configured. |
 | `request_id` | Text of the client's choice. A `start` repeated with the same `request_id` and the same inputs starts nothing and finds the same run, and `status` finds the run by it. |
@@ -60,7 +61,7 @@ The reply is `{"ok": true, "run_id": ..., "duplicate": false}`, or `duplicate` t
 
 `start` is refused without a `goal`, for a budget, an effect or an executor outside the values above, for a `request_id` already used with other inputs, for a descriptor, a firmware or a mission with a fault, for a device that runs another firmware than the one supplied, for a token hash that is missing or of another form, for a `client_record` that is no JSON object or is too large, and for a `binding` that another run or session still holds. The service holds no password, and refuses a request with a key that names one. It knows no case: a `start` with `case`, `case_options`, `case_pin`, `admission` or `public_inputs` is refused.
 
-`resume` with `run_id` continues a run that stopped before it was complete (`blocked`, `failed` or `cancelled`) and answers with its status. It is refused while a worker of the run is still stopping, while an effect is uncertain, and once the budget is spent, unless `budget_seconds` with a `budget_reason` raises it. A stage resumes only on a device whose `status` answers healthy, with the session and binding the run recorded. Otherwise the resume is refused, and the run stays stopped until that device answers so again or `attach_device` records a new one.
+`resume` with `run_id` continues a run that stopped before it was complete (`blocked`, `failed` or `cancelled`) and answers with its status. It is refused while a worker of the run is still stopping, while an effect is uncertain, and once the budget is spent, unless `budget_seconds` with a `budget_reason` raises it. A run whose time ended in the repair of a driver it had finished is not refused: without more time it completes with that driver. A stage resumes only on a device whose `status` answers healthy, with the session and binding the run recorded. Otherwise the resume is refused, and the run stays stopped until that device answers so again or `attach_device` records a new one.
 
 `ping` takes nothing. Its `ok` is true when the service runs the same code as the client. `ping` answers with `pid`, the process id of the service, by which a client sees that another service process answers.
 
@@ -133,6 +134,10 @@ driver = frozen_driver(result['accepted_handoffs'])  # {'path': ..., 'sha256': .
 
 `path` is where the service keeps the driver. The client reads the files there, on the same machine. `sha256` is `generative_driver.integrity.digest` of that path.
 
+A run can finish more than one driver. When the worker that tests the model in `ground`, or the one that tests the driver in `reuse`, reports `needs_revision`, the run first finishes its driver and then repairs it, while `max_revisions` leaves it a repair. A `run.revision` event gives the reason. The records then hold a handoff of each stage for each `revision`, and more than one `emit` handoff can have a driver. The repaired driver replaces the finished one only when it earns that ([ADR 0019](adr/0019-a-testers-warning-starts-a-repair.md)). Otherwise a `run.restored` event gives the reason, and the handoffs of the finished driver are written once more as the latest, each with the time as `restored_at`. Once the run is `completed`, the latest handoff of each stage is therefore one of the frozen driver, and `frozen_driver` gives that driver.
+
+The first driver is the one the run would have ended with had no tester doubted it. A client that grades both, outside the run, sees what the repair did. Only the verdict on the frozen driver can be posted.
+
 Once the stages are done, `progress` also holds `own_verdict`, what the tool itself says of the driver: `{equivalent, basis, diff}`. The rule is the one that ends a run without a supplied device, so `basis` is `self-evidence`. It is a claim of the tool and never the run's verdict: `equivalence` stays null until the client posts one, and posting neither reads nor changes the claim. A client that grades its runs can count how often the claim was wrong.
 
 - `equivalent` is true when the driver passed the tool's check and its probe record is one the tool itself made with the device, of an operation beyond the identity. It does not show that a value means what its name says: a driver that reads one quantity under the name of another passes too.
@@ -182,7 +187,7 @@ The service keeps its records in its home. The home is the folder `default_home(
 
 A `payload` is JSON text. The rows are what `events` and `result` are made from. The rows of `handoffs` are read in the order they were written, which is SQLite's own `rowid`. The final verdict of a run is the row of `verdicts` whose `id` is the id of the run followed by `:final`.
 
-`runs/<run id>/` in the home is the run's folder, and a client may read every file in it. `supplied/package-events.jsonl` there holds one JSON object on a line for each call a worker made on the driver package, with `actor`, `stage`, `operation`, `revision`, `attempt_id`, `assignment_id`, `package_sha256`, `parameters`, `result` and `mcp`. Every line has `mcp`, the configurator's record that the call came through the server of the package. A line has `observation` and `before_observation` when the device offers readings. Every file named `_agent_events.jsonl` under the run's folder is the transcript of one worker. An interpret worker works in a temporary workspace outside the run's folder, which its `stage.assigned` event names as `workspace`.
+`runs/<run id>/` in the home is the run's folder, and a client may read every file in it. `supplied/package-events.jsonl` there holds one JSON object on a line for each call a worker made on the driver package, with `actor`, `stage`, `operation`, `revision`, `attempt_id`, `assignment_id`, `package_sha256`, `parameters`, `result` and `mcp`. Every line has `mcp`, the configurator's record that the call came through the server of the package. When a run finished more than one driver, the lines of the frozen one are those with its hash as `package_sha256`. A line has `observation` and `before_observation` when the device offers readings. Every file named `_agent_events.jsonl` under the run's folder is the transcript of one worker. An interpret worker works in a temporary workspace outside the run's folder, which its `stage.assigned` event names as `workspace`.
 
 The service makes these folders directly in a run's folder: `supplied`, `work`, `accepted`, `checks`, `preparation`, `tool-calls`, `snapshots`, `replay-candidate`, `kit-analysis`, `interpret-tasks` and `device-first`. A client may add files and folders of its own directly in a run's folder under other names, and the service never changes or removes them.
 

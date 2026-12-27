@@ -6,7 +6,7 @@
 | Runtime / provider / model | Worker application, AI service and selected model; record separately. |
 | Stage / assignment | Acquire, interpret, probe, ground, emit or reuse; one active worker with bounded inputs/tools/effects. |
 | Handoff | Immutable artifacts and hashed notes: worker checks, truth-free configurator checks and open questions. Empty stages still hand off. |
-| Worker report | A claim, never a reason by itself to stop a run. |
+| Worker report | A claim, never a reason by itself to stop a run. A tester's `needs_revision` starts a repair and decides nothing else. |
 | Scripted worker | A program the kit ships that the configurator launches in place of the Codex CLI, doing a stage's work by a fixed script with no model. Its runs show the kit's machinery works, never a model's ability. |
 | Stand-in device | A fictional line-protocol device served on a localhost TCP port for one smoke. Its exchanges are not physical evidence. |
 | Supplied device | A device that a client of the [client interface](docs/client-interface.md) owns, starts and stops, and describes to the service. A run on one ends `completed` and waits for the one verdict that client posts. |
@@ -30,10 +30,10 @@
 | Application MCP layer | Separately authored tools composing public managed-driver operations through the supported SDK. |
 | Semantic uncertainty | Missing or weakly supported operation or field meaning; retained as a scoped warning. |
 | Package | What a run emits for a device: its interface models (one for each controller), the MCP tools rendered from them with an entry for an MCP client, documentation, evidence and an integrity manifest. Data only; the installed tool runs it. |
-| Ground / fresh reuse | Test meanings against the device / new agent uses only package and objective. Reuse is the final stage. |
+| Ground / fresh reuse | Test meanings against the device / new agent uses only package and objective. Reuse is the final stage. Their workers are the run's testers. |
 | Instrument observation | Device-state readings visible to workers, never grades. |
 | Public mission | Required task meanings, inputs, output units and the objective for fresh reuse. |
 
 Functional compatibility compares required outputs/effects, not source code. Hashes prove identity/integrity, not physical truth or access control. Keep passwords and answers out of worker inputs; the configurator holds neither.
 
-Only safety, integrity, operator and host stops end runs. Model/device differences drive bounded interpretation repair. A model an interpretation worker did not leave is a model difference. Operator stops need configuration; host stops need environment repair. After repair budget is spent, continue with the best revision.
+Only safety, integrity, operator and host stops end runs. Model/device differences drive bounded interpretation repair, and so does a tester's warning once the driver is finished. A model an interpretation worker did not leave is a model difference. Operator stops need configuration; host stops need environment repair. After the repair budget is spent, continue with the latest revision. A finished driver is replaced only by a repaired one that earns it on the device and with its testers.

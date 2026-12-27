@@ -536,9 +536,10 @@ class ScriptedCase(ScriptedRunCase):
         """What the scripted workers of `stage` saw and did, in order."""
         return [worker for worker in self.seen if worker.stage == stage]
 
-    def run_with(self, script, **params):
-        """As the parent's, and keeps each launched worker in `self.seen`."""
-        self.seen = []
+    def set_going(self, method, script, timeout, params):
+        """As the parent's, and keeps each launched worker of the run in `self.seen`."""
+        if method == 'start':
+            self.seen = []
 
         def keeping(work):
             def kept(worker):
@@ -549,7 +550,7 @@ class ScriptedCase(ScriptedRunCase):
                 return work(worker) if work else None
             return kept
         stages = ('acquire', 'interpret', 'probe', 'ground', 'emit', 'reuse')
-        return super().run_with({stage: keeping(script.get(stage)) for stage in stages}, **params)
+        return super().set_going(method, {stage: keeping(script.get(stage)) for stage in stages}, timeout, params)
 
     def run_dir(self):
         return self.controller.home / 'runs' / self.run['run_id']

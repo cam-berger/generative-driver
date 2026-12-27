@@ -19,12 +19,12 @@ transports and made-up devices, and name no benchmark device, command word or ta
 A run with firmware and a mission but no device emits nothing.
 
 - On a run without a supplied device, probe, ground and reuse return an operator stop: "This stage needs the supplied
-  device, and this run has none" (`src/generative_driver/supplied/stages.py:157`, `:216`, `:273`, `:510`).
+  device, and this run has none" (`src/generative_driver/supplied/stages.py:235`, `:297`, `:346`, `:591`).
   `docs/design.md` (amendment of 2026-10-07) lists "a missing binding" among operator stops.
 - A package needs a successful probe record: `emit_package` (`src/generative_driver/_toolchain/interface.py:231`),
   `check_probe` (`src/interface_runtime/evidence.py:264`, kinds `live` and `replay` only), the manifest
   (`src/interface_runtime/package.py:89`) and both emit preparations (`stage_preparation.py` `_emit_inputs`,
-  `supplied/stages.py:254`: "emit_package needs one, so report what is missing").
+  `supplied/stages.py:329`: "emit_package needs one, so report what is missing").
 
 ## Behaviour
 

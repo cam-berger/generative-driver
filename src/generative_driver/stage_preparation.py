@@ -12,7 +12,7 @@ import shutil
 import tempfile
 import time
 
-from . import debug_probe, device_answers, device_evidence, handoffs, start_request, tool_process
+from . import debug_probe, device_answers, device_evidence, handoffs, start_request, tool_process, warning_repair
 from .device_access import SafetyError
 from .emitted_package import packaged_record, packages_of
 from .integrity import IntegrityError, digest
@@ -47,6 +47,10 @@ def prepare(store, kit, spec, stage, run_dir, workspace, accepted):
     context; or `skip`, with the reason no worker runs, or `blocked`, with what the operator must supply first. `spec`
     is the run's, with what the run loop added for the stage, and `accepted` are the handoffs before it."""
     start_request.verify_firmware(spec)
+    if stage in ('interpret', 'probe'):
+        # The stages a repair's feedback reaches: a tester's claim goes there beside the record of its device calls.
+        spec = {**spec, '_feedback': warning_repair.with_calls(store, run_dir.name, spec.get('_feedback'))}
+    changed = warning_repair.changed_operations(spec, accepted) if stage in ('probe', 'ground') else None
     if spec.get('device'):
         from .supplied.stages import prepare_stage, stage_options
         prepared = prepare_stage(stage, run_dir, workspace, accepted, stage_options(spec),
@@ -62,7 +66,8 @@ def prepare(store, kit, spec, stage, run_dir, workspace, accepted):
         # reuse never receives notes.
         prior = handoffs.prior_notes(accepted, spec.get('_revision', 0)) if stage != 'reuse' else []
         if prior and not prepared.get('skip') and 'prompt' not in prepared:
-            prepared = {**prepared, 'context': {**(prepared.get('context') or {}), 'prior_notes': prior}}
+            prepared = {**prepared, 'context': {**(prepared.get('context') or {}), 'prior_notes': prior,
+                                                **({'changed_operations': changed} if changed else {})}}
         return _generated_reuse(prepared) if stage == 'reuse' else prepared
     if stage == 'interpret':
         # Interpretation that cannot start hands off empty with the reason; it never stops the run.
@@ -139,6 +144,7 @@ def prepare(store, kit, spec, stage, run_dir, workspace, accepted):
             inputs['previous-model'] = previous
         defects = spec.get('_feedback') if spec.get('_revision') else None
         answered = device_answers.listed(accepted, spec.get('_revision', 0) - 1) if defects else []
+        doubted = warning_repair.from_testers(defects)
         tool_run = run_dir / 'preparation' / workspace.name
         if previous or defects:
             # Say what each repair input is, so the agent starts from the prior candidate, and that every repair
@@ -149,7 +155,8 @@ def prepare(store, kit, spec, stage, run_dir, workspace, accepted):
             context.parent.mkdir(parents=True, exist_ok=True)
             context.write_text(json.dumps({'schema': 'device-repair-context/1', 'mode': 'repair',
                 **({'previous_candidate': 'previous-model/'} if previous else {}),
-                **({'feedback': 'defects.json', 'feedback_meaning': 'What the previous candidate got wrong, from '
+                **({'feedback': 'defects.json', 'feedback_meaning': warning_repair.MEANING} if doubted else
+                   {'feedback': 'defects.json', 'feedback_meaning': 'What the previous candidate got wrong, from '
                     'the configurator\'s own record: what the device did that the candidate did not predict, in '
                     'tool results it observed through its own connection, and, in entries with source '
                     'model_contract, defects the configurator\'s own validation found in the candidate (for an '
@@ -159,8 +166,10 @@ def prepare(store, kit, spec, stage, run_dir, workspace, accepted):
                 **({'device_answers': answered, 'device_answers_meaning': device_answers.ANSWERED}
                    if answered else {}),
                 'sealed_inputs': sealed,
-                'instructions': ('Start from previous-model/ and change what the evidence contradicts. ' if previous else
-                                 'Change what the evidence contradicts. ') + device_answers.REPAIRING + ' ' +
+                'instructions': ('Start from previous-model/. ' + warning_repair.CHECKING + ' ' if doubted else
+                                 'Start from previous-model/ and change what the evidence contradicts. '
+                                 if previous else 'Change what the evidence contradicts. ') +
+                                device_answers.REPAIRING + ' ' +
                                 (device_answers.ANSWERED + ' ' if answered else '') +
                                 ', '.join(sealed[:-1]) + ' and ' + sealed[-1] + ' are sealed inputs, like every file '
                                 'supplied in this workspace: read them and leave them unchanged; changing any sealed '
@@ -237,6 +246,8 @@ def prepare(store, kit, spec, stage, run_dir, workspace, accepted):
                                 'reads it as a supplementary document.')
     if stage in ('probe', 'ground'):
         context['behaviour'] = device_answers.TESTING
+    if changed:
+        context['changed_operations'] = changed
     if spec.get('binding') and stage == 'acquire':
         context['serial'] = ('Listen first with acquire_serial_listen. If it reports unsolicited output the device '
                              'resets on open, and every later connection needs the operator reset grant. '

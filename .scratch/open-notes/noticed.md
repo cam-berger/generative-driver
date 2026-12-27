@@ -16,10 +16,7 @@ and `.scratch/test-noise/`.
   `autostart` and `read_timeout` of `call` (`src/generative_driver/client.py:339`) nor `GENERATIVE_DRIVER_HOME`, which
   `default_home()` reads (`client.py:205`). Its list of replies without `error` leaves out the one `call` gives with
   `autostart=False` when the service is not reachable (`client.py:373`). (untangle, kit-fixes)
-- `docs/client-interface.md:175`: the rows of `handoffs` are said to be read in `rowid` order. The service reads them
-  `ORDER BY created` (`run_store.py:169` and `configurator.py:288`), and the two orders differ if the clock steps back.
-  (untangle)
-- `docs/client-interface.md:181`: "saved candidates" of the replay executor are named but never defined. (untangle)
+- `docs/client-interface.md:194`: "saved candidates" of the replay executor are named but never defined. (untangle)
 - `docs/codex.md:8`: the guide tells the user to run `codex --version`, though another program of that name may come
   first on `PATH`. The guide warns of this; `doctor` never runs a `codex` it finds on `PATH`. (kit-fixes)
 - `docs/codex.md:75` and other guides say "the kit" where the code says "the tool". (package-format)
@@ -91,26 +88,28 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `configurator.py:108` and `:118` and `device_recovery.py:109`: the reasons with which a stage stops for an uncertain
   effect still say "operator reconciliation". They are not the refusal of a dispatch, so the dispatch-outcome Run kept
   their texts. (dispatch-outcome)
-- `device_evidence.py:266`, `stage_preparation.py:125`, `stage_check.py:84` and `device_first.py:48` name
+- `device_evidence.py:294`, `stage_preparation.py:130`, `stage_check.py:84` and `device_first.py:48` name
   things "contract" against the wording rule of `STANDARDS.md`: `model_contract`, `candidate-task-contract/1` and
   `executable_model_contract`. (package-format)
-- `configurator.py:406`: when `resume` finds an integrity fault on a cancelled run, it calls
+- `configurator.py:407`: when `resume` finds an integrity fault on a cancelled run, it calls
   `RunStore.state(run_id, 'blocked', ...)`, which changes nothing while the run is cancelled. The run stays `cancelled`
   and no event records the fault. (kit-fixes)
+- `start_request.py:52`: `start` checks `budget_seconds` and not `max_revisions`. A value that is no number fails the
+  run in its first stage, with the error of `int()` as the reason. (warning-repair)
 - `start_request.py:83`: `_configured_executors` raises on a `config.json` that is not valid JSON or not an object. A
   `start` is then refused with the bare `JSONDecodeError` or `AttributeError` text, which does not name the file.
   (kit-fixes)
 - `configurator.py:555`: a run whose budget runs out during a stage has that stage accepted first and is blocked
   before the next, so a resume does not repeat the stage. Not re-checked. (stm32-acquire)
-- `configurator.py:813`: a failed cleanup before the verdict no longer keeps the binding's lease; the event
+- `configurator.py:814`: a failed cleanup before the verdict no longer keeps the binding's lease; the event
   `cleanup.failed` and the log entry are the only trace. (dispatch-outcome)
-- `stage_preparation.py:172` and `supplied/stages.py:364`: an interpret stage is prepared inline, with no deadline, so a
+- `stage_preparation.py:180` and `supplied/stages.py:387`: an interpret stage is prepared inline, with no deadline, so a
   preparation that hangs holds its run. Each makes a `gd-candidate-*` workspace in the system temporary directory, and
-  each interpret task a `gd-task-*` one (`interpret_tasks.py:445`); nothing removes them. (kit-fixes)
+  each interpret task a `gd-task-*` one (`interpret_tasks.py:450`); nothing removes them. (kit-fixes)
 - `stage_check.py:179`: the emit part keeps its own success condition for `emit_check`. (dispatch-outcome)
 - `worker_gateway.py:122`: the refusal of a `condition_id` says "sampled-sensor", a device family the tool no longer
   knows. The texts a worker gets on a supplied device call it "the provided emulator" and "the emulated device"
-  (`supplied/stages.py:21` and others), and the approval for such a run is the value `emulator` (`mcp.py:83`, `cli.py`,
+  (`supplied/stages.py:25` and others), and the approval for such a run is the value `emulator` (`mcp.py:83`, `cli.py`,
   `docs/setup.md`, `docs/client-interface.md`). The tool's term is "supplied device"; renaming the approval changes the
   client interface. `mcp.py:14` says `driver_doctor` checks "optional analysis and emulator tools", and `doctor`
   reports no emulator. (untangle)
@@ -121,7 +120,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   read of its worker may still run in a child of the stopped configurator. Decision 3 of ADR 0011 widened this to a
   run granted `write` or `actuate` with no pending effect. The reviewer named it as worth the owner's eye. Not
   re-checked. (dispatch-outcome)
-- `device_evidence.py:352`, `absent_model`: the context file of a repair that starts from an attempt with no model still
+- `device_evidence.py:380`, `absent_model`: the context file of a repair that starts from an attempt with no model still
   speaks of correcting the latest candidate; the defect entry is what says the model is missing. A device-first
   interpretation that leaves no model reads the device again on its repair, read-only as before. (run-faults)
 - `start_request.py:45`: a start on a supplied device may name `vector_tables` and `interpretation`. Both are
@@ -137,14 +136,14 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   `verdict_labels`. (untangle)
 - `device_access.py:1`: the module doc still says "leases and dispatch records". The dispatches are now the dispatch
   record's. (dispatch-outcome)
-- `device_access.py:48`: the `reason` of `device.recovered` says "confirm prior execution has stopped before
+- `device_access.py:102`: the `reason` of `device.recovered` says "confirm prior execution has stopped before
   reconciliation" also for a session with no uncertain effect, which needs no statement. (dispatch-outcome)
-- `device_access.py:193`: the reply `invocation_pending` takes `uncertain_effect` from the owner's flag, not from that
+- `device_access.py:252`: the reply `invocation_pending` takes `uncertain_effect` from the owner's flag, not from that
   invocation's dispatch. (dispatch-outcome)
-- `device_access.py:288` and `:295`: `worker_tool` checks the effect grant itself, and `_effectful` checks it again.
+- `device_access.py:389` and `:397`: `worker_tool` checks the effect grant itself, and `_effectful` checks it again.
   Without the `reset` grant, a call on a device that resets when opened is refused with `_effectful`'s general
-  sentence (`:94`), which does not name the grant. (dispatch-outcome, package-format)
-- `device_access.py:316` and `:327`: `worker_tool` records the dispatch before `invoke_package` checks the package's
+  sentence (`:145`), which does not name the grant. (dispatch-outcome, package-format)
+- `device_access.py:415` and `:430`: `worker_tool` records the dispatch before `invoke_package` checks the package's
   copy. When the copy is refused or cannot be read back, the call ends as `tool.abandoned`, and a write stays
   uncertain although nothing reached the device. The dispatch-outcome Spec left the clearing out of scope (01-B10).
   (dispatch-outcome, package-format)
@@ -187,7 +186,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   file. `STANDARDS.md` names no exception. (untangle)
 - `supplied/capabilities.py:6`, `read_mapping`: the check now says where a mapping file's bytes fail. Why the file of
   the benchmark's report failed is not established: the file was not at hand. Not re-checked. (run-faults)
-- `supplied/stages.py:560`: `package-events.jsonl` is opened to append with no encoding, and `docs/client-interface.md`
+- `supplied/stages.py:617`: `package-events.jsonl` is opened to append with no encoding, and `docs/client-interface.md`
   names this file for clients to read. (untangle)
 - `tool_process.py:24`: the service looks whether a tool call's limit has passed only every 0.05 seconds, so a tool
   that ends just after its limit still returns its result. (kit-fixes)
@@ -221,10 +220,10 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `tests/test_cli.py` (`:51`, `:87`, `:90`, `:107`, `:121`, `:152`, `:167`, `:204`, `:219` and `:228`): ten child
   launches of `python -m generative_driver` get the inherited environment, not that of `tests/package_env.py`.
   (kit-fixes)
-- `tests/test_client_calls.py:250` and `tests/test_supplied_runs.py:1135` wait until `status` leaves `queued` and
+- `tests/test_client_calls.py:250` and `tests/test_supplied_runs.py:1289` wait until `status` leaves `queued` and
   `running` without waiting for `stopping` to be false. A benchmark test once failed on Windows after such a wait.
   Whether the code after each needs the worker stopped was not checked. (untangle)
-- `tests/test_client_surface.py:272`, `tests/test_service_log.py:268` and `tests/test_supplied_runs.py:936` patch the
+- `tests/test_client_surface.py:272`, `tests/test_service_log.py:268` and `tests/test_supplied_runs.py:1091` patch the
   private `Controller._release`, and `tests/test_service_log.py` also calls `_release` (`:289`) and
   `device_recovery.reconcile` (`:340`). Tests write run rows straight into the home's database
   (`tests/test_service_log.py:220` and `:246`, `tests/test_run_status.py:144`, `tests/test_tool_process.py:172`), so a

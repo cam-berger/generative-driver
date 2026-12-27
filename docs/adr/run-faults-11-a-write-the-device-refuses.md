@@ -37,7 +37,8 @@ It is also why a `rejects` row of a write is never sent, and so never shown on a
    An `actuate` operation stays uncertain, since a movement cannot be read back. So do a timeout, an answer the model
    does not declare, and a refused write that would have changed nothing, such as a stop of what is stopped.
 
-Option 3 amends decision 2, so it needs the owner's decision before anything is built.
+Option 3 amends decision 2, and with it the term "Uncertain effect" in `CONTEXT.md`, so it needs the owner's decision
+before anything is built.
 
 ## Behaviours to test first
 

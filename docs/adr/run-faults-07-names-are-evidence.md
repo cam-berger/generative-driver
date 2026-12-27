@@ -12,8 +12,8 @@ which the owner asked for on 2026-12-27. Each ticket states what is true at `40a
 scripted workers on invented devices: [script](../../.scratch/run-faults/experiment/faults.py),
 [output](../../.scratch/run-faults/experiment/results.txt).
 
-Order: 09, 08 and 07 before the next runs with a model, 10 and 11 later. 11 stops a run on a physical device, so it
-comes before the next of those. None starts before the owner approves its design.
+Order: 09, 08 and 07 before the next runs with a model, 11 before the next run on a physical device, which its fault
+halts, and 10 after these. None starts before the owner approves its design.
 
 ## State: open
 

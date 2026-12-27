@@ -39,8 +39,8 @@ Two smaller decisions are tickets: how an emulated I2C or SPI bus reaches the ru
 TCP bus bridge) and where SVD files come from ([analysis-front-end 05](analysis-front-end-05-svd-peripherals.md),
 recommended: operator-supplied only).
 
-Five tickets of `run-faults` give a design for the owner to approve: 07 to 09 before the next runs with a model, then 10
-and 11. Where a design differs from what was asked, its ticket says why.
+Five tickets of `run-faults` give a design for the owner to approve: 07 to 09 before the next runs with a model, 11 before
+the next run on a physical device, and 10 after these. Where a design differs from what was asked, its ticket says why.
 [11](run-faults-11-a-write-the-device-refuses.md) amends ADR 0011: today one write that a physical device refuses halts
 the run.
 

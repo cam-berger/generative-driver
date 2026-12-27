@@ -39,6 +39,11 @@ Two smaller decisions are tickets: how an emulated I2C or SPI bus reaches the ru
 TCP bus bridge) and where SVD files come from ([analysis-front-end 05](analysis-front-end-05-svd-peripherals.md),
 recommended: operator-supplied only).
 
+Five tickets of `run-faults` give a design for the owner to approve: 07 to 09 before the next runs with a model, then 10
+and 11. Where a design differs from what was asked, its ticket says why.
+[11](run-faults-11-a-write-the-device-refuses.md) amends ADR 0011: today one write that a physical device refuses halts
+the run.
+
 ## Workstreams
 
 | Workstream | Kind | Open tickets | Ready now | Depends on |
@@ -52,6 +57,7 @@ recommended: operator-supplied only).
 | [learning-loop](learning-loop-01-tabletop.md) | Parked tabletop | 1 | none | triage |
 | [modbus-rtu](0017-a-standard-protocol-is-a-runtime-profile.md#workstream-modbus-rtu) | Gap: a published protocol with a per-device register map | 17 | 01 (human), 03 | ADR 0017, interface-model-8 01, sealed test devices |
 | [pilot-20261127](pilot-20261127-04-firmware-alone-yields-a-driver.md) | Firmware without a device | 1 | none (01 to 03 done) | ADR 0012 |
+| [run-faults](run-faults-07-names-are-evidence.md#the-workstream) | Correction: faults that runs with a model show | 5 | none (01 to 06 done) | the owner's approval; 10 in part interface-model-8 07 |
 | [supplied-transports](supplied-transports-03-decide-how-an-emulated-bus-reaches-the-runtime.md) | Gap: graded runs beyond UART | 3 | none | its ticket 03, a decision |
 
 ## Order

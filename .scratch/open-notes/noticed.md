@@ -125,7 +125,8 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   re-checked. (dispatch-outcome)
 - `device_evidence.py:380`, `absent_model`: the context file of a repair that starts from an attempt with no model still
   speaks of correcting the latest candidate; the defect entry is what says the model is missing. A device-first
-  interpretation that leaves no model reads the device again on its repair, read-only as before. (run-faults)
+  interpretation that leaves no model reads the device again on its repair, read-only as before. (run-faults; the
+  first half is ticket 08 of the workstream)
 - `start_request.py:45`: a start on a supplied device may name `vector_tables` and `interpretation`. Both are
   checked and stored, and nothing on that path reads them: `supplied.stages.stage_options` hands on the two analysis
   homes only, and no kit analysis is made there. `docs/client-interface.md` promises `vector_tables` a use.

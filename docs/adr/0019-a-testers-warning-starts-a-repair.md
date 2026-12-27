@@ -1,6 +1,6 @@
 # 19. A tester's warning starts a repair, and the finished driver stays until a better one replaces it
 
-Status: Proposed, 2026-12-27. Built in the pull request that adds this record.
+Status: Accepted, 2026-12-27. The owner merged the pull request that built it, with each choice as recommended.
 
 Two workers test what the others made: ground tests the model on the device, and fresh reuse tests the emitted driver.
 Each reports `needs_revision` when it doubts what it tested. Until now that report became an open question in the notes
@@ -50,20 +50,20 @@ Scripted runs on an invented gauge showed two more faults in the way:
 
 ## Choices
 
-1. **Repair after the driver is finished (recommended).** *Alternative:* go back as soon as ground doubts. That saves
-   emit and fresh reuse of a driver that may be wrong, and leaves nothing to fall back on.
-2. **The status alone is the signal (recommended).** *Alternative:* a failed check in a report that says `completed`
-   counts too. That catches more faults and raises more false alarms.
-3. **When both drivers are doubted, the finished one stays (recommended).** *Alternative:* take the repaired one. That
-   recovers a driver whose second doubt was the false one, and lets a false first doubt cost a correct driver.
-4. **A repair that drops an operation is refused (recommended),** also when the operation was invented or has another
-   name now. *Alternative:* accept it when both testers do.
-5. **A tester blocked for both drivers is excused (recommended).** With the default grant, `read`, an objective that
-   writes blocks its tester whatever the driver. *Alternative:* ask both testers to complete. That is stricter, and in
-   such a run no repair could replace a wrong driver.
-6. **A stop stays a stop (recommended).** A host fault in the repair, such as a spent Codex allowance, leaves a run to
-   resume. *Alternative:* complete at once with the finished driver, which never waits for the operator and gives up the
-   repair.
+1. **Repair after the driver is finished (recommended, chosen).** *Alternative:* go back as soon as ground doubts. That
+   saves emit and fresh reuse of a driver that may be wrong, and leaves nothing to fall back on.
+2. **The status alone is the signal (recommended, chosen).** *Alternative:* a failed check in a report that says
+   `completed` counts too. That catches more faults and raises more false alarms.
+3. **When both drivers are doubted, the finished one stays (recommended, chosen).** *Alternative:* take the repaired
+   one. That recovers a driver whose second doubt was the false one, and lets a false first doubt cost a correct driver.
+4. **A repair that drops an operation is refused (recommended, chosen),** also when the operation was invented or has
+   another name now. *Alternative:* accept it when both testers do.
+5. **A tester blocked for both drivers is excused (recommended, chosen).** With the default grant, `read`, an objective
+   that writes blocks its tester whatever the driver. *Alternative:* ask both testers to complete. That is stricter, and
+   in such a run no repair could replace a wrong driver.
+6. **A stop stays a stop (recommended, chosen).** A host fault in the repair, such as a spent Codex allowance, leaves a
+   run to resume. *Alternative:* complete at once with the finished driver, which never waits for the operator and gives
+   up the repair.
 
 ## Consequences
 

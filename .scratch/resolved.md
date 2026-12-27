@@ -441,10 +441,11 @@ notice a client that asks twice either, and now does.
 
 ### warning-repair
 
-[PR 72](https://github.com/cam-berger/generative-driver/pull/72). On 2026-12-26 the user asked that a warning of the
-last testing stage start a repair, and that the repair break no correct driver. The rule and the choices it leaves to
-the user are [ADR 0019](../docs/adr/0019-a-testers-warning-starts-a-repair.md). `warning_repair.py` holds the rule for
-both paths, and the configurator only takes the step it names. Tests `test_warn_*`.
+[PR 72](https://github.com/cam-berger/generative-driver/pull/72), merged 2026-12-27 (`6c22df0`). On 2026-12-26 the
+user asked that a warning of the last testing stage start a repair, and that the repair break no correct driver. The
+rule and its six choices are [ADR 0019](../docs/adr/0019-a-testers-warning-starts-a-repair.md), accepted with the merge.
+`warning_repair.py` holds the rule for both paths, and the configurator only takes the step it names. Tests
+`test_warn_*`.
 
 Three faults stood in the way and are corrected with it:
 

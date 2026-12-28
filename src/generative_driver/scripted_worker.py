@@ -139,6 +139,8 @@ async def _probe(tools, task, workspace):
     records = []
     for operation in operations:
         result = await tools.call('probe_run', {'model_dir': str(model), 'operation': operation, 'n': 1})
+        if result['probe'] is None:
+            raise _StepFailed('probe_run wrote no record: ' + result['record_error'])
         records.append(_artifact(result['probe'], 'probe'))
     return 'Ran each operation of the model on the stand-in device', records
 

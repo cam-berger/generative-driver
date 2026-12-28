@@ -56,11 +56,11 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `_toolchain/interface.py:42`: `unknown_format` only passes on to `format_refusal`. (package-format)
 - `_toolchain/interface.py:24`: `RUNTIME` is the folder of `interface_runtime`; `replay.py:22` defines another
   `RUNTIME`, the text `'replay'`, so one name stands for two unrelated things. (untangle)
-- `_toolchain/interface.py:450`, `_check_copy`: when the replay fails, `emit_check` returns before it compares
+- `_toolchain/interface.py:463`, `_check_copy`: when the replay fails, `emit_check` returns before it compares
   `README.md` and `mcp.json`, so an edited rendered file is not named beside a failed replay. (package-format)
-- `_toolchain/interface.py:630`: `model_qualify` has no `@core.tool` decorator, unlike its neighbours, so its calls
+- `_toolchain/interface.py:646`: `model_qualify` has no `@core.tool` decorator, unlike its neighbours, so its calls
   leave no event. (package-format)
-- `_toolchain/interpret.py:380` and `:395`: the interpret seal and the result of `interpret_run` still carry
+- `_toolchain/interpret.py:310` and `:325`: the interpret seal and the result of `interpret_run` still carry
   `schema_document`, which is always `INTERFACE_MODEL.md`. (package-format)
 - `_windows_worker.py:56`: the Windows launch wrapper reports only the message of a launch that failed; the service's
   log gets no traceback for it. (kit-fixes)
@@ -88,7 +88,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `configurator.py:108` and `:118` and `device_recovery.py:109`: the reasons with which a stage stops for an uncertain
   effect still say "operator reconciliation". They are not the refusal of a dispatch, so the dispatch-outcome Run kept
   their texts. (dispatch-outcome)
-- `device_evidence.py:294`, `stage_preparation.py:130`, `stage_check.py:84` and `device_first.py:48` name
+- `device_evidence.py:300`, `stage_preparation.py:131`, `stage_check.py:85` and `device_first.py:48` name
   things "contract" against the wording rule of `STANDARDS.md`: `model_contract`, `candidate-task-contract/1` and
   `executable_model_contract`. (package-format)
 - `configurator.py:115`: a stage whose differences find no repair left notes "continuing with best revision". The run
@@ -104,12 +104,12 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   (kit-fixes)
 - `configurator.py:555`: a run whose budget runs out during a stage has that stage accepted first and is blocked
   before the next, so a resume does not repeat the stage. Not re-checked. (stm32-acquire)
-- `configurator.py:814`: a failed cleanup before the verdict no longer keeps the binding's lease; the event
+- `configurator.py:816`: a failed cleanup before the verdict no longer keeps the binding's lease; the event
   `cleanup.failed` and the log entry are the only trace. (dispatch-outcome)
-- `stage_preparation.py:180` and `supplied/stages.py:387`: an interpret stage is prepared inline, with no deadline, so a
+- `stage_preparation.py:185` and `supplied/stages.py:385`: an interpret stage is prepared inline, with no deadline, so a
   preparation that hangs holds its run. Each makes a `gd-candidate-*` workspace in the system temporary directory, and
   each interpret task a `gd-task-*` one (`interpret_tasks.py:450`); nothing removes them. (kit-fixes)
-- `stage_check.py:179`: the emit part keeps its own success condition for `emit_check`. (dispatch-outcome)
+- `stage_check.py:181`: the emit part keeps its own success condition for `emit_check`. (dispatch-outcome)
 - `worker_gateway.py:122`: the refusal of a `condition_id` says "sampled-sensor", a device family the tool no longer
   knows. The texts a worker gets on a supplied device call it "the provided emulator" and "the emulated device"
   (`supplied/stages.py:25` and others), and the approval for such a run is the value `emulator` (`mcp.py:83`, `cli.py`,
@@ -123,9 +123,17 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   read of its worker may still run in a child of the stopped configurator. Decision 3 of ADR 0011 widened this to a
   run granted `write` or `actuate` with no pending effect. The reviewer named it as worth the owner's eye. Not
   re-checked. (dispatch-outcome)
-- `device_evidence.py:380`, `absent_model`: the context file of a repair that starts from an attempt with no model still
-  speaks of correcting the latest candidate; the defect entry is what says the model is missing. A device-first
-  interpretation that leaves no model reads the device again on its repair, read-only as before. (run-faults)
+- `device_evidence.py:386`, `absent_model`: a device-first interpretation that leaves no model reads the device again
+  on its repair, read-only as before. (run-faults)
+- `device_evidence.py:93`, `_probe_records`: a stage hands on the newest record that `interface_execute` left of each
+  operation. An operation can repeat the identity's request for one value of a parameter and ask for something else
+  with another. When a worker calls it last with the first value, the older record, which ran a function, is not
+  handed on, and the verdict can rest on the identity alone. The newest record of each distinct call would close
+  this, for more inputs. `probe_run` is not affected: every record of its own is handed on. (run-faults)
+- `interpret_tasks.py:165`, `:206` and `:341`: the workers of an interpretation that runs as tasks get decompiled code
+  and tables of strings, and no image. Their briefs say that decoding the names a firmware stores encoded is part of
+  the analysis, but they can do it only where the encoded bytes are in that code or those tables. The single worker
+  has the image. (run-faults)
 - `start_request.py:45`: a start on a supplied device may name `vector_tables` and `interpretation`. Both are
   checked and stored, and nothing on that path reads them: `supplied.stages.stage_options` hands on the two analysis
   homes only, and no kit analysis is made there. `docs/client-interface.md` promises `vector_tables` a use.
@@ -152,7 +160,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   (dispatch-outcome, package-format)
 - `device_recovery.py:16` (`_generated`) and `:70` raise on a stored result that is truthy and no object;
   `diagnostic_faults` guards its own call. (dispatch-outcome)
-- `dispatch_outcome.py:142`: `_outcome` imports `interface_runtime.faults` inside the function, so each reading of an
+- `dispatch_outcome.py:145`: `_outcome` imports `interface_runtime.faults` inside the function, so each reading of an
   outcome passes the import statement again. (dispatch-outcome)
 - `integrity.py:30`: the hash of a directory lists its files in the order of `sorted(path.rglob('*'))`, and `pathlib`
   sorts Windows paths with letter case folded. The same files can hash differently on Windows and macOS, for example a
@@ -189,7 +197,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   file. `STANDARDS.md` names no exception. (untangle)
 - `supplied/capabilities.py:6`, `read_mapping`: the check now says where a mapping file's bytes fail. Why the file of
   the benchmark's report failed is not established: the file was not at hand. Not re-checked. (run-faults)
-- `supplied/stages.py:617`: `package-events.jsonl` is opened to append with no encoding, and `docs/client-interface.md`
+- `supplied/stages.py:622`: `package-events.jsonl` is opened to append with no encoding, and `docs/client-interface.md`
   names this file for clients to read. (untangle)
 - `tool_process.py:24`: the service looks whether a tool call's limit has passed only every 0.05 seconds, so a tool
   that ends just after its limit still returns its result. (kit-fixes)
@@ -252,7 +260,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   on 2026-12-10, and three `WinError 10054` tracebacks in every hosted Windows run as of 2026-11-19. The tests pass.
   Decide whether the test device or the tests change, then keep the output free of it. (test-noise, untangle,
   dispatch-outcome)
-- `tests/test_dispatch_outcome.py:480`: the tests that a module holds no copy of a rule (01-B1, 01-B3, 01-B4) read
+- `tests/test_dispatch_outcome.py:499`: the tests that a module holds no copy of a rule (01-B1, 01-B3, 01-B4) read
   that module's source, so they check the structure of the code and break when it is rearranged. (dispatch-outcome)
 - `tests/test_distribution.py:3`: `Path` is imported and not used. (untangle)
 - `tests/test_guides.py:33`: `GONE` is a case-sensitive substring check, so `'schema 2'` would match a lowercase

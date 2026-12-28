@@ -24,7 +24,7 @@ from functools import partial
 from .setup import SUPPORTED_EXECUTORS
 from .agents import StageRequest, execute, reported_version
 from . import (debug_probe, device_evidence, dispatch_record, handoffs, run_status, service_log, stage_check,
-               stage_preparation, start_request, tool_process, verdict, warning_repair)
+               stage_preparation, start_request, tool_process, unfinished_round, verdict, warning_repair)
 from .service_log import LOG_NAME, ServiceLog
 from .device_access import DeviceAccess, SafetyError, binding_identity, lease_key
 from .integrity import IntegrityError, digest
@@ -760,7 +760,9 @@ class Controller:
                                                 interpretation=prepared.get('interpretation'))
                     if outcome.kind == 'revise':
                         # The partial handoff, the new revision and the route to interpret commit together.
-                        progress.update(revision=revision+1,next_stage='interpret',repairs=progress['repairs']+1,feedback=outcome.diff)
+                        progress.update(revision=revision+1, next_stage='interpret', repairs=progress['repairs']+1,
+                                        feedback=outcome.diff if stage != 'interpret' else
+                                        unfinished_round.feedback(outcome.diff, progress['feedback']))
                     else:
                         progress['next_stage'] = queue[0] if queue else 'finalize'
                     self._accept(run_id, assignment, checked, run_dir, workspace, progress, notes,

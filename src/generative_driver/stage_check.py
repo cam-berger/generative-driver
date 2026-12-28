@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import re
 
-from . import device_evidence, dispatch_outcome, tool_process, verdict
+from . import device_evidence, dispatch_outcome, tool_process, unfinished_round, verdict
 from .emitted_package import (emit_builds, emit_check_failure, frozen_package, observed_packages, recorded_live_probes,
                               verified_by)
 from .integrity import digest
@@ -63,8 +63,8 @@ def check_stage(store, kit, spec, stage, run_dir, workspace, report, accepted, a
     def changed(reason):
         return {'stop':{'category':'integrity','reason':reason}}
     if stage == 'interpret':
-        # A model that exists behind an intact seal is handed off whether or not it validates; its validation
-        # is a note. Only a changed or unverifiable seal stops.
+        # A model that names an operation behind an intact seal is handed off whether or not it validates; its
+        # validation is a note. Only a changed or unverifiable seal stops.
         from .toolkit import call_tool
         prepared = assignment.get('collection')
         if not prepared:
@@ -76,7 +76,8 @@ def check_stage(store, kit, spec, stage, run_dir, workspace, report, accepted, a
             return changed('Sealed interpretation evidence changed or is unverifiable: ' + str(reason))
         model = Path(prepared['model_dir'])
         intact = bool(result.get('ok') or result.get('sealed_inputs_unchanged') is True)
-        present = intact and (model / 'model.json').is_file()
+        left = (unfinished_round.observed(model) if intact else None) or {}
+        present = intact and not left
         validation = kit.check(call_tool, run_dir.name, stage, 'model_validate',
                                {'run_dir':str(workspace/'checks'),'model_dir':str(model)}) if present else {}
         return handed([str(model)] if present else [], [
@@ -84,9 +85,10 @@ def check_stage(store, kit, spec, stage, run_dir, workspace, report, accepted, a
             {'name':'executable_model_contract','passed':bool(validation.get('ok')),
              **({'defects':validation['defects']} if validation.get('defects') else {}),
              **({'reason':validation['error']} if validation.get('unfinished') else {}),
-             **({} if present else {'reason':'No model.json to validate'})}],
-            scope='Sealed-input integrity and executable model contract; meaning requires probe and independent ground evidence',
-            diff=device_evidence.absent_model() if intact and not present else None)
+             **({} if present else {'reason':'model.json names no operation' if left.get('dropped') else
+                                    'No model.json to validate'})}],
+            left.get('dropped', ()), diff=left.get('device_diff'), notes=left.get('notes'),
+            scope='Sealed-input integrity and executable model contract; meaning requires probe and independent ground evidence')
     report = report if isinstance(report, dict) else {}
     paths, dropped, named = [], [], []
     for artifact in report.get('artifacts') if isinstance(report.get('artifacts'), list) else []:

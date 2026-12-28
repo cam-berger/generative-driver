@@ -6,8 +6,9 @@ import tempfile
 from pathlib import Path
 
 from ._files import write_json as _write
+from .. import unfinished_round
 from ..device_answers import ANSWERED, REPAIRING
-from ..warning_repair import CHECKING, MEANING, from_testers
+from ..warning_repair import MEANING, from_testers
 
 
 def _state(run_dir):
@@ -74,11 +75,12 @@ def remember(run_dir, stage, files, report=None, workspace=None):
     _write(path, state)
 
 
-def repair_sources(run_dir, workspace, feedback, *, readings=True, answers=()):
+def repair_sources(run_dir, workspace, feedback, *, readings=True, answers=(), accepted=()):
     """Reverify this run's saved evidence before interpretation seals its copy; `feedback` is the device diff, or what
     the testers of a finished driver doubt.
     `readings` says whether the device offers instrument readings, of which the journals then hold some. `answers`
-    are the rejections and silences the behaviour table predicted in the revision under repair, given as context."""
+    are the rejections and silences the behaviour table predicted in the revision under repair, given as context.
+    `accepted` are the run's handoffs, of which the last round of interpretation may have left no model."""
     _, state = _state(run_dir)
     sources, history = {}, []
     for index, entry in enumerate(state.get('candidate_history', [])):
@@ -97,6 +99,11 @@ def repair_sources(run_dir, workspace, feedback, *, readings=True, answers=()):
             sources[relative] = str(copied)
             files[name] = relative
         history.append({'revision': entry['revision'], 'stage': entry['stage'], 'files': files})
+    models = [entry['files']['model.json'] for entry in history if 'model.json' in entry['files']]
+    start = models[-1].removesuffix('model.json') if models else None
+    unfinished = unfinished_round.notes(accepted, Path(workspace)/unfinished_round.NOTES)
+    if unfinished:
+        sources[unfinished_round.NOTES] = str(Path(workspace)/unfinished_round.NOTES)
     doubted = from_testers(feedback)
     what = ('DEFECTS.json holds what the testers of the latest candidate doubt. ' + MEANING if doubted else
             'DEFECTS.json is what the device did that the previous candidate did not predict, '
@@ -104,13 +111,13 @@ def repair_sources(run_dir, workspace, feedback, *, readings=True, answers=()):
             'validation of the candidate and check of its behaviour table found: device evidence, not a grade.')
     context = Path(workspace)/'REPAIR_CONTEXT.json'
     _write(context, {'schema': 'candidate-repair-context/1', 'mode': 'repair',
-        'task_contract': 'TASKS.json', 'feedback': 'DEFECTS.json', 'history': history,
+        'task_contract': 'TASKS.json', 'start': start, 'feedback': 'DEFECTS.json', 'history': history, **unfinished,
         **({'device_answers': list(answers)} if answers else {}),
-        'evidence_policy': what + ' The history holds this run\'s '
+        'evidence_policy': what + (' The history holds this run\'s '
             'previous candidates with their probe records and live journals'
             + ('; instrument readings in those journals are readings of the emulated device, device evidence like any '
-               'other' if readings else '')
-            + '. ' + (CHECKING if doubted else 'Use them to correct the latest candidate.') + ' ' + REPAIRING + ' '
+               'other' if readings else '') + '.' if history else '')
+            + ' ' + unfinished_round.start(start, accepted, doubted=doubted) + ' ' + REPAIRING + ' '
             + (ANSWERED + ' ' if answers else '')
             + 'Worker reports are claims; compare them '
             'with the observed '

@@ -12,9 +12,9 @@ from pathlib import Path
 
 from ._files import accepted_artifact as _artifact, write_json as _write
 from .candidate_context import _state
+from .. import unfinished_round
 from ..device_answers import TESTING
 from ..device_client import offers_readings
-from ..device_evidence import absent_model
 from ..emitted_package import emit_check_failure, observed_packages, packaged_record, verified_by
 from ..integrity import IntegrityError, digest
 from ..warning_repair import MEANING, finished, from_testers
@@ -379,9 +379,8 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         _write(ws/'TASKS.json', task_contract(mission, options.get('configured_effects', [])))
         sources['TASKS.json'] = str(ws/'TASKS.json')
         if options.get('feedback'):
-            from ..device_answers import listed
-            sources.update(repair_sources(run_dir, ws, options['feedback'], readings=readings,
-                                          answers=listed(accepted, state['revision'] - 1)))
+            sources.update(repair_sources(run_dir, ws, options['feedback'], readings=readings, accepted=accepted,
+                                          answers=unfinished_round.answers(accepted, state['revision'])))
         attempt = int(state.get('interpret_attempt', 0)) + 1
         prepared = call_tool('interpret_run', {'run_dir': str(Path(run_dir).resolve()/'supplied/tools'),
             'front_end': 'interpret-interface', 'inputs': sources, 'attempt': attempt,
@@ -470,26 +469,31 @@ def observe_stage(stage, run_dir, workspace, report, accepted=None, options=None
             return {'stop': {'category': 'integrity', 'reason': 'Sealed interpretation inputs changed or are unverifiable: ' + str(reason)}}
         out = Path(prepared['model_dir'])
         intact = bool(result.get('ok') or result.get('sealed_inputs_unchanged') is True and result.get('frozen_copy') is True)
-        present = intact and (out/'model.json').is_file()
+        left = (unfinished_round.observed(out) if intact else None) or {}
+        present = intact and not left
         validation = call_tool('model_validate', {'run_dir': tools, 'model_dir': str(out)}) if present else {}
         qualification = result.get('qualification') or {}
         qualified = qualification.get('status') == 'qualified' and not qualification.get('uncovered')
         state.update(model_dir=str(out), interpret_collect=result)
         _write(state_path, state)
-        # A model behind an intact seal is handed on whether or not it validates or qualifies: both are notes.
+        # A model that names an operation behind an intact seal is handed on whether or not it validates or qualifies:
+        # both are notes.
         checks = [{'name': 'sealed_inputs', 'passed': bool(result.get('ok')), **({} if result.get('ok') else {'reason': str(reason)})},
                   {'name': 'executable_model', 'passed': bool(validation.get('ok')),
                    **({'defects': validation['defects']} if validation.get('defects') else {}),
-                   **({} if present else {'reason': 'No model.json behind an intact seal'})},
+                   **({} if present else {'reason': 'model.json names no operation' if left.get('dropped') else
+                                                    'No model.json behind an intact seal'})},
                   {'name': 'predicted_reply_qualification', 'passed': bool(qualified),
                    **{key: qualification[key] for key in ('status', 'uncovered') if key in qualification}}]
         kept = [p for p in sorted(out.glob('*'))
-                if intact and p.is_file() and p.name in ('model.json', 'NOTES.md', 'replies.json', BEHAVIOUR)]
-        observed = _observed(kept, checks, scope='Sealed-input integrity, executable model contract and the '
+                if present and p.is_file() and p.name in ('model.json', 'NOTES.md', 'replies.json', BEHAVIOUR)]
+        observed = _observed(kept, checks, left.get('dropped', ()),
+                             scope='Sealed-input integrity, executable model contract and the '
                              'candidate\'s own predicted-reply qualification; meaning rests on the device')
-        if intact and not present:
+        if left:
             # The worker ran and left no model: a difference the run repairs before any probe is prepared.
-            observed['device_diff'] = absent_model()
+            observed['device_diff'] = left['device_diff']
+            observed['notes'].update(left['notes'])
         return observed
     if stage in ('probe', 'ground'):
         from .candidate_context import remember

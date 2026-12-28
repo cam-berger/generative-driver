@@ -3,11 +3,11 @@
 Finished Runs and workstreams whose files have left the tree. Each entry says what was built, where it landed, the
 decisions of the user it recorded and what it left open. The full text of every removed file stays in Git history:
 `git show e8f30b7:<path>` for everything removed on 2026-12-10, `git show 2e149be:<path>` for the spec files, issues
-folders and map of plans removed on 2026-12-20, and the commits of pull request 64, the last of them `17c1cff`, for
-reply-shapes and run-faults, whose files never reached the main branch. Code and tests cite these entries by name,
-such as "pilot-20261127 ticket 02, part E". Findings noticed during this work and still open are in
-[open-notes/noticed.md](open-notes/noticed.md). Open work is not here: tickets and decision records are in
-[docs/adr](../docs/adr/README.md).
+folders and map of plans removed on 2026-12-20, the commits of pull request 64, the last of them `17c1cff`, for
+reply-shapes and run-faults 01 to 06, and `fbe8102` of pull request 74 for run-faults 07 to 09, whose files never
+reached the main branch. Code and tests cite these entries by name, such as "pilot-20261127 ticket 02, part E".
+Findings noticed during this work and still open are in [open-notes/noticed.md](open-notes/noticed.md). Open work is
+not here: tickets and decision records are in [docs/adr](../docs/adr/README.md).
 
 ## Runs, formerly under `docs/features/`
 
@@ -457,6 +457,35 @@ Three faults stood in the way and are corrected with it:
   (W32). They are read in the order they were written, as `docs/client-interface.md` says.
 
 No model ran. Left open: how often an interpreter takes up a true warning and refuses a false one.
+
+### run-faults, tickets 07 to 09
+
+[PR 74](https://github.com/cam-berger/generative-driver/pull/74). Three faults of the kit that runs with a model
+showed: a worker that leaves the firmware's own names aside, a repair that starts from a model without operations, and
+a right model that ends without a driver for want of a record. The owner asked for them on 2026-12-27 and approved the
+three tickets as written on 2026-12-28. They keep the rule of [01 to 06](#run-faults-tickets-01-to-06). No ADR.
+Evidence is scripted, on invented devices and scripted workers. The scripted runs that ended without a package at
+`40a2a5c` end with one, on a supplied device and on an operator's binding, the path of a physical device. Removed
+2026-12-28, from `docs/adr/`.
+
+- 07, all five texts that a worker interprets a firmware by hold the owner's words: the names, help texts and log
+  messages in the firmware are evidence, and decoding what the firmware decodes itself is part of the analysis. One
+  sentence follows: what the code does decides. Two prompts now say that the passwords a worker must not read are an
+  evaluator's (N1 to N3; the text stands once in `tests/worker_texts.py`).
+- 08, a `model.json` that names no operation is no model (`device_evidence.absent_model`). The repair after a round
+  that left none starts from the newest model with operations, or without one from the firmware, and
+  `REPAIR_CONTEXT.json` alone says which. What the device did against that model stays in its feedback, and the notes
+  of the round go on as the claims of a worker that did not finish (`unfinished_round.py`; A8 to A13, W44).
+- 09, a live `interface_execute` that succeeds leaves the `interface-probe/1` record that `emit_package` needs, as
+  `probe_run` does, and a stage hands on the newest of each operation. The owner's first choice was that the
+  configurator runs `probe_run` before packaging. That opens the device once more after the workers are done, and needs
+  a read beyond the identity, which not every model has. A record that the host cannot write takes nothing from the
+  result of either tool, which says why it is missing (`record_error`); a write that the device confirmed stayed
+  uncertain before, and stopped the run (V13 to V18).
+
+Left open: whether workers follow the text of 07, which only runs with a model show. Count the rounds that decline
+and the commands tied to the wrong task, before and after. If rounds still decline, the operator's statement of
+authority over the firmware is the next step; it waits for the owner as before. Two limits are in the open notes.
 
 ## Removed earlier
 

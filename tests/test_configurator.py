@@ -115,7 +115,8 @@ class OutcomeModelTests(unittest.TestCase):
 
     def test_06_A1_a_difference_at_interpret_revises_within_the_repair_budget_with_a_reason_of_its_own(self):
         from generative_driver.device_evidence import absent_model
-        diff = absent_model()
+        with tempfile.TemporaryDirectory() as directory:
+            diff = absent_model(directory)
         outcome = self.decide('interpret', checked={'device_diff': diff}, repairs=1, max_repairs=2)
         self.assertEqual((outcome.kind, outcome.reason, outcome.diff, outcome.category),
                          ('revise', 'Interpretation left no model', diff, None))
@@ -1491,8 +1492,8 @@ class DeviceRepairTests(unittest.TestCase):
                 self.assertEqual(end, {**recorded, 'ok': True, 'dispatch_id': str(start['id']),
                                        'effects_reconciled': marked, 'refused_before_open': False})
                 self.assertIs(result_of['ok'], True)
-                # A probe's record in the stage's workspace is an artifact of the call, by its hash.
-                self.assertEqual(list(artifacts), [result_of['probe']] if name == 'probe_run' else [])
+                # The record the call left in the stage's workspace is an artifact of it, by its hash.
+                self.assertEqual(list(artifacts), [result_of['probe']])
 
     def test_01_B7_a_device_call_of_a_model_format_the_runtime_does_not_know_is_refused_at_the_gateway(self):
         # A model is data the installed runtime executes. The gateway reads a model's schema before it classifies a
@@ -4538,9 +4539,13 @@ class ConfiguratorTests(unittest.TestCase):
             try:
                 for name, collected, validated, model_json, handed in (
                         ('invalid model', {'ok': True, 'sealed_inputs_unchanged': True},
-                         {'ok': False, 'defects': [{'where': 'operations', 'what': 'missing'}]}, '{"schema": "interface-model/7"}', True),
+                         {'ok': False, 'defects': [{'where': 'operations', 'what': 'missing request'}]},
+                         '{"schema": "interface-model/7", "operations": {"read": {}}}', True),
                         ('unsupported schema', {'ok': False, 'sealed_inputs_unchanged': True, 'reason': 'no model.json with a supported schema'},
-                         {'ok': False, 'defects': [{'where': 'schema', 'what': 'unsupported'}]}, '{"schema": "notes"}', True),
+                         {'ok': False, 'defects': [{'where': 'schema', 'what': 'unsupported'}]},
+                         '{"schema": "notes", "operations": {"read": {}}}', True),
+                        ('no operation', {'ok': True, 'sealed_inputs_unchanged': True},
+                         None, '{"schema": "interface-model/7", "operations": {}}', False),
                         ('nothing written', {'ok': False, 'sealed_inputs_unchanged': True, 'reason': 'no model.json with a supported schema'},
                          None, None, False),
                         ('broken seal', {'ok': False, 'sealed_inputs_unchanged': False, 'reason': 'sealed inputs changed during the run: [image.bin]'},

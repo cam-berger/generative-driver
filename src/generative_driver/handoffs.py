@@ -22,7 +22,8 @@ def take_notes(result, checked, outcome, *, refusals=(), missing=(), undocumente
     the records they kept. A probe or ground stage's `behaviour` is the ledger of the assigned model's behaviour table
     (`behaviour_ledger`), `behaviour_changes` the rows a repaired table added, removed and changed, and `device_answers`
     the rejections and silences the table predicts (`device_evidence`); each is left out when there is none, and the
-    emit handoff carries the run's final ledger (`device_evidence.emitted_ledger`).
+    emit handoff carries the run's final ledger (`device_evidence.emitted_ledger`). An interpretation that left no
+    model has the path and hash of what its worker noted as `unfinished_notes` (`unfinished_round`).
     """
     report = result.get('report') if isinstance(result.get('report'), dict) else {}
     listed = lambda key: report[key] if isinstance(report.get(key), list) else []
@@ -40,8 +41,8 @@ def take_notes(result, checked, outcome, *, refusals=(), missing=(), undocumente
             'configurator': {'checks': observed.get('checks', []), 'dropped_artifacts': observed.get('dropped_artifacts', []),
                              'records': observed.get('records', []),
                              'tool_refusals': list(refusals), 'device_diff': checked.get('device_diff'),
-                             **{key: observed[key] for key in ('behaviour', 'behaviour_changes', 'device_answers')
-                                if observed.get(key)},
+                             **{key: observed[key] for key in ('behaviour', 'behaviour_changes', 'device_answers',
+                                                               'unfinished_notes') if observed.get(key)},
                              **({'undocumented': list(undocumented)} if undocumented else {}),
                              **({'interpretation': interpretation} if interpretation else {})},
             'open_questions': questions, 'outcome': {'kind': outcome.kind, 'reason': outcome.reason}}

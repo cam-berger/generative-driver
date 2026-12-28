@@ -115,7 +115,8 @@ class OutcomeModelTests(unittest.TestCase):
 
     def test_06_A1_a_difference_at_interpret_revises_within_the_repair_budget_with_a_reason_of_its_own(self):
         from generative_driver.device_evidence import absent_model
-        diff = absent_model()
+        with tempfile.TemporaryDirectory() as directory:
+            diff = absent_model(directory)
         outcome = self.decide('interpret', checked={'device_diff': diff}, repairs=1, max_repairs=2)
         self.assertEqual((outcome.kind, outcome.reason, outcome.diff, outcome.category),
                          ('revise', 'Interpretation left no model', diff, None))
@@ -4538,9 +4539,13 @@ class ConfiguratorTests(unittest.TestCase):
             try:
                 for name, collected, validated, model_json, handed in (
                         ('invalid model', {'ok': True, 'sealed_inputs_unchanged': True},
-                         {'ok': False, 'defects': [{'where': 'operations', 'what': 'missing'}]}, '{"schema": "interface-model/7"}', True),
+                         {'ok': False, 'defects': [{'where': 'operations', 'what': 'missing request'}]},
+                         '{"schema": "interface-model/7", "operations": {"read": {}}}', True),
                         ('unsupported schema', {'ok': False, 'sealed_inputs_unchanged': True, 'reason': 'no model.json with a supported schema'},
-                         {'ok': False, 'defects': [{'where': 'schema', 'what': 'unsupported'}]}, '{"schema": "notes"}', True),
+                         {'ok': False, 'defects': [{'where': 'schema', 'what': 'unsupported'}]},
+                         '{"schema": "notes", "operations": {"read": {}}}', True),
+                        ('no operation', {'ok': True, 'sealed_inputs_unchanged': True},
+                         None, '{"schema": "interface-model/7", "operations": {}}', False),
                         ('nothing written', {'ok': False, 'sealed_inputs_unchanged': True, 'reason': 'no model.json with a supported schema'},
                          None, None, False),
                         ('broken seal', {'ok': False, 'sealed_inputs_unchanged': False, 'reason': 'sealed inputs changed during the run: [image.bin]'},

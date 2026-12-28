@@ -366,6 +366,19 @@ class WarnedRuns:
         result = self.gauge_run(Script([RIGHT, None], ground=('needs_revision',)), max_revisions=1)
         self.assert_ends_with_the_first_driver(result, RIGHT, 'The repair left no model')
 
+    def test_warn_W44_the_repair_after_one_that_left_no_model_knows_the_warning_and_starts_from_the_first_driver(self):
+        for left in (None, {**RIGHT, 'operations': {}}):
+            with self.subTest(left='no file' if left is None else 'no operation'):
+                script = Script([WRONG, left, RIGHT], ground=('needs_revision', 'completed'))
+                result = self.gauge_run(script)
+                self.assertEqual((self.driver(result), self.events('run.restored')), (RIGHT, []))
+                doubted, again = (json.loads(given[self.FEEDBACK]) for given in script.given[1:])
+                self.assertEqual(({entry['source'] for entry in doubted}, again), ({'tester'}, doubted))
+                context = json.loads(script.given[2]['REPAIR_CONTEXT.json'])
+                self.assertEqual(json.loads(script.given[2][context['start'] + 'model.json']), WRONG)
+                for words in ('ended without a usable model', 'can be wrong', 'hand back the same model'):
+                    self.assertIn(words, script.given[2]['REPAIR_CONTEXT.json'])
+
     def test_warn_W14_a_tester_that_did_not_finish_is_no_consent(self):
         ended = lambda worker: NO_REPORT
         for first, now, reuse in (('needs_revision', 'blocked', ('completed',)),

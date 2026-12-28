@@ -9,8 +9,7 @@ there is no image, `image_map_check.py` or decompiler export.
 
 ## Steps
 
-1. Read `TASKS.json` and `INTERFACE_MODEL.md`. On a repair, read `REPAIR_CONTEXT.json` first and start from
-   `previous-model/`.
+1. Read `TASKS.json` and `INTERFACE_MODEL.md`. On a repair, read `REPAIR_CONTEXT.json` first and start where it says.
 2. Write a first `model.json`: the channel, identity and the read operations the evidence suggests. Run
    `python3 validate.py .` and fix what it reports.
 3. Run read operations on the device with `interface_execute` (`model_dir` this workspace, `operation`, `parameters`),

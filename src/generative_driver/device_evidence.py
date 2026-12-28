@@ -383,12 +383,26 @@ def _device_diff(events, assignment, contracts=None, writers=None, answers=None)
     return diff
 
 
-def absent_model():
-    """The difference an interpretation leaves when its worker ran and left no `model.json` behind an intact seal: the
-    configurator's own finding about the model, as `model_validate` answers for a folder without one. No device did
-    anything. An interpretation that was skipped leaves none: no worker could change why."""
+def absent_model(folder):
+    """The difference an interpretation leaves when its worker ran and left no model in `folder` behind an intact seal,
+    or None when it left one: the configurator's own finding about the model, as `model_validate` answers for a folder
+    without one. A `model.json` that names no operation is no model: it holds nothing to run or to correct. No device
+    did anything. An interpretation that was skipped leaves none: no worker could change why."""
+    path = Path(folder) / 'model.json'
+    if path.is_file() and _names_an_operation(path):
+        return None
     return [{'source': 'model_contract', 'model': {'name': 'model.json', 'sha256': None},
-             'defects': [{'where': 'model.json', 'what': 'missing'}]}]
+             'defects': [{'where': 'model.json', 'what': 'names no operation' if path.is_file() else 'missing'}]}]
+
+
+def _names_an_operation(path):
+    """Whether the `model.json` at `path` can hold an operation. A file the strict reader refuses can: a repair corrects
+    what its validation names in it."""
+    try:
+        model = model_json(path)
+    except (OSError, ValueError, RecursionError):
+        return True
+    return isinstance(model, dict) and bool(model.get('operations'))
 
 
 def observe_device(kit, stage, assignment, mine, accepted, run_dir, workspace):

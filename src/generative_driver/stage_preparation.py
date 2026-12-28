@@ -12,7 +12,8 @@ import shutil
 import tempfile
 import time
 
-from . import debug_probe, device_answers, device_evidence, handoffs, start_request, tool_process, warning_repair
+from . import (debug_probe, device_answers, device_evidence, handoffs, start_request, tool_process, unfinished_round,
+               warning_repair)
 from .device_access import SafetyError
 from .emitted_package import packaged_record, packages_of
 from .integrity import IntegrityError, digest
@@ -143,18 +144,22 @@ def prepare(store, kit, spec, stage, run_dir, workspace, accepted):
         if previous:
             inputs['previous-model'] = previous
         defects = spec.get('_feedback') if spec.get('_revision') else None
-        answered = device_answers.listed(accepted, spec.get('_revision', 0) - 1) if defects else []
+        answered = unfinished_round.answers(accepted, spec.get('_revision', 0)) if defects else []
         doubted = warning_repair.from_testers(defects)
         tool_run = run_dir / 'preparation' / workspace.name
         if previous or defects:
-            # Say what each repair input is, so the agent starts from the prior candidate, and that every repair
-            # input is sealed: the configurator re-hashes them after the agent, and a change stops the run.
+            # Say where the repair starts and what each repair input is, and that every repair input is sealed: the
+            # configurator re-hashes them after the agent, and a change stops the run.
+            start = 'previous-model/' if previous else None
+            unfinished = unfinished_round.notes(accepted, tool_run / 'repair' / 'NOTES.md')
+            if unfinished:
+                inputs[unfinished_round.NOTES] = str(tool_run / 'repair' / 'NOTES.md')
             sealed = [*(key + ('/' if Path(inputs[key]).is_dir() else '') for key in inputs),
                       *(['defects.json'] if defects else []), 'REPAIR_CONTEXT.json']
             context = tool_run / 'repair' / 'REPAIR_CONTEXT.json'
             context.parent.mkdir(parents=True, exist_ok=True)
-            context.write_text(json.dumps({'schema': 'device-repair-context/1', 'mode': 'repair',
-                **({'previous_candidate': 'previous-model/'} if previous else {}),
+            context.write_text(json.dumps({'schema': 'device-repair-context/1', 'mode': 'repair', 'start': start,
+                **({'previous_candidate': start} if previous else {}),
                 **({'feedback': 'defects.json', 'feedback_meaning': warning_repair.MEANING} if doubted else
                    {'feedback': 'defects.json', 'feedback_meaning': 'What the previous candidate got wrong, from '
                     'the configurator\'s own record: what the device did that the candidate did not predict, in '
@@ -163,12 +168,12 @@ def prepare(store, kit, spec, stage, run_dir, workspace, accepted):
                     'interface model, the runtime refuses such a model before it opens the device) and, in entries '
                     'with source behaviour, defects its own check found in the candidate\'s behaviour table. It is '
                     'evidence, not a grade.'} if defects else {}),
+                **unfinished,
                 **({'device_answers': answered, 'device_answers_meaning': device_answers.ANSWERED}
                    if answered else {}),
                 'sealed_inputs': sealed,
-                'instructions': ('Start from previous-model/. ' + warning_repair.CHECKING + ' ' if doubted else
-                                 'Start from previous-model/ and change what the evidence contradicts. '
-                                 if previous else 'Change what the evidence contradicts. ') +
+                'instructions': unfinished_round.start(start, accepted, doubted=doubted, source='the device' if device
+                                                       else 'the firmware') + ' ' +
                                 device_answers.REPAIRING + ' ' +
                                 (device_answers.ANSWERED + ' ' if answered else '') +
                                 ', '.join(sealed[:-1]) + ' and ' + sealed[-1] + ' are sealed inputs, like every file '

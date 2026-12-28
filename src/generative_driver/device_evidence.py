@@ -68,25 +68,31 @@ def substituted(value, replacements):
 def _probe_records(events):
     """The probe records one assignment's runs leave to hand on, from the configurator's own record of its tools.
 
-    For each record path only the last probe_run that wrote it counts, against the hash the configurator recorded
-    when that run returned: a run that writes a path an earlier run wrote replaces the earlier record.
-    That record is kept when the run answered on the owned connection, whatever model it ran; the handoff's notes
-    bind each record to the digest of the model that wrote it (`record_writers`). Returns ({path: (sha256, event)},
-    dispatch ids of the runs whose record a later run replaced)."""
+    For each record path only the last call that wrote it counts, against the hash the configurator recorded
+    when that call returned: a call that writes a path an earlier one wrote replaces the earlier record.
+    That record is kept when the call answered on the owned connection, whatever model it ran; the handoff's notes
+    bind each record to the digest of the model that wrote it (`record_writers`). Of the records interface_execute
+    leaves, one for each call, only the newest of each operation of a model is kept, so that many calls do not become
+    many inputs. Returns ({path: (sha256, event)}, oldest first, and the dispatch ids of the runs whose record a later
+    run replaced)."""
     last, superseded = {}, []
     for event in events:
         probe = result_of(event).get('probe')
-        if event.get('name') != 'probe_run' or not isinstance(probe, str):
+        if event.get('name') not in dispatch_outcome.RECORDING_TOOLS or not isinstance(probe, str):
             continue
         path = str(Path(probe).resolve())
         sha = (event.get('artifacts') or {}).get(path)
         if sha is None:
             continue
         if path in last:
-            superseded.append(last[path][1].get('dispatch_id'))
+            superseded.append(last.pop(path)[1].get('dispatch_id'))
         last[path] = (sha, event)
-    return {path: kept for path, kept in last.items() if kept[1].get('connected') is True
-            and dispatch_outcome.read(kept[1].get('name'), kept[1].get('result')).answered}, superseded
+    kept = {path: (sha, event) for path, (sha, event) in last.items() if event.get('connected') is True
+            and dispatch_outcome.read(event.get('name'), event.get('result')).answered}
+    of = lambda event: ((event.get('argument_sha256') or {}).get('model_dir'), result_of(event).get('operation'))
+    newest = {of(event): path for path, (_, event) in kept.items() if event['name'] == 'interface_execute'}
+    return {path: (sha, event) for path, (sha, event) in kept.items()
+            if event['name'] != 'interface_execute' or newest[of(event)] == path}, superseded
 
 
 def record_writers(accepted):
@@ -335,8 +341,8 @@ def _device_diff(events, assignment, contracts=None, writers=None, answers=None)
     answered = lambda event: (not event.get('ok') and _live_run(event, assignment)
                               and _table_reading(result_of(event))[0] == 'answer')
     compared -= set(answers or ()) | {record_of(event) for event in events if answered(event)}
-    probes = [result_of(event)['probe'] for event in events
-              if event.get('name') == 'probe_run' and isinstance(result_of(event).get('probe'), str)]
+    probes = [result_of(event)['probe'] for event in events if event.get('name') in dispatch_outcome.RECORDING_TOOLS
+              and isinstance(result_of(event).get('probe'), str)]
     replacements = sorted(((path, Path(path).name) for path in [*paths, *probes]), key=lambda item: -len(item[0]))
     if assignment.get('workspace'):
         replacements.append((str(assignment['workspace']), '<' + str(assignment.get('stage')) + ' workspace>'))
@@ -361,7 +367,7 @@ def _device_diff(events, assignment, contracts=None, writers=None, answers=None)
             model = (result.get('fault') == 'model' if name == 'probe_run' else
                      result.get('schema') == 'interface-result/1' and classify_failure(result) == 'model')
             error = result.get('error') if isinstance(result.get('error'), dict) else {'message': result.get('error')}
-            record = cite(record_of(event)) if name == 'probe_run' else None
+            record = cite(record_of(event))
             if reading == 'differed':
                 entry = {'code': result.get('error_code') or error.get('code'), 'row': told,
                          'what': "The device did not answer as row '" + str(told.get('id')) + "' of the behaviour "
@@ -465,21 +471,20 @@ def observe_device(kit, stage, assignment, mine, accepted, run_dir, workspace):
         # Only a probe of the assigned model probes it; successful runs of other models stay visible.
         probed = [path for path in selected if kept[path][1].get('ok') is True
                   and ran_assigned_model(kept[path][1], assignment)]
-        others = [e['dispatch_id'] for e in device if e['name'] == 'probe_run'
+        others = [e['dispatch_id'] for e in device if e['name'] in dispatch_outcome.RECORDING_TOOLS
                   and not ran_assigned_model(e, assignment)]
         checks.append({'name':'observed_probe_execution','passed':bool(probed),
                        **({'evidence':probed} if probed else {'reason':'No observed successful probe of the assigned '
                                                                         'model through the owned connection'}),
                        **({'other_model_runs':others} if others else {}), **replaced})
     else:
-        # A device test runs the assigned model; a live execution is one too, though it writes no record to hand on.
-        # Runs of other models stay visible but test nothing that was assigned.
-        tested = [e for e in device if e['name'] in ('probe_run', 'interface_execute')
-                  and ran_assigned_model(e, assignment)]
-        ran = {e['dispatch_id'] for e in tested if e['name'] == 'probe_run'}
-        evidence = [path for path in selected if kept[path][1].get('dispatch_id') in ran]
-        executions = [e['dispatch_id'] for e in tested if e['name'] == 'interface_execute']
-        others = [e['dispatch_id'] for e in device if e['name'] in ('probe_run', 'interface_execute') and e not in tested]
+        # A device test runs the assigned model. Every execution is named, since only the newest record of an operation
+        # is handed on. Runs of other models stay visible but test nothing that was assigned.
+        ran = [e for e in device if e['name'] in dispatch_outcome.RECORDING_TOOLS]
+        tested = [e['dispatch_id'] for e in ran if ran_assigned_model(e, assignment)]
+        evidence = [path for path in selected if kept[path][1].get('dispatch_id') in tested]
+        executions = [e['dispatch_id'] for e in ran if e['name'] == 'interface_execute' and e['dispatch_id'] in tested]
+        others = [e['dispatch_id'] for e in ran if e['dispatch_id'] not in tested]
         checks.append({'name':'observed_device_test','passed':bool(evidence or executions),
                        **({'evidence':evidence} if evidence else {}), **({'executions':executions} if executions else {}),
                        **({'other_model_runs':others} if others else {}), **replaced,

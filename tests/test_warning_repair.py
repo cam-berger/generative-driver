@@ -412,9 +412,9 @@ class WarnedRuns:
                                                        'The reuse worker did not run the repaired driver')
 
     def test_warn_W18_nor_does_one_that_the_tools_own_verdict_does_not_hold_for(self):
-        # Emit replays the one probe record of the repaired model, which ran its identity alone.
+        # Emit replays the one probe record of the repaired model, of which both testers ran the identity alone.
         script = Script([WRONG, RIGHT], ground=('needs_revision', 'completed'),
-                        probed=(('level', 'status'), ('identify',)))
+                        probed=(('level', 'status'), ('identify',)), tested=(('level', 'status'), ('identify',)))
         self.assert_ends_with_the_first_driver(
             self.gauge_run(script), WRONG,
             "The tool's own verdict holds for the finished driver and not for the repaired one")

@@ -142,12 +142,32 @@ def _not_met(report):
             + '; nothing was sent')
 
 
+def _record(run_dir, sha, operation, parameters, grants, evidence):
+    """The path of a new `interface-probe/1` record of `evidence`, which `run_samples` gave for a call of the model with
+    the digest `sha`: what `emit_package` builds a package from. Each record in the `probe` folder of `run_dir` has a
+    number of its own, so a later call cannot replace what an earlier one showed."""
+    envelope = {'schema':'interface-probe/1','model_sha256':sha,'operation':operation,
+                'parameters':{} if parameters is None else parameters,'allow_effects':grants,**evidence}
+    folder = Path(core.resolve_run(run_dir))/'probe'; folder.mkdir(parents=True, exist_ok=True)
+    index = 1
+    while (folder/f'interface-{index}.json').exists():
+        index += 1
+    target = folder/f'interface-{index}.json'
+    serialized = json.dumps(envelope, indent=2, allow_nan=False)
+    if len(serialized.encode('utf-8')) > MAX_EVIDENCE_BYTES:
+        raise ValueError('probe serialization exceeds evidence reader bound')
+    with target.open('x', encoding="utf-8") as stream:
+        stream.write(serialized)
+    return target
+
+
 @core.tool('interface_execute')
-def interface_execute(model_dir, operation, parameters=None, binding=None, allow_effects=None, replay=None, row=None,
-                      **_):
-    """Execute one operation of a model once. Every refusal before the transport opens (a model.json that is missing,
-    unreadable or not strict bounded JSON, an invalid model, an unknown operation, an evidence bound the operation
-    exceeds, a replay fixture) is returned with transport_open_attempted false and exit 1.
+def interface_execute(run_dir, model_dir, operation, parameters=None, binding=None, allow_effects=None, replay=None,
+                      row=None, **_):
+    """Execute one operation of a model once. A live call that succeeds leaves the record `probe_run` leaves, and the
+    result names it as `probe`; no other call leaves one. Every refusal before the transport opens (a model.json that is
+    missing, unreadable or not strict bounded JSON, an invalid model, an unknown operation, an evidence bound the
+    operation exceeds, a replay fixture) is returned with transport_open_attempted false and exit 1.
 
     With `row`, the id of a row of the folder's behaviour table, the call tests that row (`_row_call`) and the result
     holds `row`, its report. A row that is refused, or that does not apply (error code `condition_not_met`), sends no
@@ -188,9 +208,12 @@ def interface_execute(model_dir, operation, parameters=None, binding=None, allow
                     'error':{'code':'condition_not_met','message':_not_met(report),'fault':'operator'},
                     'row':report,'evidence_kind':'live','model_sha256':sha,'_exit':1}
         execution, report = held['execution'], {'row':report}
-    result = execution['results'][0]
+    result, recorded = execution['results'][0], {}
+    if execution['ok'] and execution['evidence_kind'] == 'live':
+        target = _record(run_dir, sha, operation, parameters, grants, execution)
+        recorded = {'probe':str(target),'_files':{str(target):digest(target)}}
     return {**result,**report,'evidence_kind':execution['evidence_kind'],'timing_policy':execution['timing_policy'],
-            'model_sha256':sha,
+            'model_sha256':sha,**recorded,
             'transactions':execution['transactions'],'_exit':0 if execution['ok'] else 1}
 
 
@@ -244,19 +267,7 @@ def probe_run(run_dir, model_dir, n=1, operation=None, parameters=None, binding=
                     'error_message':_not_met(report),'fault':'operator','row':report,'model_sha256':sha,
                     'transport_open_attempted':False,'_exit':1}
         result, report = held['result'], {'row':report}
-    envelope = {'schema':'interface-probe/1','model_sha256':sha,'operation':operation,
-                'parameters':{} if parameters is None else parameters,'allow_effects':grants,**result}
-    folder = Path(core.resolve_run(run_dir))/'probe'; folder.mkdir(parents=True, exist_ok=True)
-    # Append artifacts so a later failure cannot replace the earlier evidence.
-    index = 1
-    while (folder/f'interface-{index}.json').exists():
-        index += 1
-    target = folder/f'interface-{index}.json'
-    serialized = json.dumps(envelope, indent=2, allow_nan=False)
-    if len(serialized.encode('utf-8')) > MAX_EVIDENCE_BYTES:
-        raise ValueError('probe serialization exceeds evidence reader bound')
-    with target.open('x', encoding="utf-8") as stream:
-        stream.write(serialized)
+    target = _record(run_dir, sha, operation, parameters, grants, result)
     code, message, fault = failure(result['results']) if not result['ok'] else (None, None, None)
     return {'ok':result['ok'],'probe':str(target),'evidence_kind':result['evidence_kind'],**report,
             'results':result['results'],'error_code':code,'error_message':message,'fault':fault,

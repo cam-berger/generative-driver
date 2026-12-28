@@ -19,6 +19,9 @@ TRUSTED_TOOLS = {
     'emit_test_live': 'the toolkit runs the installed runtime over a checked copy of the package; its result is a '
                       'summary that holds no execution record, so it is read as a whole',
 }
+# Those of them that run one operation of a model. A live call that succeeds leaves an `interface-probe/1` record, from
+# which a package can be built, and names it as `probe`; probe_run leaves one of a call that failed too.
+RECORDING_TOOLS = ('probe_run', 'interface_execute')
 
 
 class Execution(NamedTuple):
@@ -37,7 +40,7 @@ class Reading:
     `Execution` per execution record of a trusted result, empty when it holds none or is not trusted.
     `leaves_uncertain` says a marked dispatch with this result stays uncertain, and `refused_before_open` is the value
     stored in `tool.finished`. `outcome` is `succeeded`, `refused`, `failed` or `inconclusive`, and `detail` names the
-    fault of an inconclusive one. `answered` says a probe_run's record holds what the device did, and `host_fault` that
+    fault of an inconclusive one. `answered` says the call left a record of what the device did, and `host_fault` that
     the host, not the tool's input, failed. `pending_faults` are the faults of the result's records as a pending
     effect, and `model_failures` the records among them that are the model's. `other_faults` are the faults the result
     adds as another failed call."""
@@ -172,10 +175,10 @@ def _outcome(result, succeeded):
 
 
 def _answered(name, result, succeeded):
-    """Whether a probe_run's record holds what the device did: a live run that succeeded, or a failure the runtime
-    attributes to the model after every failed record opened the transport. The caller checks that the configurator
-    supplied the connection."""
-    if name != 'probe_run' or result.get('evidence_kind', 'live') != 'live':
+    """Whether the call of a recording tool left a record of what the device did: a live call that succeeded, or a
+    probe_run that failed for what the runtime attributes to the model after every failed record opened the transport.
+    The caller checks that the configurator supplied the connection."""
+    if name not in RECORDING_TOOLS or result.get('evidence_kind', 'live') != 'live':
         return False
     if succeeded:
         return True

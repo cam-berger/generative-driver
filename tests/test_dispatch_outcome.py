@@ -309,7 +309,12 @@ class OutcomeReadingTest(unittest.TestCase):
              probe(interface_result(ok=False, code='open', fault='host'), fault='host'), False),
             ('a replayed probe', 'probe_run', probe(interface_result(), evidence_kind='replay'), False),
             ('a probe refused before contact', 'probe_run', before_contact(), False),
-            ('another tool', 'interface_execute', executed(interface_result()), False),
+            # A live execution leaves a record when it succeeds, and none when it fails.
+            ('a live execution that succeeded', 'interface_execute', executed(interface_result()), True),
+            ('a live execution the model failed after the open', 'interface_execute',
+             executed(interface_result(ok=False)), False),
+            ('a replayed execution', 'interface_execute', executed(interface_result(), evidence_kind='replay'), False),
+            ('another tool', 'emit_test_live', executed(interface_result()), False),
             ('no object', 'probe_run', None, False),
         )
         for label, name, result, expected in rows:

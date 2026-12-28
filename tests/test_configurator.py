@@ -1491,8 +1491,8 @@ class DeviceRepairTests(unittest.TestCase):
                 self.assertEqual(end, {**recorded, 'ok': True, 'dispatch_id': str(start['id']),
                                        'effects_reconciled': marked, 'refused_before_open': False})
                 self.assertIs(result_of['ok'], True)
-                # A probe's record in the stage's workspace is an artifact of the call, by its hash.
-                self.assertEqual(list(artifacts), [result_of['probe']] if name == 'probe_run' else [])
+                # The record the call left in the stage's workspace is an artifact of it, by its hash.
+                self.assertEqual(list(artifacts), [result_of['probe']])
 
     def test_01_B7_a_device_call_of_a_model_format_the_runtime_does_not_know_is_refused_at_the_gateway(self):
         # A model is data the installed runtime executes. The gateway reads a model's schema before it classifies a

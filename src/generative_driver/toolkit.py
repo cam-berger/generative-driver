@@ -32,7 +32,8 @@ _TOOL_PATH_ARGUMENTS = {"acquire_document": {"inputs_dir"}}
 # What an input argument must name before its tool runs: the file that must be in the folder it names (None when the
 # path is itself the file), and what to say when it is not there, which names what writes it.
 _MODEL = ("model.json", "No model.json in this folder. An interface model is written by interpretation")
-_RECORD = (None, "No file at this path. A probe record is written by probe_run")
+_RECORD = (None, "No file at this path. A probe record is written by probe_run, and by a live interface_execute that "
+                 "succeeds")
 _REPLAY = (None, "No file at this path. A replay names a recorded trace of the device's replies")
 _REPLIES = (None, "No file at this path. A model's predicted replies are written by interpretation, beside the model")
 # The inputs the dispatcher answers for. A tool that is not here refuses an absent input of its own by name.

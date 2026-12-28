@@ -1,4 +1,5 @@
-"""Which probe record a package holds (generality-eval, after ticket 06).
+"""Which probe record a package holds (generality-eval, after ticket 06), and which calls leave one (run-faults ticket
+09).
 
 A package holds one record, and the tool's own verdict on a driver rests on it. Both paths are asked here: a run on the
 binding an operator names, which is the path a physical device takes, and a run on a device a client supplies.
@@ -12,11 +13,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import test_behaviour_table as dimmer
 import test_input_paths as generic
 import test_supplied_runs as supplied
+from generative_driver.emitted_package import REPLAYED
 from generative_driver.integrity import digest
 from generative_driver.stage_preparation import _emit_inputs
 from generative_driver.supplied.stages import prepare_stage
+from generative_driver.toolkit import call_tool
 from line_device import line_device
 
 
@@ -131,6 +135,122 @@ class ProbingOrderTests(supplied.ScriptedCase):
         result, operation = self.judged(acquire=supplied.acquire, **self.supplied())
         self.assertEqual((operation, result['progress']['own_verdict']),
                          ('status', {'equivalent': True, 'basis': 'self-evidence', 'diff': []}))
+
+
+class LiveCallRecordTests(supplied.ScriptedCase):
+    """A live `interface_execute` that succeeds leaves the record `probe_run` leaves, so a worker that tests its model
+    with it alone has tested the driver the run ends with."""
+
+    def each_path(self, *, interpret=supplied.interpret, **workers):
+        """The name of each path, the result of a run on it with the scripted `workers`, and the request lines its gauge
+        got. `self.replies` are the answers of the gauge that runs, which a worker may change."""
+        script, grants = {'interpret': interpret, 'emit': generic.emit, **workers}, {'effects': ['read', 'write']}
+        self.replies, lines = {**supplied.GAUGE, b'Z0': b'OK\n'}, []
+        with line_device(self.replies, lines) as binding:
+            yield 'binding', self.run_with(script, binding=binding, max_revisions=0, **grants), lines
+        device = self.device('gauge-' + str(len(self.homes)), replies=self.replies)
+        self.replies = device.replies
+        yield 'supplied device', self.run_with({**script, 'acquire': supplied.acquire},
+                                               **self.supplied(device, max_revisions=0, **grants)), device.lines
+
+    @staticmethod
+    def call(worker, operation, tool='interface_execute', model=None, **more):
+        return worker.tool(tool, model_dir=str(model or generic.given_model(worker)), operation=operation,
+                           **({'n': 1} if tool == 'probe_run' else {}), **more)
+
+    def packaged(self, result):
+        """The operation of the record in the run's package, and how the emit check verified that package."""
+        [emitted] = self.handoffs(result, 'emit')
+        [package], [check] = emitted['artifacts'], emitted['checks']
+        [record] = (Path(package['path']) / 'evidence').iterdir()
+        return json.loads(record.read_text(encoding='utf-8'))['operation'], check['verified_by']
+
+    def test_09_V13_a_probe_worker_that_only_executes_ends_the_run_with_a_package_that_replays_the_device(self):
+        for path, result, _ in self.each_path(probe=lambda worker: self.call(worker, 'level'), reuse=supplied.reuse):
+            with self.subTest(path=path):
+                self.assertEqual(self.packaged(result), ('level', [REPLAYED]))
+                [reuse] = self.workers('reuse')
+                self.assertEqual([called['ok'] for called in reuse.reused], [True, True])
+
+    def test_09_V14_a_call_that_fails_a_replay_and_a_row_that_does_not_apply_leave_no_record(self):
+        folder, firmware = self.root / 'model', dimmer.Firmware()
+        folder.mkdir()
+        (folder / 'model.json').write_text(json.dumps(dimmer.dimmer()), encoding='utf-8')
+        (folder / 'behaviour.json').write_text(json.dumps(dimmer.live_behaviour()), encoding='utf-8')
+        with line_device(firmware) as binding:
+            execute = lambda **more: call_tool('interface_execute', {
+                'run_dir': str(self.root / 'run'), 'model_dir': str(folder), 'operation': 'read_level', **more})
+            answered = execute(binding=binding)
+            recorded = json.loads(Path(answered['probe']).read_text(encoding='utf-8'))
+            replay = self.root / 'replay.json'
+            replay.write_text(json.dumps({'schema': 'interface-replay/1', 'transactions': recorded['transactions']}),
+                              encoding='utf-8')
+            firmware.mode = 3    # Running, the dimmer answers a level query with an error.
+            for name, ok, got in (('a call that fails', False, execute(binding=binding)),
+                                  ('a row that does not apply', False, execute(binding=binding, row='read_level.ok')),
+                                  ('a replay', True, execute(replay=str(replay)))):
+                with self.subTest(name):
+                    self.assertEqual((got['ok'], 'probe' in got), (ok, False), got)
+        self.assertEqual(list((self.root / 'run').rglob('interface-*.json')), [Path(answered['probe'])])
+
+    def test_09_V15_a_model_whose_only_function_writes_is_packaged_from_the_one_write_that_succeeded(self):
+        def interpret(worker):
+            model, table = supplied.gauge_model(), supplied.gauge_table()
+            for operation in ('level', 'status'):
+                del model['operations'][operation], table['operations'][operation]
+            step = supplied._exchange('Z', 'reply', expect={'equals_hex': b'OK\n'.hex()})
+            step['tx'] += [{'arg': 'channel', 'format': 'ascii'}, {'text': '\n'}]
+            model['operations']['zero'] = {
+                'effect': 'write', 'parameters': {'channel': {'type': 'integer', 'minimum': 0, 'maximum': 1}},
+                'outputs': {}, 'steps': [step]}
+            model['provenance'] = [{'item': 'operations.' + name, 'source': 'the supplied firmware'}
+                                   for name in model['operations']]
+            table['operations']['zero'] = {'rows': [{**table['operations']['identify']['rows'][0], 'id': 'zero.ok',
+                                                     'replies': {'steps': [['OK']], 'parameters': {'channel': 0}}}]}
+            worker.write('model.json', model)
+            worker.write('behaviour.json', table)
+        def probe(worker):
+            self.call(worker, 'zero', parameters={'channel': 0})
+        for path, result, lines in self.each_path(interpret=interpret, probe=probe):
+            with self.subTest(path=path):
+                self.assertEqual(self.packaged(result), ('zero', [REPLAYED]))
+                self.assertEqual(lines.count(b'Z0'), 1, lines)
+
+    def test_09_V16_after_many_calls_a_stage_hands_on_the_newest_successful_record_of_each_operation(self):
+        def test(worker):
+            self.replies[b'S?'] = b'S:7\n'
+            worker.write('mine/model.json', {**supplied.gauge_model(), 'device': {'name': 'GAUGE-1, rewritten'}})
+            calls = [('level',), ('status',), ('level', 'probe_run'), ('level',), ('level', 'probe_run'), ('level',),
+                     ('level', 'interface_execute', worker.workspace / 'mine')]
+            worker.got = [self.call(worker, *call) for call in calls]
+            self.replies[b'S?'] = b'?\n'
+            self.assertFalse(self.call(worker, 'status')['ok'])
+        for path, result, _ in self.each_path(probe=test, ground=test):
+            for stage in ('probe', 'ground'):
+                with self.subTest(path=path, stage=stage):
+                    [worker], [handoff] = self.workers(stage), self.handoffs(result, stage)
+                    observed = handoff['notes']['inline']['configurator']
+                    records = observed['records']
+                    # Every record of probe_run, and of the calls the last that succeeded of each operation of a model.
+                    self.assertEqual([record['sha256'] for record in records],
+                                     [digest(worker.got[number]['probe']) for number in (1, 2, 4, 5, 6)])
+                    self.assertLessEqual({record['sha256'] for record in records},
+                                         {artifact['sha256'] for artifact in handoff['artifacts']})
+                    # The worker's own model tested nothing that was assigned: its call is named as another model's.
+                    self.assertEqual([check['other_model_runs'] for check in observed['checks']
+                                      if 'other_model_runs' in check], [[records[-1]['dispatch_id']]])
+
+    def test_09_V17_the_identity_alone_gives_the_verdict_it_gives_through_probe_run(self):
+        def verdicts(tool):
+            """The tool's own verdict of a run on each path whose workers read the identity alone with `tool`."""
+            return {path: result['progress'].get('own_verdict') or result['equivalence']
+                    for path, result, _ in self.each_path(probe=lambda worker: self.call(worker, 'identify', tool))}
+        executed, probed = verdicts('interface_execute'), verdicts('probe_run')
+        for path in probed:
+            with self.subTest(path=path):
+                self.assertIs(probed[path]['equivalent'], False)
+                self.assertEqual(*({key: verdict[path][key] for key in ('equivalent', 'basis', 'diff')}
+                                   for verdict in (executed, probed)))
 
 
 if __name__ == '__main__':

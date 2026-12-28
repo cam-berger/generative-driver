@@ -71,17 +71,17 @@ def observed_packages(named, built, given, unseen):
 
 
 def recorded_live_probes(events):
-    """SHA-256 digests of successful live `probe_run` records the configurator itself recorded on its owned
-    connection (`tool.finished` payloads). Only a package whose bundled probe bytes match one of these digests
-    replays device exchanges recorded by the configurator."""
+    """SHA-256 digests of the records successful live calls of a model left (`dispatch_outcome.RECORDING_TOOLS`), as
+    the configurator itself recorded them on its owned connection (`tool.finished` payloads). Only a package whose
+    bundled probe bytes match one of these digests replays device exchanges recorded by the configurator."""
     shas = set()
     for event in events:
-        if event.get('name') != 'probe_run' or event.get('connected') is not True:
+        if event.get('name') not in dispatch_outcome.RECORDING_TOOLS or event.get('connected') is not True:
             continue
         result = result_of(event)
         if result.get('evidence_kind', 'live') != 'live':
             continue
-        if not dispatch_outcome.read('probe_run', event.get('result')).succeeded:
+        if not dispatch_outcome.read(event['name'], event.get('result')).succeeded:
             continue
         probe = result.get('probe')
         if isinstance(probe, str):

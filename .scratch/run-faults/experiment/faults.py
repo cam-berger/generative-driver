@@ -1,8 +1,7 @@
-"""What the kit does with the faults of run-faults tickets 08 to 11 (docs/adr/). Scripted workers on the invented
-devices of the tests: no model runs, and no firmware or physical device is involved. results.txt holds the output at
-40a2a5c.
+"""What the kit does with the faults of run-faults tickets 10 and 11 (docs/adr/). Scripted workers on the invented
+devices of the tests: no model runs, and no firmware or physical device is involved. results.txt holds the output.
 
-From the root of a checkout, in about twenty seconds: uv run python .scratch/run-faults/experiment/faults.py"""
+From the root of a checkout, in a few seconds: uv run python .scratch/run-faults/experiment/faults.py"""
 import json
 import sys
 import tempfile
@@ -35,33 +34,10 @@ def say(*lines):
     print(*lines, sep='\n   ', flush=True)
 
 
-def ending(case, result):
-    """The stages a run launched and whether it ended with a package, in one line."""
-    packaged = any(handoff['stage'] == 'emit' and handoff['artifacts'] for handoff in result['accepted_handoffs'])
-    return (' '.join(request.stage for request, _ in case.launched), ('ends with a package' if packaged else
-            'ends WITHOUT a package') + f"; {result['status']}, {result['outcome_category']}: {result['reason']}")
-
-
 def acquire(worker):
     for path in worker.task['inputs']:
         worker.tool('acquire_firmware_artifact', source_path=path, origin='provided_binary',
                     expected_sha256=sha256(Path(path).read_bytes()))
-
-
-def start_named(worker):
-    """What an interpretation's workspace names as its start: each earlier model with its number of operations, the
-    sentences about it, and the sources of the feedback."""
-    folder = worker.workspace
-    if not (folder / 'REPAIR_CONTEXT.json').is_file():
-        return None
-    models = [f"{path.relative_to(folder).as_posix()} ({len(json.loads(path.read_text())['operations'])} operations)"
-              for path in sorted(folder.glob('previous*/**/model.json'))]
-    said = (folder / 'REPAIR_CONTEXT.json').read_text() + worker.request.prompt
-    told = [text for text in ('Use them to correct the latest candidate', 'Start from previous-model/',
-                              'Start from the latest candidate') if text in said]
-    [feedback] = [folder / name for name in ('DEFECTS.json', 'defects.json') if (folder / name).is_file()][:1]
-    return (f"has {', '.join(models)}", f"is told {'; '.join(told)}",
-            f"feedback from {', '.join(entry['source'] for entry in json.loads(feedback.read_text()))}")
 
 
 class OnASuppliedDevice(ScriptedCase):
@@ -74,18 +50,11 @@ class OnASuppliedDevice(ScriptedCase):
     def table(self):
         return gauge_table()
 
-    def one_wrong(self, worker):
-        model = gauge_model()
-        model['operations']['status']['steps'][0]['tx'] = [{'text': 'Z\n'}]
-        worker.write('model.json', model)
-
     def go(self, *, replies=None, **workers):
         self.launched = []
         device = self.device('gauge-' + str(len(self.homes)), units={'gauge': 'percent'}, values={'gauge': 42},
                              conditions=CATALOG, **({'replies': {**GAUGE, **replies}} if replies else {}))
-        packaging = lambda worker: WORKERS['emit'](worker) if 'probe' in worker.task['context'] else None
-        return self.run_with({**WORKERS, 'emit': packaging, **workers},
-                             **self.supplied(device, effects=['read', 'write']))
+        return self.run_with({**WORKERS, **workers}, **self.supplied(device, effects=['read', 'write']))
 
     def model_dir(self, worker):
         context = worker.task['context']
@@ -104,11 +73,6 @@ class OnTheOperatorsBinding(RunCase):
     def table(self):
         return generic.table(generic.model())
 
-    def one_wrong(self, worker):
-        model = generic.model()
-        model['operations']['measure']['steps'][0]['tx'] = [{'text': 'Z\n'}]
-        generic.hand_on(worker, model)
-
     def go(self, *, replies=None, **workers):
         self.launched = []
         (self.root / 'firmware.bin').write_bytes(generic.FIRMWARE)
@@ -121,41 +85,8 @@ class OnTheOperatorsBinding(RunCase):
         return str(generic.given_model(worker))
 
 
-class Faults:
-    """Each case on both paths."""
-
-    def right(self, worker):
-        worker.write('model.json', self.model())
-        worker.write('behaviour.json', self.table())
-
-    def no_operations(self, worker):
-        worker.write('model.json', {**self.model(), 'operations': {}, 'provenance': []})
-        worker.write('NOTES.md', 'Stopped before the operations were read.\n')
-
-    def rounds(self, title, *writes):
-        starts = []
-
-        def interpret(worker):
-            starts.append(start_named(worker))
-            writes[min(len(starts), len(writes)) - 1](worker)
-        result = self.go(interpret=interpret)
-        say(f'08 {self.where}: {title}', *ending(self, result),
-            *(f'round {number} ' + '\n      '.join(start) for number, start in enumerate(starts, 1) if start))
-
-    def test_08_a_model_without_operations(self):
-        self.rounds('a model without operations, then the right one', self.no_operations, self.right)
-        self.rounds('one wrong operation, then twice a model without operations', self.one_wrong, self.no_operations)
-        self.rounds('control: one wrong operation, then twice no model at all', self.one_wrong,
-                    lambda worker: worker.write('NOTES.md', 'Stopped before the operations were read.\n'))
-
-    def test_09_a_model_tested_without_probe_run(self):
-        answers = []
-
-        def execute(worker):
-            answers.append(worker.tool('interface_execute', model_dir=self.model_dir(worker), operation=self.read))
-        result = self.go(interpret=self.right, probe=execute, ground=execute)
-        say(f'09 {self.where}: probe and ground call interface_execute alone, ok: {[got["ok"] for got in answers]}',
-            *ending(self, result))
+class RefusedWrite:
+    """The case of ticket 11 on both paths."""
 
     def test_11_a_write_the_device_refuses(self):
         calls = []
@@ -191,11 +122,11 @@ class Faults:
             f"device replaced: {sum(event['kind'] == 'emulator.recovered' for event in self.events())}")
 
 
-class Supplied(Faults, OnASuppliedDevice):
+class Supplied(RefusedWrite, OnASuppliedDevice):
     pass
 
 
-class Operators(Faults, OnTheOperatorsBinding):
+class Operators(RefusedWrite, OnTheOperatorsBinding):
     pass
 
 
@@ -276,9 +207,7 @@ class DroppedCommands(RunCase):
 
 
 if __name__ == '__main__':
-    names = ['Supplied.test_08_a_model_without_operations', 'Operators.test_08_a_model_without_operations',
-             'Supplied.test_09_a_model_tested_without_probe_run', 'Operators.test_09_a_model_tested_without_probe_run',
-             'DroppedCommands.test_10_a_command_the_device_drops',
+    names = ['DroppedCommands.test_10_a_command_the_device_drops',
              'Supplied.test_11_a_write_the_device_refuses', 'Operators.test_11_a_write_the_device_refuses']
     suite = unittest.defaultTestLoader.loadTestsFromNames(names, sys.modules[__name__])
     sys.exit(not unittest.TextTestRunner(verbosity=0).run(suite).wasSuccessful())

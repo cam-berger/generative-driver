@@ -1,57 +1,3 @@
-08 supplied device: a model without operations, then the right one
-   acquire interpret probe interpret probe ground emit reuse
-   ends with a package; completed, completed: Frozen driver awaits independent evaluation
-   round 2 has previous/0-probe/model.json (0 operations)
-      is told Use them to correct the latest candidate; Start from the latest candidate
-      feedback from model_contract
-08 supplied device: one wrong operation, then twice a model without operations
-   acquire interpret probe interpret probe interpret probe ground emit
-   ends WITHOUT a package; completed, completed: Fresh reuse skipped: no accepted emitted package to reuse; the run awaits independent evaluation
-   round 2 has previous/0-probe/model.json (3 operations)
-      is told Use them to correct the latest candidate; Start from the latest candidate
-      feedback from probe_run, behaviour
-   round 3 has previous/0-probe/model.json (3 operations), previous/1-probe/model.json (0 operations)
-      is told Use them to correct the latest candidate; Start from the latest candidate
-      feedback from model_contract
-08 supplied device: control: one wrong operation, then twice no model at all
-   acquire interpret probe interpret interpret probe ground emit reuse
-   ends with a package; completed, completed: Frozen driver awaits independent evaluation
-   round 2 has previous/0-probe/model.json (3 operations)
-      is told Use them to correct the latest candidate; Start from the latest candidate
-      feedback from probe_run, behaviour
-   round 3 has previous/0-probe/model.json (3 operations)
-      is told Use them to correct the latest candidate; Start from the latest candidate
-      feedback from model_contract
-08 operator's binding: a model without operations, then the right one
-   acquire interpret probe interpret probe ground emit reuse
-   ends with a package; completed, completed: Final verdict: equivalent
-   round 2 has previous-model/model.json (0 operations)
-      is told Start from previous-model/; Start from the latest candidate
-      feedback from model_contract
-08 operator's binding: one wrong operation, then twice a model without operations
-   acquire interpret probe interpret probe interpret probe ground emit reuse
-   ends with a package; completed, completed: Final verdict: not equivalent: the replayed device exchanges ran no function of the frozen package beyond its identity operation; identity alone is not evidence of function, nor is an operation that only waits or repeats identity's requests
-   round 2 has previous-model/model.json (2 operations)
-      is told Start from previous-model/; Start from the latest candidate
-      feedback from probe_run
-   round 3 has previous-model/model.json (0 operations)
-      is told Start from previous-model/; Start from the latest candidate
-      feedback from model_contract
-08 operator's binding: control: one wrong operation, then twice no model at all
-   acquire interpret probe interpret interpret probe ground emit reuse
-   ends with a package; completed, completed: Final verdict: not equivalent: the replayed device exchanges ran no function of the frozen package beyond its identity operation; identity alone is not evidence of function, nor is an operation that only waits or repeats identity's requests
-   round 2 has previous-model/model.json (2 operations)
-      is told Start from previous-model/; Start from the latest candidate
-      feedback from probe_run
-   round 3 has previous-model/model.json (2 operations)
-      is told Start from previous-model/; Start from the latest candidate
-      feedback from model_contract
-09 supplied device: probe and ground call interface_execute alone, ok: [True, True]
-   acquire interpret probe ground emit
-   ends WITHOUT a package; completed, completed: Fresh reuse skipped: no accepted emitted package to reuse; the run awaits independent evaluation
-09 operator's binding: probe and ground call interface_execute alone, ok: [True, True]
-   acquire interpret probe ground emit
-   ends WITHOUT a package; completed, completed: Final verdict: not equivalent: no driver emitted
 10 dropped, and nothing comes back: a silent row is valid
 10 dropped, and answered as if accepted
    an accepts row with no effect is valid
@@ -70,7 +16,7 @@
    set_level {'level': 99}: answered b'ERR range\n', device_rejected True, predicted by {'answer': 'rejects', 'rows': ['set_level.high']}
    level {}: ok
    set_level {'level': 10}: NOT SENT: Outstanding effect is uncertain; nothing that would change the device is sent until the operator resolves it
-   acquire interpret probe ground emit; completed, completed: Fresh reuse skipped: no accepted emitted package to reuse; the run awaits independent evaluation
+   acquire interpret probe ground emit reuse; completed, completed: Frozen driver awaits independent evaluation
    device replaced: 1
 11 operator's binding: a write the device answers with ERR, a read, another write
    set_level {'level': 99}: answered b'ERR range\n', device_rejected True, predicted by {'answer': 'rejects', 'rows': ['set_level.high']}

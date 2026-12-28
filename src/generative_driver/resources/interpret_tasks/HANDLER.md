@@ -65,6 +65,10 @@ Every file here is a sealed input: read it and leave it unchanged. Changing one 
   and the code that tests it: you see one command, so you cannot name the read operation that reports it. The last
   worker turns it into a `state` test where one does.
 
+Names, help texts and log messages in the firmware say what its operations mean, so use them as evidence. Where the
+firmware stores them encoded and decodes them itself when it runs, decoding them is part of this analysis. A name is
+evidence, not proof: what the code does decides.
+
 Your operation sends your command as the firmware expects it and nothing else. Where the code shows that the firmware
 rejects or ignores the command, in a mode or for a value, the operation still sends it and the device's answer is the
 result: say so in the operation's `description`. Never send a command that belongs to another task so that a request

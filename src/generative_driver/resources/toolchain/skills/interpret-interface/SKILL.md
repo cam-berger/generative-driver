@@ -31,6 +31,8 @@ Binary frames: use `frame` with evidence-backed sync, length and integrity. TX `
 
 ## Meanings
 
+Names, help texts and log messages in the firmware say what its operations mean, so use them as evidence. Where the firmware stores them encoded and decodes them itself when it runs, decoding them is part of this analysis. A name is evidence, not proof: what the code does decides.
+
 In `model.json`, write a `description` of each operation, parameter and output, the `unit` of each number, and an uncertainty where the evidence leaves a meaning open. A fresh agent that uses the emitted driver reads these and nothing of your evidence. `INTERFACE_MODEL.md` says how to write each of them, and when to narrow an output's `value` or write a precondition. `python3 validate.py .` lists what is still undocumented as `advice`.
 
 ## Behaviour

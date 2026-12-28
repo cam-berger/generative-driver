@@ -725,6 +725,30 @@ class WorkerDocumentTests(unittest.TestCase):
                     self.assertEqual(earlier_names({**texts_of(workspace),
                                                     "the prompt": prepared["prompt_for_agent"]}), [])
 
+    def test_07_N1_the_prompt_and_the_brief_of_an_interpretation_say_that_the_firmwares_names_are_evidence(self):
+        from worker_texts import NAMES, one_line
+        with tempfile.TemporaryDirectory() as temp:
+            workspace, prepared = prepared_workspace(Path(temp).resolve(), "interpret-interface")
+            self.assertIn(NAMES, prepared["prompt_for_agent"])
+            self.assertIn(NAMES, one_line((workspace / "BRIEF.md").read_text(encoding="utf-8")))
+
+    def test_07_N3_each_text_that_forbids_a_worker_to_read_passwords_says_whose(self):
+        from generative_driver import agents, device_first
+        from generative_driver.supplied.candidate_context import repair_sources
+        from generative_driver.toolkit import resources_root
+        from worker_texts import ownerless_passwords, texts_of
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            workspace, prepared = prepared_workspace(root, "interpret-interface")
+            repair = Path(repair_sources(root / "run", root / "repair", [])["REPAIR_CONTEXT.json"])
+            forbidding = {"the boundary of every stage": agents.STAGE_BOUNDARY,
+                          "the prompt": prepared["prompt_for_agent"],
+                          "the device-first prompt": device_first.prompt(workspace),
+                          "the context of a repair": repair.read_text(encoding="utf-8")}
+            for name, text in forbidding.items():
+                self.assertIn("passwords", text, name)
+            self.assertEqual(ownerless_passwords({**forbidding, **texts_of(resources_root())}), [])
+
     def test_02_B8_the_model_document_describes_the_one_format_and_every_model_it_shows_validates(self):
         import re
         from generative_driver.toolkit import call_tool

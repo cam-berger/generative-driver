@@ -50,5 +50,9 @@ Every file here is a sealed input: read it and leave it unchanged. Changing one 
 
 The inventory names no model format: the configurator writes the model's format tag itself.
 
+Names, help texts and log messages in the firmware say what its operations mean, so use them as evidence. Where the
+firmware stores them encoded and decodes them itself when it runs, decoding them is part of this analysis. A name is
+evidence, not proof: what the code does decides.
+
 List only commands the evidence shows. If you find no command, write an empty list: the run then interprets with a
 single worker. Write what you were unsure of in `NOTES.md`.

@@ -23,6 +23,14 @@ STATIC = re.compile(r'interpret-firmware-binary|firmware_(?:prepare|collect|vali
 # What BRIEF.md of each front end asks of the worker's model.
 ASK = ('In `model.json`, write a `description` of each operation, parameter and output, the `unit` of each number, and '
        'an uncertainty where the evidence leaves a meaning open.')
+# What every text says that a worker interprets a firmware by: the owner's words on the firmware's own names, and that
+# the code has the last word (run-faults ticket 07, in `.scratch/resolved.md`).
+NAMES = ('Names, help texts and log messages in the firmware say what its operations mean, so use them as evidence. '
+         'Where the firmware stores them encoded and decodes them itself when it runs, decoding them is part of this '
+         'analysis. A name is evidence, not proof: what the code does decides.')
+# Passwords that are not said to be an evaluator's. A ban on reading them can be taken for a ban on whatever the
+# firmware keeps out of plain sight.
+OWNERLESS = re.compile(r'(?<!evaluator )passwords?', re.IGNORECASE)
 
 
 def model_document():
@@ -48,7 +56,17 @@ def earlier_names(texts):
     return sorted((name, found) for name, text in texts.items() for found in EARLIER.findall(text))
 
 
+def one_line(text):
+    """`text` with each line break and run of blanks as one blank, so that words a line break divides are found."""
+    return ' '.join(text.split())
+
+
+def ownerless_passwords(texts):
+    """The name of each of `texts`, {name: text}, that speaks of passwords without saying that they are an
+    evaluator's."""
+    return sorted(name for name, text in texts.items() if OWNERLESS.search(one_line(text)))
+
+
 def gone_names(texts):
-    """Each (name, words) of `texts`, {name: text}, where a text still names what a package no longer holds or does.
-    A text is read as one line, so words that a line break divides are found."""
-    return sorted((name, found) for name, text in texts.items() for found in GONE.findall(' '.join(text.split())))
+    """Each (name, words) of `texts`, {name: text}, where a text still names what a package no longer holds or does."""
+    return sorted((name, found) for name, text in texts.items() for found in GONE.findall(one_line(text)))

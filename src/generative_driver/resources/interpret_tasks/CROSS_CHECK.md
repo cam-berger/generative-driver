@@ -46,6 +46,9 @@ a row. Every other file here is a sealed input: read it and leave it unchanged. 
 - Consistency: one framing, one line ending and one rejection reply across operations; the identity operation pins
   the firmware's name; the channel matches the evidence; every operation, parameter and output says what it means,
   with one wording and one unit for the same quantity across operations.
+- Meanings: Names, help texts and log messages in the firmware say what its operations mean, so use them as evidence.
+  Where the firmware stores them encoded and decodes them itself when it runs, decoding them is part of this analysis.
+  A name is evidence, not proof: what the code does decides.
 - `VALIDATION.json`'s defects, and the notes' open questions.
 
 Change only what the code, the strings or the differences show. Then run `python3 validate.py .`,

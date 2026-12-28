@@ -636,6 +636,16 @@ class OneFormatTaskTests(TaskCase):
         self.assertIn('name it in `NOTES.md`', guide)
         self.assertNotIn('contract', guide)
 
+    def test_07_N2_each_task_is_told_that_the_firmwares_names_are_evidence(self):
+        from worker_texts import NAMES, one_line
+        controller, run, _, folder = self.tasks_run()
+        stopped(controller, run)
+        told = lambda record, brief: NAMES in one_line((Path(record['workspace']) / brief).read_text(encoding='utf-8'))
+        self.assertEqual([(task, record['command'], told(record, brief)) for task, brief in (
+            ('inventory', 'INVENTORY.md'), ('handler', 'HANDLER.md'), ('cross-check', 'CROSS_CHECK.md'))
+            for record in seen(folder, task)], [('inventory', None, True), ('handler', 'identify', True),
+                                                ('handler', 'measure', True), ('cross-check', None, True)])
+
     def test_02_B10_a_repair_takes_the_rerun_operation_with_its_meanings_and_keeps_the_previous_preconditions(self):
         guarded = model_of(identify=IDENTIFY, measure={**DESCRIBED, 'preconditions': [READY]}, status=STATUS)
         fixed = {**DESCRIBED, 'description': 'Read the temperature the probe reports after T=.',

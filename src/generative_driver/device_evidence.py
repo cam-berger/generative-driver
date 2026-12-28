@@ -396,13 +396,14 @@ def absent_model(folder):
 
 
 def _names_an_operation(path):
-    """Whether the `model.json` at `path` can hold an operation. A file the strict reader refuses can: a repair corrects
-    what its validation names in it."""
+    """Whether the `model.json` at `path` holds an operation, that is an object. A list of operations holds them in the
+    wrong form, and a file the strict reader refuses may hold some: a repair corrects what the validation names."""
     try:
         model = model_json(path)
     except (OSError, ValueError, RecursionError):
         return True
-    return isinstance(model, dict) and bool(model.get('operations'))
+    operations = model.get('operations') if isinstance(model, dict) else None
+    return bool(_listed(list(operations.values()) if isinstance(operations, dict) else operations))
 
 
 def observe_device(kit, stage, assignment, mine, accepted, run_dir, workspace):

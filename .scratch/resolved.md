@@ -479,7 +479,9 @@ Evidence is scripted, on invented devices and scripted workers. The scripted run
 - 09, a live `interface_execute` that succeeds leaves the `interface-probe/1` record that `emit_package` needs, as
   `probe_run` does, and a stage hands on the newest of each operation. The owner's first choice was that the
   configurator runs `probe_run` before packaging. That opens the device once more after the workers are done, and needs
-  a read beyond the identity, which not every model has (V13 to V17).
+  a read beyond the identity, which not every model has. A record that the host cannot write takes nothing from the
+  result of either tool, which says why it is missing (`record_error`); a write that the device confirmed stayed
+  uncertain before, and stopped the run (V13 to V18).
 
 Left open: whether workers follow the text of 07, which only runs with a model show. Count the rounds that decline
 and the commands tied to the wrong task, before and after. If rounds still decline, the operator's statement of

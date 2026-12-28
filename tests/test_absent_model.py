@@ -318,12 +318,16 @@ class RuleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             self.assertEqual(absent_model(folder), [MISSING])
-            for text in ('{}', '{"operations": {}}', '{"operations": []}', '{"operations": null}', '[]', 'null'):
+            for text in ('{}', '{"operations": {}}', '{"operations": []}', '{"operations": null}', '[]', 'null',
+                         '{"operations": "none"}', '{"operations": true}', '{"operations": [1]}',
+                         '{"operations": {"level": null}}'):
                 with self.subTest(text):
                     (folder / 'model.json').write_text(text, encoding='utf-8')
                     self.assertEqual(absent_model(folder), [NO_OPERATION])
-            # A repair can start from a model that does not validate, and from a file with a broken line.
-            for text in ('{"operations": {"level": {}}}', '{"operations": {"level": {}},}'):
+            # A repair can start from a model that does not validate, from one that lists its operations and from a file
+            # with a broken line.
+            for text in ('{"operations": {"level": {}}}', '{"operations": [{"name": "level"}]}',
+                         '{"operations": {"level": {}},}'):
                 with self.subTest(text):
                     (folder / 'model.json').write_text(text, encoding='utf-8')
                     self.assertIsNone(absent_model(folder))

@@ -158,6 +158,26 @@ class LiveCallRecordTests(supplied.ScriptedCase):
         return worker.tool(tool, model_dir=str(model or generic.given_model(worker)), operation=operation,
                            **({'n': 1} if tool == 'probe_run' else {}), **more)
 
+    @staticmethod
+    def with_a_write(*kept):
+        """An interpretation that leaves the gauge's model with the operations `kept` and the write `zero`."""
+        def interpret(worker):
+            model, table = supplied.gauge_model(), supplied.gauge_table()
+            for operation in set(model['operations']) - set(kept):
+                del model['operations'][operation], table['operations'][operation]
+            step = supplied._exchange('Z', 'reply', expect={'equals_hex': b'OK\n'.hex()})
+            step['tx'] += [{'arg': 'channel', 'format': 'ascii'}, {'text': '\n'}]
+            model['operations']['zero'] = {
+                'effect': 'write', 'parameters': {'channel': {'type': 'integer', 'minimum': 0, 'maximum': 1}},
+                'outputs': {}, 'steps': [step]}
+            model['provenance'] = [{'item': 'operations.' + name, 'source': 'the supplied firmware'}
+                                   for name in model['operations']]
+            table['operations']['zero'] = {'rows': [{**table['operations']['identify']['rows'][0], 'id': 'zero.ok',
+                                                     'replies': {'steps': [['OK']], 'parameters': {'channel': 0}}}]}
+            worker.write('model.json', model)
+            worker.write('behaviour.json', table)
+        return interpret
+
     def packaged(self, result):
         """The operation of the record in the run's package, and how the emit check verified that package."""
         [emitted] = self.handoffs(result, 'emit')
@@ -194,24 +214,9 @@ class LiveCallRecordTests(supplied.ScriptedCase):
         self.assertEqual(list((self.root / 'run').rglob('interface-*.json')), [Path(answered['probe'])])
 
     def test_09_V15_a_model_whose_only_function_writes_is_packaged_from_the_one_write_that_succeeded(self):
-        def interpret(worker):
-            model, table = supplied.gauge_model(), supplied.gauge_table()
-            for operation in ('level', 'status'):
-                del model['operations'][operation], table['operations'][operation]
-            step = supplied._exchange('Z', 'reply', expect={'equals_hex': b'OK\n'.hex()})
-            step['tx'] += [{'arg': 'channel', 'format': 'ascii'}, {'text': '\n'}]
-            model['operations']['zero'] = {
-                'effect': 'write', 'parameters': {'channel': {'type': 'integer', 'minimum': 0, 'maximum': 1}},
-                'outputs': {}, 'steps': [step]}
-            model['provenance'] = [{'item': 'operations.' + name, 'source': 'the supplied firmware'}
-                                   for name in model['operations']]
-            table['operations']['zero'] = {'rows': [{**table['operations']['identify']['rows'][0], 'id': 'zero.ok',
-                                                     'replies': {'steps': [['OK']], 'parameters': {'channel': 0}}}]}
-            worker.write('model.json', model)
-            worker.write('behaviour.json', table)
         def probe(worker):
             self.call(worker, 'zero', parameters={'channel': 0})
-        for path, result, lines in self.each_path(interpret=interpret, probe=probe):
+        for path, result, lines in self.each_path(interpret=self.with_a_write('identify'), probe=probe):
             with self.subTest(path=path):
                 self.assertEqual(self.packaged(result), ('zero', [REPLAYED]))
                 self.assertEqual(lines.count(b'Z0'), 1, lines)
@@ -251,6 +256,28 @@ class LiveCallRecordTests(supplied.ScriptedCase):
                 self.assertIs(probed[path]['equivalent'], False)
                 self.assertEqual(*({key: verdict[path][key] for key in ('equivalent', 'basis', 'diff')}
                                    for verdict in (executed, probed)))
+
+    def test_09_V18_a_write_that_succeeded_stays_one_when_the_host_cannot_write_its_record(self):
+        def probe(worker):
+            blocked = worker.workspace / 'tools' / 'probe'    # A file stands where the folder of the records belongs.
+            blocked.parent.mkdir(exist_ok=True)
+            blocked.write_text('not a folder', encoding='utf-8')
+            worker.got = [self.call(worker, 'zero', tool, parameters={'channel': 0})
+                          for tool in ('interface_execute', 'probe_run')]
+            blocked.unlink()
+            self.call(worker, 'level')
+        for path, result, lines in self.each_path(interpret=self.with_a_write('identify', 'level'), probe=probe):
+            with self.subTest(path=path):
+                [worker] = self.workers('probe')
+                executed, probed = worker.got
+                for got, record in ((executed, executed), (probed, probed['results'][0])):
+                    self.assertEqual((got['ok'], got['_exit'], got['probe']), (True, 0, None), got)
+                    self.assertIn('FileExistsError', got['record_error'])
+                    # What the device did is in the result, whatever became of the record.
+                    self.assertEqual([step['rx_hex'] for step in record['transcript']][-1], b'OK\n'.hex())
+                # The outcome of each write is known, so the run goes on and nothing holds back the next call.
+                self.assertEqual((lines.count(b'Z0'), result['uncertain_effect']), (2, False), result)
+                self.assertEqual(self.packaged(result), ('level', [REPLAYED]))
 
 
 if __name__ == '__main__':

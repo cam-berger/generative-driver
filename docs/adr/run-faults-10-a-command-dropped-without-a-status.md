@@ -45,8 +45,9 @@ fourth it shows nothing either way, and only a reading of the state can tell.
    and after it. `interface-model-8` [07](interface-model-8-07-table-operators-effects.md) builds that first reading
    for `add` and `toggle`, so `unchanged` belongs in the same `interface-behaviour/2`. The `accepts` row of a dropped
    command then states what makes it a drop, and a device that stored the value differs from it. Equal readings show a
-   drop only where a stored value would have differed. So the row gets no mark when the observation already held what
-   the request would have stored: the value of its parameter, or the one another `accepts` row of the operation lists.
+   drop only where a stored value would have differed. So they give the row no mark when the observation already held
+   what the request would have stored: the value of its parameter, or the one another `accepts` row of the operation
+   lists.
 3. **A step that receives nothing may say so.** Where the receive rule is `exact` with length 0, `{"hex": ""}` is the
    reply in `behaviour.json` and in `replies.json` on every channel, as on USB today (`behaviour._replies`,
    `qualify.validate_replies`). The faults that qualification puts into a reply do not apply to such a step.
@@ -66,8 +67,9 @@ effect would stay uncertain; [11](run-faults-11-a-write-the-device-refuses.md) c
   answer, as today.
 - D2. A `silent` row that states the echo and the prompt passes the check.
 - D3. A read that the device drops this way, as a row says, starts no repair.
-- D4. `unchanged` agrees when both readings are equal and differs when they are not. There is no mark without a first
-  reading, or when the observation already held what the request would have stored.
+- D4. `unchanged` differs when the readings are not equal, whatever the first one was. When they are equal it agrees,
+  but there is no mark if the observation already held what the request would have stored. Without a first reading
+  there is no mark either.
 - D5. On a serial channel, a command that never has a reply passes the check of the table and qualifies; an empty reply
   to a step that receives something stays a defect.
 

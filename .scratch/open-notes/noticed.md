@@ -56,9 +56,9 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `_toolchain/interface.py:42`: `unknown_format` only passes on to `format_refusal`. (package-format)
 - `_toolchain/interface.py:24`: `RUNTIME` is the folder of `interface_runtime`; `replay.py:22` defines another
   `RUNTIME`, the text `'replay'`, so one name stands for two unrelated things. (untangle)
-- `_toolchain/interface.py:461`, `_check_copy`: when the replay fails, `emit_check` returns before it compares
+- `_toolchain/interface.py:463`, `_check_copy`: when the replay fails, `emit_check` returns before it compares
   `README.md` and `mcp.json`, so an edited rendered file is not named beside a failed replay. (package-format)
-- `_toolchain/interface.py:644`: `model_qualify` has no `@core.tool` decorator, unlike its neighbours, so its calls
+- `_toolchain/interface.py:646`: `model_qualify` has no `@core.tool` decorator, unlike its neighbours, so its calls
   leave no event. (package-format)
 - `_toolchain/interpret.py:310` and `:325`: the interpret seal and the result of `interpret_run` still carry
   `schema_document`, which is always `INTERFACE_MODEL.md`. (package-format)
@@ -260,7 +260,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   on 2026-12-10, and three `WinError 10054` tracebacks in every hosted Windows run as of 2026-11-19. The tests pass.
   Decide whether the test device or the tests change, then keep the output free of it. (test-noise, untangle,
   dispatch-outcome)
-- `tests/test_dispatch_outcome.py:485`: the tests that a module holds no copy of a rule (01-B1, 01-B3, 01-B4) read
+- `tests/test_dispatch_outcome.py:499`: the tests that a module holds no copy of a rule (01-B1, 01-B3, 01-B4) read
   that module's source, so they check the structure of the code and break when it is rearranged. (dispatch-outcome)
 - `tests/test_distribution.py:3`: `Path` is imported and not used. (untangle)
 - `tests/test_guides.py:33`: `GONE` is a case-sensitive substring check, so `'schema 2'` would match a lowercase

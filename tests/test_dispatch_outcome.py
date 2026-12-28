@@ -1,6 +1,8 @@
 """The outcome reading through its one entry, `read`: rows are results as the tools, the runtime and the configurator
 write them."""
+import tempfile
 import unittest
+from pathlib import Path
 
 from generative_driver.dispatch_outcome import read
 
@@ -58,6 +60,10 @@ def executed(record, **extra):
     """An interface_execute result: the engine's record with the toolkit's fields."""
     return {**record, 'evidence_kind': 'live', 'timing_policy': 'real', 'model_sha256': 'a' * 64,
             'transactions': [], '_exit': 0 if record['ok'] else 1, **extra}
+
+
+# What a result of probe_run or interface_execute says in place of the record's path when the host could not write it.
+UNRECORDED = {'probe': None, 'record_error': 'OSError: [Errno 28] No space left on device'}
 
 
 class OutcomeReadingTest(unittest.TestCase):
@@ -314,6 +320,9 @@ class OutcomeReadingTest(unittest.TestCase):
             ('a live execution the model failed after the open', 'interface_execute',
              executed(interface_result(ok=False)), False),
             ('a replayed execution', 'interface_execute', executed(interface_result(), evidence_kind='replay'), False),
+            ('a live probe without its record', 'probe_run', {**probe(interface_result()), **UNRECORDED}, False),
+            ('a live execution without its record', 'interface_execute',
+             executed(interface_result(), **UNRECORDED), False),
             ('another tool', 'emit_test_live', executed(interface_result()), False),
             ('no object', 'probe_run', None, False),
         )
@@ -404,6 +413,11 @@ class OutcomeReadingTest(unittest.TestCase):
         rows = (
             # (label, name, result, keywords, leaves_uncertain)
             ('a record with ok true clears', 'interface_execute', executed(interface_result()), {}, False),
+            # The host could not write the probe record; the result still says what the device did.
+            ('an execution without its probe record clears', 'interface_execute',
+             executed(interface_result(), **UNRECORDED), {}, False),
+            ('a probe without its probe record clears', 'probe_run', {**probe(interface_result()), **UNRECORDED}, {},
+             False),
             ('a failed record whose transport was not opened clears', 'interface_execute', executed(refused), {},
              False),
             ('the identity read failed: clears', 'interface_execute',
@@ -485,6 +499,18 @@ class CallerTest(unittest.TestCase):
                 source = inspect.getsource(module)
                 self.assertFalse("get('available'" in source or "get('_exit'" in source, 'holds a copy of the test')
                 self.assertTrue('dispatch_outcome' in source and '.succeeded' in source, 'does not ask the reading')
+
+    def test_09_V18_the_scripted_worker_fails_its_step_when_a_probe_left_no_record(self):
+        import asyncio
+        from generative_driver import scripted_worker
+
+        class Tools:
+            async def call(self, name, arguments):
+                return {**probe(interface_result()), **UNRECORDED}
+        with tempfile.TemporaryDirectory() as model:
+            (Path(model) / 'model.json').write_text('{"operations": {"measure": {}}}', encoding='utf-8')
+            with self.assertRaisesRegex(scripted_worker._StepFailed, 'no record: OSError.*No space left'):
+                asyncio.run(scripted_worker._probe(Tools(), {'inputs': [model]}, None))
 
 
 if __name__ == '__main__':

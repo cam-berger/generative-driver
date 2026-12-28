@@ -177,8 +177,9 @@ def _outcome(result, succeeded):
 def _answered(name, result, succeeded):
     """Whether the call of a recording tool left a record of what the device did: a live call that succeeded, or a
     probe_run that failed for what the runtime attributes to the model after every failed record opened the transport.
-    The caller checks that the configurator supplied the connection."""
-    if name not in RECORDING_TOOLS or result.get('evidence_kind', 'live') != 'live':
+    A call whose record the host could not write (`record_error`) left none. The caller checks that the configurator
+    supplied the connection."""
+    if name not in RECORDING_TOOLS or result.get('evidence_kind', 'live') != 'live' or 'record_error' in result:
         return False
     if succeeded:
         return True

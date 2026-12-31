@@ -45,7 +45,8 @@ says that the device accepts in this way.
 1. **Reading: the end alone is silence.** `answer_of` looks for an acceptance and a declared rejection first, as today.
    Then it reads a completed reply that holds only its end, behind the echo the step declares, as `silent`, once the
    identity is verified, as for every silence. The engine marks such a reply (`end_alone`) in the transcript of a failed
-   operation alone, so records of earlier packages still replay.
+   operation alone. Records of earlier packages still replay, since a record that verifies holds successful operations
+   alone.
 2. **Check: what the device tells apart, the driver tells apart.** The check compares two `accepts` rows of a write or
    an actuation that one request can meet, as far as its arguments tell. Where the device answers them differently and
    the driver reports the same for both, a row is a defect if it does not show what the request does in the other. A row
@@ -71,7 +72,7 @@ found whatever the worker writes:
 
 | The row says | What finds the driver |
 | --- | --- |
-| `accepts`, with no effect or one that holds anyway | Part 2 |
+| `accepts`, with no effect or one that holds anyway | Part 2, if the other row lists an effect or this one holds the end alone |
 | `silent` | Part 3, or part 4 where the driver checks the echo |
 | `rejects` | The check as it is: the driver must report a rejection |
 | `accepts`, with the effect that was asked for | The device, when a tester names the row: it reads back otherwise |

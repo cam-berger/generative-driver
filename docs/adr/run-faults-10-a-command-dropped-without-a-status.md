@@ -43,14 +43,16 @@ the delimiter or the completion line that the step's receive rule names. The two
 says that the device accepts in this way.
 
 1. **Reading: the end alone is silence.** `answer_of` looks for an acceptance and a declared rejection first, as today.
-   Then it reads a completed reply that holds only its end, behind the echo the step declares, as `silent`. The engine
-   marks such a reply (`end_alone`) in the transcript of a failed operation alone, so records of earlier packages still
-   replay.
-2. **Check: what the device tells apart, the driver tells apart.** In a write or an actuation, an `accepts` row without
-   an effect is a defect when the device answers another `accepts` row differently, one request can meet either row as
-   far as its arguments tell, and the driver reports the same for both. The other row must list an effect, or hold more
-   than the end where this row holds the end alone. The defect names both rows and asks for a driver that requires the
-   confirmation.
+   Then it reads a completed reply that holds only its end, behind the echo the step declares, as `silent`, once the
+   identity is verified, as for every silence. The engine marks such a reply (`end_alone`) in the transcript of a failed
+   operation alone, so records of earlier packages still replay.
+2. **Check: what the device tells apart, the driver tells apart.** The check compares two `accepts` rows of a write or
+   an actuation that one request can meet, as far as its arguments tell. Where the device answers them differently and
+   the driver reports the same for both, a row is a defect if it does not show what the request does in the other. A row
+   shows the effects it lists, and where it lists none, the state its condition names. Where no read shows what the
+   request does, the row is a defect when it holds the end alone and the other holds more. The defect names both rows
+   and three ways out: the driver requires the confirmation, the row lists the state its reply confirms, or an output
+   hands on the device's words.
 3. **Check: the end alone against a `silent` row.** Where the unanswered step has an end, the check plays the echo and
    that end as well. A driver that accepts them is a defect, unless an `accepts` row states the same reply. Without this
    a worker can rename the row and keep the driver.
@@ -62,23 +64,24 @@ says that the device accepts in this way.
    the `interpret-interface` skill ("Behaviour") and "Answer" in `CONTEXT.md` say: "`silent`: the firmware gives no
    answer. Nothing comes back before the deadline, or only the echo and the end of the reply. The step still requires
    the confirmation. Where the firmware answers a request it ignored exactly as one it carried out, the row is `accepts`
-   without an effect."
+   without an effect." An `effect` is what a read shows afterwards, also where that state held already.
 
-Apart from `end_alone` no format changes. Whatever a worker writes for the ignored request, something finds a driver
-that reports it as done:
+Apart from `end_alone` no format changes. Within the limits below, a driver that reports the ignored request as done is
+found whatever the worker writes:
 
 | The row says | What finds the driver |
 | --- | --- |
-| `accepts`, no effect | Part 2 |
+| `accepts`, with no effect or one that holds anyway | Part 2 |
 | `silent` | Part 3, or part 4 where the driver checks the echo |
 | `rejects` | The check as it is: the driver must report a rejection |
-| `accepts`, with an effect | The device, when a tester names the row: the effect reads back otherwise |
+| `accepts`, with the effect that was asked for | The device, when a tester names the row: it reads back otherwise |
 | Nothing, the row is missing | Part 4 where the driver checks the echo, else only what `qualify` refuses |
 
 ## Limits
 
 - A line other than the echo that the device prints either way is not known as such. Only part 2 finds a driver that
   checks nothing but that line.
+- Where neither row lists an effect, part 2 knows only the end alone. A driver that takes `BUSY` for `OK` then passes.
 - `up_to` names no end, so parts 1 and 3 do not apply to it.
 - A defect starts one repair in a run. If it stands afterwards, the run notes it and its verdict stays the same.
 
@@ -104,14 +107,14 @@ alone, and an ignored write needs the same decision.
 
 `tests/test_behaviour_table.py`; D2 and D8 in scripted runs:
 
-- D1. The echo and the end alone read as `silent` for a prompt, a delimiter and a completion line. With one more line
-  they show no answer, as today.
+- D1. The echo and the end alone read as `silent` for a prompt, a delimiter and a completion line. With one more line,
+  or before the identity is verified, they show no answer, as today.
 - D2. A read that the device drops this way, as a row says, starts no repair.
 - D3. The transcript of a successful operation holds no mark, and a record made before this change replays.
 - D4. Part 2 finds the driver under `until`, `up_to`, `lines` to a completion line, and `lines` to a prompt behind an
-  undeclared echo, also where no read shows the effect.
+  undeclared echo, also where the row lists an effect that holds anyway, and where no read shows the effect.
 - D5. Part 2 finds none where the device answers both rows alike, the arguments tell the rows apart, an output hands on
-  the device's words, both rows list an effect, or the end alone is the only acceptance.
+  the device's words, both rows show the requested state, or the end alone is the only acceptance.
 - D6. Part 3 finds a driver that accepts the end alone, and none when an `accepts` row states that reply.
 - D7. Part 4 asks for the echo, but not where only the end follows it, where a refusal comes without it, or in a model
   of 8 or 7.

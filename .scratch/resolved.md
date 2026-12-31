@@ -507,17 +507,21 @@ scripted, on invented devices and scripted workers; no model ran. Removed 2026-1
 - The model document, the interpretation skill and `CONTEXT.md` define `silent` by the same rule (D9). In a scripted run
   the wrong driver goes back to interpretation once, and the corrected one reports the ignored write as failed (D8).
 
-The build made four points of the ticket exact. An end that says more than its rule names, such as `stored BUSY` for the
+The build made five points of the ticket exact. An end that says more than its rule names, such as `stored BUSY` for the
 token `stored`, is an answer. Where another row with the same reply shows the effect, the device itself hides the
-difference, and nothing is asked of the driver. Replies that differ only by the arguments of the request count as the
-same. A row must list each state that takes an argument of the request; of fixed states one is enough, since which of
-them the request is for is not known.
+difference, and nothing is asked of the driver. A row is compared with rows that only another request can meet when none
+that its own request can meet lists an effect. Replies and effects that differ only by the arguments for which their
+rows are stated count as the same, each argument compared with its own value in the other row. A row must list each
+state that takes an argument of the request; of fixed states one is enough, since which of them the request is for is
+not known.
 
 Limits. A line other than the echo that the device prints either way is not known as such. Where neither row lists an
-effect, only the end alone is known, so a driver that takes `BUSY` for `OK` passes. `up_to` names no end. Where a
-request sends an argument in binary, replies are compared only between rows with the same arguments. A row that the
-table lacks is found only behind an undeclared echo, or by `qualify`. A defect starts one repair in a run; if it stands
-afterwards, the run notes it and its verdict stays the same.
+effect, only the end alone is known, so a driver that takes `BUSY` for `OK` passes. `up_to` names no end. Between rows
+stated for different arguments, a code that equals an argument in both is taken for it, while words that follow the
+argument, such as `OFF` for `0`, and a check of the reply that the model does not declare count as another answer until
+both rows are stated for the same ones. A row that the table lacks is found only behind an undeclared echo, or by
+`qualify`. A defect starts one repair in a run; if it stands afterwards, the run notes it and its verdict stays the
+same.
 
 Left open: a driver that requires the confirmation reports an ignored write as failed, so its effect stays uncertain and
 a run on the operator's binding stops (ticket 11). Two other ways to drop a command are in the open notes.

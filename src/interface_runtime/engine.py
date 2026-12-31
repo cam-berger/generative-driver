@@ -836,19 +836,31 @@ def _only_end(data, rx):
     return data.endswith(end) and not data[:-len(end)].strip(b"\r\n")
 
 
-def _mark_end_alone(model, result, exc):
-    """Set `end_alone` in the last transcript entry of an operation that failed with `exc`, when that exchange read a
-    whole reply that holds nothing but its end, and the operation failed on it: the step's `expect` refused the reply,
-    or an output reads it. Then the device gave no answer (`behaviour.answer_of`). An operation that succeeded is
-    never marked, so a record made before the mark still replays."""
-    entry = result["transcript"][-1] if result["transcript"] else {}
-    if entry.get("status") != "completed" or entry["op"] == "delay":
+def _accepts(operation, step, data):
+    """Whether a reply that `step` read, as `_visible` gives it, meets the step's `expect` and holds the value of every
+    output that reads it."""
+    try:
+        for decoder in operation["outputs"].values():
+            if decoder["from"] == step.get("capture"):
+                value = _decode(decoder, {decoder["from"]: data})
+                if "value" in decoder:
+                    meanings.check_value(value, decoder["value"])
+    except Exception:
+        return False
+    return _matches(data, step.get("expect", {}))
+
+
+def _mark_end_alone(model, result):
+    """Set `end_alone` in the last exchange of an operation that failed, when it read a whole reply that holds nothing
+    but its end and the model does not accept that reply. Then the device gave no answer (`behaviour.answer_of`). An
+    operation that succeeded is never marked, so a record made before the mark still replays."""
+    entry = next((entry for entry in reversed(result["transcript"]) if entry["op"] != "delay"), {})
+    if entry.get("status") != "completed":
         return
     operation = model["operations"][entry["operation"]]
     step = operation["steps"][entry["step"]]
-    failed_on_it = (getattr(exc, "where", None) == "expect"
-                    or any(decoder["from"] == step.get("capture") for decoder in operation["outputs"].values()))
-    if failed_on_it and _only_end(bytes.fromhex(entry["rx_hex"])[entry.get("echo_bytes", 0):], step["rx"]):
+    data = bytes.fromhex(entry["rx_hex"])[entry.get("echo_bytes", 0):]
+    if _only_end(data, step["rx"]) and not _accepts(operation, step, _visible(data, step["rx"])):
         entry["end_alone"] = True
 
 
@@ -1290,7 +1302,7 @@ class Session:
             if hasattr(exc, 'invalid_outputs'):
                 result['invalid_outputs'] = exc.invalid_outputs
             if validated:
-                _mark_end_alone(model, result, exc)
+                _mark_end_alone(model, result)
             if validated and self.transport is not None:
                 try:
                     self.close()

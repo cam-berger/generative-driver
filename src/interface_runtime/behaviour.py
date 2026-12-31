@@ -21,7 +21,7 @@ import struct
 
 from . import checks, meanings
 from .engine import (SCHEMA as MODEL_SCHEMA, ModelError, _FORMATS, _LENGTH_FORMATS, _accepted_frames, _arguments,
-                     _echo, _encode, _encoded_parts, _end_bytes, _only_end, validate_model)
+                     _echo, _encode, _encoded_parts, _end_bytes, _frame_read, _only_end, validate_model)
 from .qualify import (ScriptedStream, _echoed, _exchange_steps, _execute, _is_hex, _receive_bound, _reply_bytes,
                       _script, default_parameters)
 
@@ -64,8 +64,8 @@ def answer_of(result):
     (docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md, decision 4)."""
     if result.get('ok') is True:
         return 'accepts'
-    transcript = result.get('transcript')
-    last = transcript[-1] if type(transcript) is list and transcript and type(transcript[-1]) is dict else {}
+    transcript = result.get('transcript') if type(result.get('transcript')) is list else []
+    last = next((entry for entry in reversed(transcript) if type(entry) is dict and entry.get('op') != 'delay'), {})
     if result.get('ok') is not False or last.get('operation') != result.get('operation'):
         return None
     if last.get('status') == 'completed' and last.get('device_rejected') is True:
@@ -681,35 +681,55 @@ def _unlisted_rejections(model, listed):
     return defects
 
 
-_WORDS = re.compile(r'(-?\d+(?:\.\d+)?)|[^\W\d_]+|\S', re.ASCII)
+_SIGNS = re.compile(r'((?:(?<!\w)-)?\d+(?:\.\d+)?)|\S', re.ASCII)
+
+
+def _signs(text):
+    """The numbers of a text and its other characters, in order and without blanks."""
+    return [float(found[1]) if found[1] else found[0] for found in _SIGNS.finditer(text)]
+
+
+def _agree(one, another, arguments):
+    """Whether two sequences are equal but for the arguments of the two requests that they are about: where the one
+    holds what its request gives for an argument, the other may hold what its own gives for the same. `arguments`
+    holds these pairs of sequences."""
+    pairs = [pair for pair in arguments if pair[0] != pair[1]]
+    at = to = 0
+    while at < len(one) or to < len(another):
+        mine, theirs = next((pair for pair in pairs if one[at:at + len(pair[0])] == pair[0]
+                             and another[to:to + len(pair[1])] == pair[1]), (one[at:at + 1], another[to:to + 1]))
+        if mine != theirs and (mine, theirs) not in pairs:
+            return False
+        at, to = at + len(mine), to + len(theirs)
+    return True
 
 
 def _same(text, row, another, other):
-    """Whether a text about the listed row `row` and another about `other` are the same. Where the rows state different
-    arguments for the request, the texts hold the same numbers, words and signs but for these arguments."""
-    mine, theirs = [set(one['replies']['parameters'].values()) for one in (row, other)]
-    if mine == theirs:
-        return text == another
-    words, others = [[float(found[1]) if found[1] else found[0] for found in _WORDS.finditer(one)]
-                     for one in (text, another)]
-    return len(words) == len(others) and all(
-        word == like or (word in mine and like in theirs) for word, like in zip(words, others))
+    """Whether a text about the listed row `row` and another about `other` hold the same numbers and other characters
+    but for the arguments for which each row states the request."""
+    mine, theirs = [one['replies']['parameters'] for one in (row, other)]
+    return _agree(_signs(text), _signs(another),
+                  [(_signs(str(mine[name])), _signs(str(theirs[name]))) for name in mine])
 
 
 def _stated(step, reply):
-    """The bytes of a reply that a row states for `step`, without the echo before it."""
-    return _reply_bytes(step, _echoed(reply)[1])
+    """The bytes of a reply that a row states for `step`, without the echo before it and, for a declared frame, without
+    what follows its body: its check only repeats the rest."""
+    data = _reply_bytes(step, _echoed(reply)[1])
+    if step['rx']['mode'] not in ('frame', 'frames'):
+        return data
+    return data[:checks.frame_data_end(data, _frame_read(data, step['rx'])[1])]
 
 
 def _alike(steps, row, other):
     """Whether the device answers two listed rows alike: their replies differ at most by the arguments of the request.
-    A request that sends an argument in binary may get it back in binary, under a check. There rows stated for
-    different arguments count as answered alike."""
-    if row['replies']['parameters'] != other['replies']['parameters'] and any(
-            'setup' in step or any(part.get('format', 'ascii') != 'ascii' for part in step['tx']) for step in steps):
-        return True
-    return all(_same(_stated(step, mine).decode('latin-1'), row, _stated(step, theirs).decode('latin-1'), other)
-               for step, mine, theirs in zip(steps, row['replies']['steps'], other['replies']['steps']))
+    A request that holds a number in binary or a check gets them back byte by byte as it sent them."""
+    stated = lambda one: [_stated(step, reply) for step, reply in zip(steps, one['replies']['steps'])]
+    replies = list(zip(stated(row), stated(other)))
+    if all('check' not in part and part.get('format', 'ascii') == 'ascii' for step in steps for part in step['tx']):
+        return all(_same(mine.decode('latin-1'), row, theirs.decode('latin-1'), other) for mine, theirs in replies)
+    sent = lambda one: [part for step in steps for part in _encoded_parts(step['tx'], one['replies']['parameters'])]
+    return all(_agree(mine, theirs, zip(sent(row), sent(other))) for mine, theirs in replies)
 
 
 def _shows(rows, steps, row, other):
@@ -737,8 +757,11 @@ def _shows(rows, steps, row, other):
                 if _same(json.dumps(entry['observation'], sort_keys=True), row, read, other)]
 
     def holds(effect):
-        named = [test['expected'] for test in of(effect, row['when'].get('state', ())) if test['operator'] == 'eq']
-        return state(effect) in ([state(mine) for mine in of(effect, row['effect'])] or named)
+        seen = [state(mine) for mine in of(effect, row['effect'])] or [
+            test['expected'] for test in of(effect, row['when'].get('state', ())) if test['operator'] == 'eq']
+        if 'parameter' in effect['becomes']:
+            return state(effect) in seen
+        return any(_same(json.dumps(value), row, json.dumps(state(effect)), other) for value in seen)
 
     def switched(effect):
         return any(row not in _may_apply(rows, parameters, lambda seen: (
@@ -748,25 +771,36 @@ def _shows(rows, steps, row, other):
     return all(map(holds, asked)) if asked else any(holds(effect) or switched(effect) for effect in other['effect'])
 
 
+def _beside(row, accepted, met):
+    """The accepts rows that the accepts row `row` is compared with: those that one request can meet as well. The
+    request that `row` is stated for goes first: if it can meet a row that lists an effect, that says what this
+    request does, and the rows that only another request can meet are left out. `met` holds, by the id of each row of
+    `accepted`, the ids of the rows that the request it is stated for can meet."""
+    def share(requests):
+        return [other for other in accepted if other is not row
+                and any({row['id'], other['id']} <= met[request['id']] for request in requests)]
+    own = share([row])
+    return own if any(other['effect'] for other in own) else share(accepted)
+
+
 def _hidden_answers(model, listed, results):
     """A defect for each implemented accepts row of a write or an actuation whose answer the driver hides: one request
-    can meet the row and another accepts row, the device answers that one otherwise, the driver reports the same
-    success for both, and no row that the device answers like this one shows what the request does in the other
-    (`_shows`). Where only the arguments decide which of two rows holds, nothing is hidden: the caller knows them.
-    `results` holds the replay of each implemented row by its id."""
+    can meet the row and another accepts row (`_beside`), the device answers that one otherwise, the driver reports
+    the same success for both, and no row that the device answers like this one shows what the request does in the
+    other (`_shows`). Where only the arguments decide which of two rows holds, nothing is hidden: the caller knows
+    them. `results` holds the replay of each implemented row by its id."""
     defects = []
     for name, rows in listed.items():
         if model['operations'][name]['effect'] == 'read':
             continue
         steps, named = _exchange_steps(model['operations'][name]), {}
         accepted = [row for row in rows if row['answer'] == 'accepts' and row['id'] in results]
-        met = {(one['id'], another['id']) for row in accepted
-               for one, another in itertools.permutations(_may_apply(rows, row['replies']['parameters'], _not_read), 2)}
+        met = {row['id']: {one['id'] for one in _may_apply(rows, row['replies']['parameters'], _not_read)}
+               for row in accepted}
         reported = {row['id']: json.dumps(results[row['id']]['outputs'], sort_keys=True) for row in accepted}
         for row in accepted:
             alike = [like for like in accepted if _alike(steps, row, like)]
-            other = next((other['id'] for other in accepted
-                          if (row['id'], other['id']) in met and named.get(other['id']) != row['id']
+            other = next((other['id'] for other in _beside(row, accepted, met) if named.get(other['id']) != row['id']
                           and _same(reported[row['id']], row, reported[other['id']], other)
                           and not any(_shows(rows, steps, like, other) for like in alike)), None)
             if other is None:
@@ -777,8 +811,9 @@ def _hidden_answers(model, listed, results):
                                     'reports the same success for both, and this row does not show what the request '
                                     'does in the other. If the device did not carry the request out, let the step '
                                     'require the confirmation and list the row as rejects or silent. If the reply '
-                                    "confirms a state that held already, list that state in the row's effect. "
-                                    "Otherwise hand the device's words on as an output"})
+                                    "confirms a state that held already, list that state in the row's effect. If "
+                                    'only their arguments make the replies differ, state both rows for the same '
+                                    "ones. Otherwise hand the device's words on as an output"})
     return defects
 
 
@@ -807,7 +842,7 @@ def _behind_request(step, reply, parameters):
         sent = _encode(step['tx'], parameters).strip(b'\r\n')
     except (struct.error, ValueError, TypeError, KeyError):
         return None
-    data = _stated(step, reply)
+    data = _echoed(reply)[0] + _stated(step, reply)
     return data[len(sent):] if sent and re.match(re.escape(sent) + rb'[\r\n]', data) else None
 
 

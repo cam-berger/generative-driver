@@ -146,10 +146,14 @@ class ReadingTests(unittest.TestCase):
 
     def test_10_D1_a_reading_that_finds_nothing_in_the_end_alone_is_silence_too(self):
         model = shell.shell_model()
-        step = model['operations']['read_level']['steps'][0]
-        step['rx'] = UNTIL
-        del step['expect']
-        self.assertEqual(answer_of(self.ask(model, {b'level': b'> '}, 'read_level', {})), 'silent')
+        operation = model['operations']['read_level']
+        operation['steps'][0]['rx'] = UNTIL
+        del operation['steps'][0]['expect']
+        confirmed = {**WORDS['said'], 'from': 'level', 'value': {'type': 'string', 'enum': ['OK']}}
+        for title, output in (('no number', operation['outputs']['level']), ('no value it may have', confirmed)):
+            with self.subTest(reading=title):
+                operation['outputs'] = {'level': output}
+                self.assertEqual(answer_of(self.ask(model, {b'level': b'> '}, 'read_level', {})), 'silent')
 
     def test_10_D1_an_operation_that_fails_on_an_earlier_reply_was_answered(self):
         # Its last exchange ends at the prompt alone, as the driver expects; what fails is the reading before it.
@@ -158,9 +162,20 @@ class ReadingTests(unittest.TestCase):
         query = {**operation['steps'][0], 'rx': UNTIL}
         del query['expect']
         operation['steps'] = [query, {**write(UNTIL, text='quiet', contains_text='> '), 'capture': 'quiet'}]
-        result = self.ask(model, {b'level': b'level=unknown\r\nOK\r\n> ', b'quiet': b'> '}, 'read_level', {})
-        self.assertEqual((result['ok'], result['transcript'][-1]['step']), (False, 1), result)
-        self.assertIsNone(answer_of(result))
+        for besides in ({}, {'quiet': {'from': 'quiet', 'kind': 'hex'}}):    # An output that reads the prompt alone.
+            with self.subTest(outputs_besides=list(besides)):
+                operation['outputs'] = {**operation['outputs'], **besides}
+                result = self.ask(model, {b'level': b'level=unknown\r\nOK\r\n> ', b'quiet': b'> '}, 'read_level', {})
+                self.assertEqual((result['ok'], result['transcript'][-1]['step']), (False, 1), result)
+                self.assertIsNone(answer_of(result))
+
+    def test_10_D1_a_delay_after_the_last_exchange_does_not_hide_its_silence(self):
+        model = shell.shell_model()
+        steps = model['operations']['read_level']['steps']
+        steps[0]['rx'] = UNTIL
+        del steps[0]['expect']
+        steps.append({'op': 'delay', 'ms': 1})
+        self.assertEqual(answer_of(self.ask(model, {b'level': b'> '}, 'read_level', {})), 'silent')
 
     def test_10_D3_a_record_made_before_this_change_is_the_record_made_now_and_replays(self):
         # What the runtime before `end_alone` recorded of a write that a shell confirms with its prompt alone.
@@ -186,6 +201,49 @@ class ReadingTests(unittest.TestCase):
                   'parameters': {'level': 7}, 'allow_effects': ['write'], **earlier}
         found = check_probe(model, record, 'its digest')
         self.assertEqual((found['ok'], found['defects']), (True, []))
+
+
+def cells(spec, first, *rows):
+    """What the check says of a shell that keeps a level in each of its cells, which a request names by the argument
+    `cell` of the kind `spec`: the names of the rows it finds at fault. `first` is a cell, and `rows` are those of the
+    write, `cell <cell> <level>`, each as `stored` makes it."""
+    model, table = shell.shell_model(), shell.shell_behaviour()
+    read, store = model['operations']['read_level'], model['operations']['set_level']
+    read['steps'] = [shell.command([{'text': 'cell '}, argument('cell')], 'level', 2, first_line_prefix='level=')]
+    store['steps'] = [shell.command([{'text': 'cell '}, argument('cell'), {'text': ' '}, argument('level')],
+                                    'done', 2)]
+    read['parameters'], store['parameters'] = {'cell': spec}, {'cell': spec, 'level': NUMBER}
+    table['operations']['read_level']['rows'][0]['replies'] = {
+        'parameters': {'cell': first}, 'steps': [shell.said(f'cell {first}', 'level=4', 'OK')]}
+    table['operations']['set_level']['rows'] = list(rows)
+    return [name for name, _, _ in defects(model, table)]
+
+
+def stored(name, cell, level, *lines, when=None, at=None, becomes=None):
+    """The row `set_level.<name>` of that shell: it says `lines` to `cell <cell> <level>`, and the cell `at`, else the
+    one of the request, holds the level that `becomes` gives, else the one of the request."""
+    effect = {'observation': {**LEVEL, 'parameters': {'cell': cell if at is None else at}},
+              'becomes': becomes or {'parameter': 'level'}}
+    return row('set_level.' + name, 'accepts', [shell.said(f'cell {cell} {level}', *lines)], when=when,
+               effect=[effect], parameters={'cell': cell, 'level': level})
+
+
+def pump(reply, *codes, level=9, **step):
+    """What the check says of the pump when it answers a write by `reply(level, code)`: with the first of `codes` and
+    for the level `level` while its panel is locked, which changes nothing, else with the second and for the level 7.
+    `step` changes the exchange. The result is the names of the rows at fault."""
+    model, table = shell.pump_model(), shell.pump_behaviour()
+    exchange = model['operations']['set_level']['steps'][0]
+    rows = table['operations']['set_level']['rows']
+    del rows[1:]
+    if step:    # Another reply has neither the bytes that `match` compares nor the pump's refusal, which is a frame.
+        exchange.update(step)
+        del exchange['match'], rows[:]
+    answers = lambda name, level, code, **of: row('set_level.' + name, 'accepts', [{'hex': reply(level, code).hex()}],
+                                                  parameters={'level': level}, **of)
+    rows += [answers('locked', level, codes[0], when={'unobservable': 'the panel is locked'}),
+             answers('ok', 7, codes[1], effect=REQUESTED)]
+    return [name for name, _, _ in defects(model, table)]
 
 
 class ToldApartTests(unittest.TestCase):
@@ -267,6 +325,37 @@ class ToldApartTests(unittest.TestCase):
         self.assertEqual([name for name, _, _ in check(right, *rows(right, 'BUSY level=0'))], ['set_level.busy'])
         self.assertEqual(check(right, *rows(right, 'level=0.0')), [])
 
+    def test_10_D4_a_number_that_another_argument_gives_does_not_stand_in_for_the_requested_one(self):
+        for title, locked in (
+                ('the cell', stored('locked', 2, 5, 'LOCKED', 'OK', when=BUSY, at=5)),
+                ('the level', stored('locked', 2, 1, 'LOCKED', 'OK', when=BUSY, becomes={'value': 2}))):
+            with self.subTest(another=title):
+                self.assertEqual(cells(NUMBER, 1, locked, stored('ok', 1, 7, 'OK')), ['set_level.locked'])
+
+    def test_10_D4_a_code_that_the_driver_does_not_read_tells_the_rows_of_a_binary_request_apart(self):
+        coded = {'rx': {'mode': 'exact', 'length': 2}, 'expect': {'prefix_hex': '52'}}
+        framed = {'rx': {'mode': 'frame', 'sync_hex': 'c121', 'length': 7, 'max_bytes': 7, 'check': shell.CHECK},
+                  'expect': {'prefix_hex': 'c12100'}}
+        for title, reply, step in (
+                ('a code alone', lambda level, code: bytes([0x52, code]), coded),
+                ('the level and a code in a frame', lambda level, code: shell.framed(f'c121{level:04x}{code:02x}'),
+                 framed)):
+            for level in (7, 9):    # Stated for the same request, and for another.
+                with self.subTest(reply=title, level=level):
+                    self.assertEqual(pump(reply, 0, 1, level=level, **step), ['set_level.locked'])
+                    self.assertEqual(pump(reply, 1, 1, level=level, **step), [])
+
+    def test_10_D4_a_row_whose_own_request_no_other_row_carries_out_is_compared_with_what_others_do(self):
+        # Both rows are stated for a level that the shell refuses at any other time.
+        step = WRONG['until the prompt']
+        above, up_to = [{'input': [{'parameter': 'level', 'operator': operator, 'value': 100}]}
+                        for operator in ('gt', 'le')]
+        rows = [accepts('busy', step, when=BUSY, level=150),
+                accepts('locked', step, 'LOCKED', when={'unobservable': 'the panel is locked'}, level=150),
+                row('set_level.high', 'rejects', [said(step, 'level 150', 'ERR range')], when=above,
+                    parameters={'level': 150}), accepts('ok', step, 'OK', when=up_to, effect=REQUESTED)]
+        self.assertEqual([name for name, _, _ in check(step, *rows)], ['set_level.busy', 'set_level.locked'])
+
     def test_10_D5_rows_that_the_device_or_the_arguments_do_not_leave_hidden_are_no_defect(self):
         right, any_reply = RIGHT['until the prompt'], WRONG['until the prompt']
         ok = accepts('ok', right, 'OK', effect=REQUESTED)
@@ -274,8 +363,8 @@ class ToldApartTests(unittest.TestCase):
         cases = {
             'the device answers both alike': (right, [accepts('busy', right, 'OK', when=BUSY), ok]),
             'alike but for the argument it repeats': (right, [
-                accepts('busy', right, 'level=9', 'OK', when=BUSY, level=9),
-                accepts('ok', right, 'level=7', 'OK', effect=REQUESTED)]),
+                accepts('busy', right, 'level=  9', 'LED-9', 'OK', when=BUSY, level=9),
+                accepts('ok', right, 'level=100', 'LED-100', 'OK', effect=REQUESTED, level=100)]),
             'the argument tells the rows apart': (right, [
                 accepts('off', right, 'OFF', 'OK', level=0,
                         when={'input': [{'parameter': 'level', 'operator': 'eq', 'value': 0}]}), ok]),
@@ -312,32 +401,41 @@ class ToldApartTests(unittest.TestCase):
                 accepts('on', step, 'ON', 'OK', effect=on[1], level='toggle'))
         self.assertEqual(check(step, *rows, parameters={}), [])
 
-    def test_10_D5_rows_that_store_at_the_address_each_request_names_show_the_same(self):
-        model, table = shell.shell_model(), shell.shell_behaviour()
-        read, store = model['operations']['read_level'], model['operations']['set_level']
-        read['steps'] = [shell.command([{'text': 'cell '}, argument('cell')], 'level', 2, first_line_prefix='level=')]
-        store['steps'] = [shell.command([{'text': 'cell '}, argument('cell'), {'text': ' '}, argument('level')],
-                                        'done', 2)]
-        read['parameters'], store['parameters'] = {'cell': NUMBER}, {'cell': NUMBER, 'level': NUMBER}
-        table['operations']['read_level']['rows'][0]['replies'] = {
-            'parameters': {'cell': 1}, 'steps': [shell.said('cell 1', 'level=4', 'OK')]}
-        stored = lambda name, cell, level, *lines, when=None: row(
-            'set_level.' + name, 'accepts', [shell.said(f'cell {cell} {level}', *lines)], when=when,
-            parameters={'cell': cell, 'level': level},
-            effect=[{'observation': {**LEVEL, 'parameters': {'cell': cell}}, 'becomes': {'parameter': 'level'}}])
-        table['operations']['set_level']['rows'] = [stored('same', 2, 5, 'UNCHANGED', 'OK', when=BUSY),
-                                                    stored('ok', 1, 7, 'OK')]
-        self.assertEqual(defects(model, table), [])
+    def test_10_D5_a_row_is_compared_with_what_the_device_does_for_its_own_request(self):
+        # The shell names the state it switches to, and does so too while its panel is locked and nothing changes.
+        step, switch = RIGHT['until the prompt'], {'level': {'type': 'string', 'enum': ['on', 'off']}}
+        rows = [accepts(state, step, state.upper(), 'OK', level=state, effect=level_is(level)[1],
+                        when={'input': [{'parameter': 'level', 'operator': 'eq', 'value': state}]})
+                for state, level in (('on', 100), ('off', 0))]
+        for says, found in (('ON', []), ('LOCKED', ['set_level.locked'])):
+            with self.subTest(says=says):
+                locked = accepts('locked', step, says, 'OK', when=BUSY, level='on')
+                self.assertEqual([name for name, _, _ in check(step, locked, *rows, parameters=switch)], found)
 
-    def test_10_D5_a_frame_that_repeats_the_request_differs_only_by_its_argument(self):
-        # The pump confirms a write by sending the request again, also while its panel is locked and nothing changes.
-        model, table = shell.pump_model(), shell.pump_behaviour()
-        again = lambda level: {'hex': shell.framed('c1200010' + level.to_bytes(2, 'big').hex()).hex()}
-        table['operations']['set_level']['rows'][1:] = [
-            row('set_level.locked', 'accepts', [again(9)], when={'unobservable': 'the panel is locked'},
-                parameters={'level': 9}),
-            row('set_level.ok', 'accepts', [again(7)], parameters={'level': 7}, effect=REQUESTED)]
-        self.assertEqual(defects(model, table), [])
+    def test_10_D5_rows_that_store_what_each_request_asks_where_it_asks_show_the_same(self):
+        names = {'type': 'string', 'enum': ['ch1', 'ch2']}
+        for spec, (one, another) in ((NUMBER, (1, 2)), (names, ('ch1', 'ch2'))):
+            for title, same, ok in (('as the argument', {}, {}),
+                                    ('as its value', {'becomes': {'value': 5}}, {'becomes': {'value': 7}})):
+                with self.subTest(cells=(one, another), level=title):
+                    self.assertEqual(cells(spec, one, stored('same', another, 5, 'UNCHANGED', 'OK', when=BUSY, **same),
+                                           stored('ok', one, 7, 'OK', **ok)), [])
+
+    def test_10_D5_a_binary_reply_that_repeats_the_request_differs_only_by_its_argument(self):
+        # The pump confirms a write also while its panel is locked and nothing changes.
+        again = lambda level, _: shell.framed(f'c1200010{level:04x}')
+        text = lambda level, _: shell.framed(f'#{level}'.encode('ascii').hex())
+        checked = {'check': 'crc16_ccitt_false', 'over_parts': [0, 2], 'byteorder': 'big'}
+        for title, reply, step in (
+                ('a frame', again, {}),
+                ('a count of bytes', again, {'rx': {'mode': 'exact', 'length': 8}, 'expect': {'prefix_hex': 'c120'}}),
+                ('no check', lambda level, _: bytes([0x52, 0, level]), {
+                    'tx': [{'hex': '52'}, {'arg': 'level', 'format': 'u16be'}], 'rx': {'mode': 'exact', 'length': 3},
+                    'expect': {'prefix_hex': '52'}}),
+                ('text under a check', text, {
+                    'tx': [{'text': '#'}, argument('level'), checked], 'rx': UP_TO, 'expect': {'prefix_hex': '23'}})):
+            with self.subTest(reply=title):
+                self.assertEqual(pump(reply, 0, 0, **step), [])
 
 
 class SilentRowTests(unittest.TestCase):
@@ -383,6 +481,9 @@ class UndeclaredEchoTests(unittest.TestCase):
                 self.assertIn('declares no echo', what)
                 declared = write(rx, **expect)
                 self.assertEqual(check(declared, accepts('ok', declared, 'OK', effect=REQUESTED)), [])
+                # A row may say itself that the shell sends an echo. The step still does not.
+                stated = check(step, accepts('ok', declared, 'OK', effect=REQUESTED))
+                self.assertEqual([place for _, place, _ in stated], ['operations.set_level.steps.0'])
 
     def test_10_D7_a_request_sent_back_as_the_whole_confirmation_is_no_echo_to_declare(self):
         step = write(PROMPT, echo=False, first_line_prefix='level ')

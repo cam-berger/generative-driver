@@ -1,22 +1,10 @@
-10 dropped, and nothing comes back: a silent row is valid
-10 dropped, and answered as if accepted
+open notes: a command the device drops and answers as if accepted
    an accepts row with no effect is valid
    the level goes from 20 to 20: the row is marked agreed
    the level goes from 20 to 77: the row is marked agreed
-10 a command that never has a reply, on a serial channel: the model is valid
+open notes: a command that never has a reply, on a serial channel: the model is valid
    a row that says so is a defect
    an entry of replies.json that says so is refused: a binary reply is {"hex": "<nonempty hexadecimal bytes>"}
-10 dropped, and only the prompt comes back
-   a row that says accepts is a defect
-   a row that says rejects is a defect
-   a row that says silent is valid
-   on the device, the silent row is marked None, answer None, error model: response expectation mismatch
-   in a run, repairs started: 1
-10 dropped, only the prompt comes back, and the driver takes that for an acceptance
-   checks an echo it does not declare: the model is valid, the table is valid, the driver qualifies
-      in a run: level 7 is reported done, the level stays 40, the row is marked agreed; repairs started: 0; Final verdict: equivalent
-   checks the prompt: the model is valid, the table is valid, the driver does not qualify (operation:unrelated)
-      in a run: level 7 is reported done, the level stays 40, the row is marked agreed; repairs started: 0; Final verdict: equivalent
 11 supplied device: a write the device answers with ERR, a read, another write
    set_level {'level': 99}: answered b'ERR range\n', device_rejected True, predicted by {'answer': 'rejects', 'rows': ['set_level.high']}
    level {}: ok
@@ -25,6 +13,18 @@
    device replaced: 1
 11 operator's binding: a write the device answers with ERR, a read, another write
    set_level {'level': 99}: answered b'ERR range\n', device_rejected True, predicted by {'answer': 'rejects', 'rows': ['set_level.high']}
+   measure {}: ok
+   set_level {'level': 10}: NOT SENT: Outstanding effect is uncertain; nothing that would change the device is sent until the operator resolves it
+   acquire interpret probe; blocked, safety: Outstanding effect requires operator reconciliation
+   device replaced: 0
+11 supplied device: a write the device ignores, with the end of a reply alone, a read, another write
+   set_level {'level': 99}: answered b'\n', device_rejected None, predicted by {'answer': 'silent', 'rows': ['set_level.high']}
+   level {}: ok
+   set_level {'level': 10}: NOT SENT: Outstanding effect is uncertain; nothing that would change the device is sent until the operator resolves it
+   acquire interpret probe ground emit reuse; completed, completed: Frozen driver awaits independent evaluation
+   device replaced: 1
+11 operator's binding: a write the device ignores, with the end of a reply alone, a read, another write
+   set_level {'level': 99}: answered b'\n', device_rejected None, predicted by {'answer': 'silent', 'rows': ['set_level.high']}
    measure {}: ok
    set_level {'level': 10}: NOT SENT: Outstanding effect is uncertain; nothing that would change the device is sent until the operator resolves it
    acquire interpret probe; blocked, safety: Outstanding effect requires operator reconciliation

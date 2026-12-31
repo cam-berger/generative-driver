@@ -815,6 +815,43 @@ def _visible(data, rx):
     return b"".join(line + b"\n" for line in whole if line not in (b"", b"\r")) + tail
 
 
+def _end_bytes(rx):
+    """The bytes that end every reply of a receive rule, as the rule names them: the delimiter, the prompt or the
+    completion line. None for a rule that names none."""
+    if rx["mode"] == "until":
+        return bytes.fromhex(rx["delimiter_hex"])
+    if rx["mode"] != "lines":
+        return None
+    [(key, value)] = rx["end"].items()
+    newline = "" if key == "prompt" else "\r\n" if rx.get("newline") == "crlf" else "\n"
+    return (value + newline).encode("ascii")
+
+
+def _only_end(data, rx):
+    """Whether a whole reply to the receive rule `rx` holds nothing but its end, and blank lines before that."""
+    end = _end_bytes(rx)
+    if end is None:
+        return False
+    data, end = data.replace(b"\r\n", b"\n"), end.replace(b"\r\n", b"\n")
+    return data.endswith(end) and not data[:-len(end)].strip(b"\r\n")
+
+
+def _mark_end_alone(model, result, exc):
+    """Set `end_alone` in the last transcript entry of an operation that failed with `exc`, when that exchange read a
+    whole reply that holds nothing but its end, and the operation failed on it: the step's `expect` refused the reply,
+    or an output reads it. Then the device gave no answer (`behaviour.answer_of`). An operation that succeeded is
+    never marked, so a record made before the mark still replays."""
+    entry = result["transcript"][-1] if result["transcript"] else {}
+    if entry.get("status") != "completed" or entry["op"] == "delay":
+        return
+    operation = model["operations"][entry["operation"]]
+    step = operation["steps"][entry["step"]]
+    failed_on_it = (getattr(exc, "where", None) == "expect"
+                    or any(decoder["from"] == step.get("capture") for decoder in operation["outputs"].values()))
+    if failed_on_it and _only_end(bytes.fromhex(entry["rx_hex"])[entry.get("echo_bytes", 0):], step["rx"]):
+        entry["end_alone"] = True
+
+
 def _rejects(step):
     """The line prefixes a `lines` step declares as the device's rejections. A reply holding such a line may end
     without its completion line: the transport ends the read there (`transports._Stream._line_end`)."""
@@ -1252,6 +1289,8 @@ class Session:
                 result['error']['fault'] = Fault.MODEL.value if isinstance(exc, UnicodeError) else Fault.HOST.value
             if hasattr(exc, 'invalid_outputs'):
                 result['invalid_outputs'] = exc.invalid_outputs
+            if validated:
+                _mark_end_alone(model, result, exc)
             if validated and self.transport is not None:
                 try:
                     self.close()

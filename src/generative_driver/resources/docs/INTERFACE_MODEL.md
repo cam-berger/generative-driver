@@ -44,7 +44,7 @@ def execute(model: dict, operation: str, parameters=None, *, binding=None,
 
 USB endpoints must match descriptor types/directions; exactly one device must match the binding. No implicit configuration change/kernel-driver detach: explicit binding grants are required. USB-CDC uses UART and an OS serial binding. Only USB supports `control`.
 
-Results use `interface-result/1`: `ok`, operation, outputs, units, `identity_verified` and ordered transcript (operation/step, TX/RX hex, USB setup; `echo_bytes` and `frame` *(9)* where a step read an echo or one of several frames). Failure adds `error:{code,message}` and empty outputs/units. A decoded output outside the `value` its model states fails with `output_schema_violation`, and the reading is kept under `invalid_outputs`. `attempted` does not prove bytes reached the device; `completed` means response shape passed, not expectations/decoding. Replay cannot imply hardware verification. Model errors are `validation_error`, post-open expectation/decoder errors `execution_error`; transport errors retain their own codes.
+Results use `interface-result/1`: `ok`, operation, outputs, units, `identity_verified` and ordered transcript (operation/step, TX/RX hex, USB setup; `echo_bytes` and `frame` *(9)* where a step read an echo or one of several frames; `end_alone` where an operation failed on a reply that held nothing but its end). Failure adds `error:{code,message}` and empty outputs/units. A decoded output outside the `value` its model states fails with `output_schema_violation`, and the reading is kept under `invalid_outputs`. `attempted` does not prove bytes reached the device; `completed` means response shape passed, not expectations/decoding. Replay cannot imply hardware verification. Model errors are `validation_error`, post-open expectation/decoder errors `execution_error`; transport errors retain their own codes.
 
 `validate_model` returns `ok`, `defects:[{where,what}]`, and `checks_run`, which names the format the model was read as. A model with a tag other than the three read is refused, and the defect names the tag. Unknown fields are rejected, not ignored.
 
@@ -98,7 +98,7 @@ A receive rule states every reply the device can send for the request, and each 
 
 The read takes exactly the echo's bytes first, within the step's deadline, and compares each with the request as it arrives. The first that differs fails `echo_mismatch` and names its position; the transcript keeps the bytes received. `rx`, `expect`, `match`, the capture and every decoder then see the reply without the echo, so `max_bytes` and `max_lines` bound the reply alone. The transcript's `rx_hex` holds the echo and then the reply, and `echo_bytes` says how many of its bytes are the echo. A probe record keeps the echo as `echo_hex`, and replay compares it with the request again. Like `timeout`, `echo_mismatch` is the model's fault once the identity verified in the same execution, and the host's before.
 
-The echo is verified, never skipped. State it only where the firmware's code sends the request's bytes back unchanged, and state every byte of it: an echo that the firmware edits is in "Unsupported". Without `echo`, the bytes of an echo are read as the first bytes of the reply. An echo and then nothing before the deadline is the device's silence, as no byte at all is, and a `silent` row predicts it.
+The echo is verified, never skipped. State it where the firmware's code sends the request's bytes back unchanged before every reply, a refusal included, and only there, and state every byte of it: an echo that the firmware edits is in "Unsupported". A console sends the echo and the end of its reply for a request it ignores too, so neither confirms anything. An echo and then nothing before the deadline, or then only the end of the reply, is the device's silence, as no byte at all is, and a `silent` row predicts it. Without `echo`, the bytes of an echo are read as the first bytes of the reply, and a check that they meet passes for an ignored request.
 
 ## Expectations and decoding
 
@@ -359,7 +359,13 @@ Only the emitted driver applies preconditions. Before each call it runs the obse
 
 `behaviour.json` (`interface-behaviour/1`), delivered beside `model.json`, lists for each operation every answer the firmware's code can give: one row for each condition, with the reply, the effect on state and the code it was read from. The model says how a request is sent; the table says what the firmware answers, and when.
 
-An answer is `accepts`, `rejects` (a reply the step's `reject_line_prefix` or `reject_prefix_hex` names) or `silent` (no reply before the deadline). The operation sends its request in every row: a condition under which the firmware rejects or ignores the request is a row, never a command put in front of the request.
+An answer is one of three:
+
+- `accepts`: a reply that meets the step's `expect`.
+- `rejects`: a reply that the step's `reject_line_prefix` or `reject_prefix_hex` names.
+- `silent`: the firmware gives no answer. Nothing comes back before the deadline, or only the echo and the end of the reply. The step still requires the confirmation. Where the firmware answers a request it ignored exactly as one it carried out, the row is `accepts` without an effect.
+
+The end of a reply is the prompt, the delimiter or the completion line that the step's `rx` names. The operation sends its request in every row: a condition under which the firmware rejects or ignores the request is a row, never a command put in front of the request.
 
 ```json
 {"schema":"interface-behaviour/1","operations":{
@@ -387,8 +393,8 @@ An answer is `accepts`, `rejects` (a reply the step's `reject_line_prefix` or `r
 | `id` | Text, unique in the table. Keep it across repairs while the row means the same. |
 | `when` | Any of `state`, `input` and `unobservable`. All listed tests must hold; an empty `when` always holds. `state` is 1–16 tests `{observation, operator, expected}`: the observation of a precondition (a read operation without preconditions, its arguments, one output), with `eq` or `ne`. `input` is 1–16 tests `{parameter, operator, value}` on the operation's own parameters, with `lt`, `le`, `gt`, `ge`, `eq` or `ne`. `unobservable` is text naming a condition no read operation reports, such as a pending flag. |
 | `answer` | `accepts`, `rejects` or `silent`. |
-| `effect` | What a read shows afterwards: entries `{observation, becomes}`, where `becomes` is `{"value": v}` or `{"parameter": name}`. Empty or absent when no read operation changes; an effect no read shows goes in `description`. |
-| `replies` | The firmware's reply in this row, as one operation's entry of `replies.json`: the `parameters` that reach the row, and `steps`. An `accepts` row replies to every exchange step, a `rejects` row to the steps up to the one rejected, a `silent` row to the steps before the one left unanswered, often none. |
+| `effect` | What a read shows afterwards, also where that state held already: entries `{observation, becomes}`, where `becomes` is `{"value": v}` or `{"parameter": name}`. Empty or absent when the request sets nothing that a read shows; an effect no read shows goes in `description`. |
+| `replies` | The firmware's reply in this row, as one operation's entry of `replies.json`: the `parameters` that reach the row, and `steps`. An `accepts` row replies to every exchange step, a `rejects` row to the steps up to the one rejected, a `silent` row to the steps before the one left unanswered, often none: an echo and an end that come back for that one are not stated. |
 | `evidence_refs` | 1–32 texts citing the code the row was read from. |
 | `description` | Text that is not blank. |
 
@@ -396,6 +402,12 @@ An answer is `accepts`, `rejects` (a reply the step's `reject_line_prefix` or `r
 
 - **Listed.** The table is valid and every operation has a row. Every rejection frame of a `frames` receive *(9)* is the reply of a `rejects` row that ends at that step; one that no row replies with is a defect that names the frame.
 - **Implemented.** Each row's replies, run through the model's own engine over the scripted device that qualification uses, give the row's answer, and the driver reads every reply whole. A reply given as lines is sent with the newline its step declares, after the echo its entry states, and a prompt with no line end (see "Qualification"). A `rejects` row needs its reply among the step's rejections and a read that completes on it (see "Complete line replies"). A `rejects` or `silent` row whose parameters the model does not take is reported as not implemented, without a defect: the driver refuses that call before the device is contacted.
+- **Told apart.** What a console sends for a request it ignores must not pass for an acceptance. Each of these is a defect:
+  - The driver accepts the end of a reply alone where a row says `silent`, and no `accepts` row states that reply.
+  - A step declares no `echo` *(9)*, and the replies stated for it all begin with the request sent back, an accepted one with more than its end behind that.
+  - One request can meet two `accepts` rows of a write or an actuation, the device answers them differently, the driver reports the same for both, and one row does not show what the request does in the other. A row shows the effects it lists or, where it lists none, the state its `when` names. Where neither row lists an effect, the end alone shows less than any other reply.
+
+  There are three ways out: let `expect` require the confirmation and list the row as `silent` or `rejects`; list the state that the reply confirms as the row's `effect`; or hand the device's words on as an output.
 - **No other task's command.** An exchange before an operation's last must not send a request that another operation's last exchange can send. The check tries the ends of the arguments' ranges; an exchange with more combinations than it tries is listed under `inconclusive`.
 
 The configurator runs the same check on what interpretation hands on, and a defect returns to interpretation once. Probe and ground test rows on the device by their `id`. A rejection or silence that a row predicts is the device's answer, not a difference from the model. A row with a condition the device cannot show, an `unobservable` text or a state read that fails, is tested only when the device is in that state. A result whose `row` holds `unobserved` did not count: the device cannot show the condition it names, and did what the rows in `predicted_by` say. It is no difference and starts no repair; the ledger records `condition_not_observed`. Bring the device into that state by a known sequence of the model's operations and name the row again.

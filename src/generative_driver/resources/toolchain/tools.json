@@ -560,7 +560,7 @@
     },
     {
       "name": "behaviour_check",
-      "description": "Check the behaviour table (behaviour.json, interface-behaviour/1) of a model folder against its model,\noffline. Returns defects and, for each listed row, whether the model implements it: with the row's replies\nthe model's own engine reports the row's answer. Also a defect: an operation that sends another task's command\nbefore its own. No device and no ground truth; a missing table is one defect at behaviour.json.\n",
+      "description": "Check the behaviour table (behaviour.json, interface-behaviour/1) of a model folder against its model,\noffline. Returns defects and, for each listed row, whether the model implements it: with the row's replies\nthe model's own engine reports the row's answer. Also a defect: what a console sends for a request it ignores\npasses for an acceptance, or an operation sends another task's command before its own. No device and no ground\ntruth; a missing table is one defect at behaviour.json.\n",
       "inputSchema": {
         "properties": {
           "run_dir": {

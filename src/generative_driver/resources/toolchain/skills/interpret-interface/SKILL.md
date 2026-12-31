@@ -37,12 +37,12 @@ In `model.json`, write a `description` of each operation, parameter and output, 
 
 ## Behaviour
 
-In `behaviour.json`, list for each operation every answer the firmware's code can give: one row for each condition, in the order the handler checks them, with the reply, the effect a read shows afterwards and the code you read it from. `INTERFACE_MODEL.md`, "Behaviour table", gives the format. A mode or a value for which the firmware rejects or ignores the request is a row there, not only a sentence in `NOTES.md`. Later stages test the device row by row, and an answer a row predicts is never held against the model.
+In `behaviour.json`, list for each operation every answer the firmware's code can give: one row for each condition, in the order the handler checks them, with the reply, the effect a read shows afterwards and the code you read it from. `INTERFACE_MODEL.md`, "Behaviour table", gives the format. A mode or a value for which the firmware rejects or ignores the request is a row there, not only a sentence in `NOTES.md`. `silent`: the firmware gives no answer. Nothing comes back before the deadline, or only the echo and the end of the reply. The step still requires the confirmation. Where the firmware answers a request it ignored exactly as one it carried out, the row is `accepts` without an effect. Where a reply confirms a state that held already, that state is the row's effect. Later stages test the device row by row, and an answer a row predicts is never held against the model.
 
 ## Finish
 
 Run `python3 validate.py .` and fix defects. Predict replies from handlers/literals, independently of the model: `interface-replies/1` has one line array per exchange; `/2` has whole-frame `{"hex": ...}` replies including checks; `/3` states the echo the firmware sends before a reply as `echo_hex`. Include completion lines and parameter values; exclude delay steps.
 
-Run `python3 behaviour_check.py .` and fix its defects: every operation has a row, each row's replies give the row's answer through the model, and no operation sends another's request before its own.
+Run `python3 behaviour_check.py .` and fix its defects: every operation has a row, each row's replies give the row's answer through the model, what a console sends for a request it ignores does not pass for an acceptance, and no operation sends another's request before its own.
 
 Run `python3 qualify.py . replies.json`; do not finish until every operation with replies qualifies. It tests complete/fragmented/faulted predictions, not device truth. Return model, replies, behaviour table, notes and exact gaps; later probes/grounding establish behavior. Do not modify validators, qualifier, checker, toolkit or sealed inputs. The host records usage; never invent token counts.

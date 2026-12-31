@@ -107,6 +107,15 @@ def _echoed(reply):
     return bytes.fromhex(reply['echo_hex']), reply['lines'] if 'lines' in reply else {'hex': reply['hex']}
 
 
+def _reply_bytes(step, reply, newline=b'\n'):
+    """The bytes the scripted device sends for a reply to `step` in its plain form (`_echoed`): lines that end with
+    `newline`, but for the last entry of a reply that ends at a `prompt`, or the bytes of `{"hex": ...}`."""
+    if type(reply) is dict:
+        return bytes.fromhex(reply['hex'])
+    prompted = step['rx']['mode'] == 'lines' and 'prompt' in step['rx']['end']
+    return newline.join(line.encode('ascii') for line in reply) + (b'' if prompted else newline)
+
+
 def validate_replies(model, replies):
     """Structural check of an interface-replies/1, /2 or /3 fixture against the model it qualifies."""
     _require(type(replies) is dict and replies.get('schema') in REPLIES_SCHEMAS,
@@ -722,10 +731,7 @@ def _script(model, replies, operation, parameters, newline, fault=None, fault_ph
                 if not applicable:
                     return None, expected_tx
             end = b'\r\n' if declared and step['rx'].get('newline') == 'crlf' else newline
-            sent = [s.encode('ascii') for s in lines]
-            prompted = step['rx']['mode'] == 'lines' and 'prompt' in step['rx']['end']
-            raw = (b'' if applied in ('timeout', 'disconnect') else
-                   end.join(sent) if prompted else end.join(sent) + end)
+            raw = b'' if applied in ('timeout', 'disconnect') else _reply_bytes(step, lines, end)
             script.append((echo + raw, applied, unprompted))
     return script, expected_tx
 

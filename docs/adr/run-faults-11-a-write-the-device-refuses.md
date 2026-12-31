@@ -4,6 +4,19 @@ Status: needs-triage
 
 Seams: configurator (`dispatch_outcome`, `dispatch_record`), [ADR 0011](0011-what-leaves-an-effect-uncertain.md).
 
+## The workstream
+
+`run-faults` corrects faults of the kit that runs with a model show. It has no decision record. Tickets
+[01 to 06](../../.scratch/resolved.md#run-faults-tickets-01-to-06),
+[07 to 09](../../.scratch/resolved.md#run-faults-tickets-07-to-09) and
+[10](../../.scratch/resolved.md#run-faults-ticket-10) are resolved, and the rule of the first entry holds for this one
+too. The owner asked for it on 2026-12-27 and said on 2026-12-28 that it can wait. What it says of the kit was seen
+with scripted workers on invented devices: [script](../../.scratch/run-faults/experiment/faults.py),
+[output](../../.scratch/run-faults/experiment/results.txt).
+
+It comes before the next run on a physical device, which its fault halts, and does not start before the owner approves
+its design.
+
 ## State: open, and as decided
 
 ADR 0011, decision 2: an effect stays uncertain when the command may have been sent "and its execution did not
@@ -20,6 +33,10 @@ predicts:
   resolved. One plain refusal halts the run, so on a physical device this is no small fault.
 
 It is also why a `rejects` row of a write is never sent, and so never shown on a device (`behaviour.UNCERTAIN_WRITE`).
+
+A write that the device ignores ends the same way. Since ticket 10 a driver has to require the confirmation, so it
+reports such a write as failed. The options below settle a declared rejection alone; whether what a read shows may
+settle an ignored write too belongs to the same decision.
 
 ## Options
 

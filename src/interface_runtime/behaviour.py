@@ -3,7 +3,8 @@
 Decision of the user, 2026-11-28 (pilot-20261127, in `.scratch/resolved.md`): what the firmware does when it says no is
 tracked formally, not in notes. The table lists, for each operation, every answer the firmware's code can give: one
 row for each condition, in the order the handler checks them, so the first row whose `when` holds applies. An answer
-is `accepts`, `rejects` (a reply the model declares as an error) or `silent` (nothing before the deadline).
+is `accepts`, `rejects` (a reply the model declares as an error) or `silent` (nothing before the deadline, or only the
+echo and the end of the reply: run-faults ticket 10, in `.scratch/resolved.md`).
 
 `behaviour_check` needs no device and reads no truth. It says whether the table is listed (valid against its model),
 whether each row is implemented (the model's own engine, given the row's replies, reports the row's answer) and
@@ -15,12 +16,14 @@ device answered as the row predicts.
 import itertools
 import json
 import math
+import re
 import struct
 
 from . import checks, meanings
-from .engine import ModelError, _FORMATS, _LENGTH_FORMATS, _accepted_frames, _arguments, _encode, validate_model
-from .qualify import (ScriptedStream, _echoed, _exchange_steps, _execute, _is_hex, _receive_bound, _script,
-                      default_parameters)
+from .engine import (SCHEMA as MODEL_SCHEMA, ModelError, _FORMATS, _LENGTH_FORMATS, _accepted_frames, _arguments,
+                     _echo, _encode, _encoded_parts, _end_bytes, _only_end, validate_model)
+from .qualify import (ScriptedStream, _echoed, _exchange_steps, _execute, _is_hex, _receive_bound, _reply_bytes,
+                      _script, default_parameters)
 
 SCHEMA = 'interface-behaviour/1'
 ANSWERS = ('accepts', 'rejects', 'silent')
@@ -55,8 +58,9 @@ def _number(value):
 def answer_of(result):
     """`accepts`, `rejects` or `silent` as one execution result (`interface-result/1`) shows the device answered the
     requested operation, else None. A rejection is that operation's last exchange, completed, with a reply the model
-    declares as an error. Silence is that exchange timing out with nothing received, after the identity verified.
-    The echo of the request is not an answer: an exchange that received its whole echo and nothing more was silent
+    declares as an error. Silence is that exchange without an answer, after the identity verified: it timed out with
+    nothing received, or the driver failed on a whole reply that holds nothing but its end (`end_alone`). The echo of
+    the request is not an answer either way
     (docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md, decision 4)."""
     if result.get('ok') is True:
         return 'accepts'
@@ -69,7 +73,8 @@ def answer_of(result):
     error = result.get('error') if type(result.get('error')) is dict else {}
     received, echoed = last.get('rx_hex'), last.get('echo_bytes')
     nothing = received == '' or (type(echoed) is int and type(received) is str and len(received) == 2 * echoed)
-    silent = error.get('code') == 'timeout' and last.get('status') == 'attempted' and nothing
+    silent = last.get('end_alone') is True or (error.get('code') == 'timeout' and last.get('status') == 'attempted'
+                                               and nothing)
     return 'silent' if silent and result.get('identity_verified') is True else None
 
 
@@ -99,6 +104,26 @@ def _status(row, parameters, reading):
         elif not _STATE_OPERATORS[test['operator']](seen['value'], test['expected']):
             return False
     return None if unknown else True
+
+
+def _may_apply(rows, parameters, reading):
+    """The listed rows of an operation that may be the first whose condition holds for a call with these `parameters`,
+    in order: those that `reading` does not rule out, through the first that holds for certain, where the firmware
+    stops. A row is left out when a row before it, whose input tests these `parameters` meet, holds whenever it does
+    (`_covers`)."""
+    found = []
+    for row in rows:
+        status = _status(row, parameters, reading)
+        if status is not False and not any(_covers(before, row, inputs_hold=True) for before in found):
+            found.append(row)
+        if status is True:
+            break
+    return found
+
+
+def _not_read(observation):
+    """What `_status` is told of an observation that is not made."""
+    return {'observation': observation}
 
 
 def _hidden(row, reading):
@@ -255,24 +280,13 @@ def row_call(model, table, operation, parameters, identifier, read, send):
 def predicted_answer(model, table, operation, parameters, result):
     """For a call of `operation` that named no row: `{answer, rows}` when `result` shows the device rejected the
     request or stayed silent and rows of the valid `model`'s `table` give that answer for these `parameters`, else
-    None. No condition is read: the rows are taken in order with their input tests alone, a row with a condition on
-    the device may hold, and the first row that holds for certain ends the search, as the firmware stops there. A row
-    is left out when a row before it, whose input tests these `parameters` meet, holds whenever it does (`_covers`):
-    for this call the firmware would have stopped at that one."""
+    None. No condition is read: a row with a condition on the device may hold (`_may_apply`)."""
     given = answer_of(result)
     if given not in ('rejects', 'silent'):
         return None
     listed, _ = listed_rows(model, table)
-    unread = lambda observation: {'observation': observation}
-    rows, open_rows = [], []
-    for row in listed.get(operation, ()):
-        status = _status(row, parameters, unread)
-        if status is not False:
-            if row['answer'] == given and not any(_covers(before, row, inputs_hold=True) for before in open_rows):
-                rows.append(row['id'])
-            open_rows.append(row)
-        if status is True:
-            break
+    rows = [row['id'] for row in _may_apply(listed.get(operation, ()), parameters, _not_read)
+            if row['answer'] == given]
     return {'answer': given, 'rows': rows} if rows else None
 
 
@@ -667,6 +681,160 @@ def _unlisted_rejections(model, listed):
     return defects
 
 
+_WORDS = re.compile(r'(-?\d+(?:\.\d+)?)|[^\W\d_]+|\S', re.ASCII)
+
+
+def _same(text, row, another, other):
+    """Whether a text about the listed row `row` and another about `other` are the same. Where the rows state different
+    arguments for the request, the texts hold the same numbers, words and signs but for these arguments."""
+    mine, theirs = [set(one['replies']['parameters'].values()) for one in (row, other)]
+    if mine == theirs:
+        return text == another
+    words, others = [[float(found[1]) if found[1] else found[0] for found in _WORDS.finditer(one)]
+                     for one in (text, another)]
+    return len(words) == len(others) and all(
+        word == like or (word in mine and like in theirs) for word, like in zip(words, others))
+
+
+def _stated(step, reply):
+    """The bytes of a reply that a row states for `step`, without the echo before it."""
+    return _reply_bytes(step, _echoed(reply)[1])
+
+
+def _alike(steps, row, other):
+    """Whether the device answers two listed rows alike: their replies differ at most by the arguments of the request.
+    A request that sends an argument in binary may get it back in binary, under a check. There rows stated for
+    different arguments count as answered alike."""
+    if row['replies']['parameters'] != other['replies']['parameters'] and any(
+            'setup' in step or any(part.get('format', 'ascii') != 'ascii' for part in step['tx']) for step in steps):
+        return True
+    return all(_same(_stated(step, mine).decode('latin-1'), row, _stated(step, theirs).decode('latin-1'), other)
+               for step, mine, theirs in zip(steps, row['replies']['steps'], other['replies']['steps']))
+
+
+def _shows(rows, steps, row, other):
+    """Whether a listed accepts row shows what the request does in the accepts row `other` of the same operation.
+
+    - `other` lists states that take an argument of the request: each holds after the row too, for its own arguments.
+    - `other` lists fixed states alone, and which of them the request is for is not known: one of them holds after the
+      row too, or the row switches it to another.
+    - Neither row lists an effect, since no read shows what the request does: the reply has to tell, and the row shows
+      less when its reply is the end alone and the reply in `other` holds more.
+
+    A state holds after a row that lists it or, when the row lists none for that observation, names it in its
+    condition. A row switches a state when it could not apply had the state it lists held before the request."""
+    if not other['effect']:
+        alone = lambda one: [_only_end(_stated(step, reply), step['rx'])
+                             for step, reply in zip(steps, one['replies']['steps'])]
+        return bool(row['effect']) or not any(mine and not theirs for mine, theirs in zip(alone(row), alone(other)))
+    parameters = row['replies']['parameters']
+    state = lambda effect: effect['becomes'].get('value', parameters.get(effect['becomes'].get('parameter')))
+
+    def of(effect, entries):
+        """The effects or state tests of the row that read what `effect` reads, be it for the row's own arguments."""
+        read = json.dumps(effect['observation'], sort_keys=True)
+        return [entry for entry in entries
+                if _same(json.dumps(entry['observation'], sort_keys=True), row, read, other)]
+
+    def holds(effect):
+        named = [test['expected'] for test in of(effect, row['when'].get('state', ())) if test['operator'] == 'eq']
+        return state(effect) in ([state(mine) for mine in of(effect, row['effect'])] or named)
+
+    def switched(effect):
+        return any(row not in _may_apply(rows, parameters, lambda seen: (
+            {'value': state(mine)} if seen == mine['observation'] else _not_read(seen)))
+            for mine in of(effect, row['effect']))
+    asked = [effect for effect in other['effect'] if 'parameter' in effect['becomes']]
+    return all(map(holds, asked)) if asked else any(holds(effect) or switched(effect) for effect in other['effect'])
+
+
+def _hidden_answers(model, listed, results):
+    """A defect for each implemented accepts row of a write or an actuation whose answer the driver hides: one request
+    can meet the row and another accepts row, the device answers that one otherwise, the driver reports the same
+    success for both, and no row that the device answers like this one shows what the request does in the other
+    (`_shows`). Where only the arguments decide which of two rows holds, nothing is hidden: the caller knows them.
+    `results` holds the replay of each implemented row by its id."""
+    defects = []
+    for name, rows in listed.items():
+        if model['operations'][name]['effect'] == 'read':
+            continue
+        steps, named = _exchange_steps(model['operations'][name]), {}
+        accepted = [row for row in rows if row['answer'] == 'accepts' and row['id'] in results]
+        met = {(one['id'], another['id']) for row in accepted
+               for one, another in itertools.permutations(_may_apply(rows, row['replies']['parameters'], _not_read), 2)}
+        reported = {row['id']: json.dumps(results[row['id']]['outputs'], sort_keys=True) for row in accepted}
+        for row in accepted:
+            alike = [like for like in accepted if _alike(steps, row, like)]
+            other = next((other['id'] for other in accepted
+                          if (row['id'], other['id']) in met and named.get(other['id']) != row['id']
+                          and _same(reported[row['id']], row, reported[other['id']], other)
+                          and not any(_shows(rows, steps, like, other) for like in alike)), None)
+            if other is None:
+                continue
+            named[row['id']] = other
+            defects.append({'where': row['_where'], 'row': row['id'],
+                            'what': f"the device answers this row otherwise than row '{other}', the driver "
+                                    'reports the same success for both, and this row does not show what the request '
+                                    'does in the other. If the device did not carry the request out, let the step '
+                                    'require the confirmation and list the row as rejects or silent. If the reply '
+                                    "confirms a state that held already, list that state in the row's effect. "
+                                    "Otherwise hand the device's words on as an output"})
+    return defects
+
+
+def _passes_the_end_alone(model, name, row, identity, listed):
+    """Whether the driver takes a reply that holds nothing but its end, behind the echo its step declares, for an
+    acceptance of the exchange that a listed silent row leaves unanswered. Never where the receive rule names no end,
+    nor where an accepts row states that reply: there the device accepts in this way."""
+    index, parameters = len(row['replies']['steps']), row['replies']['parameters']
+    step = _exchange_steps(model['operations'][name])[index]
+    end = _end_bytes(step['rx'])
+    if end is None or any(_only_end(_stated(step, other['replies']['steps'][index]), step['rx'])
+                          for other in listed[name] if other['answer'] == 'accepts'):
+        return False
+    echo = _echo(step, _encoded_parts(step['tx'], parameters))
+    reply = {'hex': end.hex(), **({} if echo is None else {'echo_hex': echo.hex()})}
+    replies = {'steps': [*row['replies']['steps'], reply], 'parameters': parameters}
+    _, result, _ = _replay(model, name, {**row, 'answer': 'accepts', 'replies': replies}, identity)
+    asked = [entry for entry in result['transcript'] if entry['operation'] == name and entry['op'] != 'delay']
+    return result['ok'] or len(asked) > index + 1
+
+
+def _behind_request(step, reply, parameters):
+    """What a stated reply holds behind the request when it begins with it, sent back on a line of its own; else
+    None."""
+    try:
+        sent = _encode(step['tx'], parameters).strip(b'\r\n')
+    except (struct.error, ValueError, TypeError, KeyError):
+        return None
+    data = _stated(step, reply)
+    return data[len(sent):] if sent and re.match(re.escape(sent) + rb'[\r\n]', data) else None
+
+
+def _undeclared_echoes(model, listed):
+    """A defect for each exchange that declares no `echo` although an accepted reply to it begins with the request sent
+    back and holds more than that and its end. A console sends an echo whether or not the device carries the request
+    out, so a check that the echo meets takes an ignored request for a done one. Where a row states a reply without
+    it, the device repeats the request as part of an answer, and there is no echo to declare."""
+    defects = []
+    if model['schema'] != MODEL_SCHEMA or model['channel']['type'] == 'usb':
+        return defects
+    for name, rows in listed.items():
+        for index, step in enumerate(_exchange_steps(model['operations'][name])):
+            if 'echo' in step or step['rx']['mode'] not in ('lines', 'until', 'up_to'):
+                continue
+            replies = [(row, _behind_request(step, row['replies']['steps'][index], row['replies']['parameters']))
+                       for row in rows if index < len(row['replies']['steps'])]
+            more = [row['id'] for row, rest in replies if row['answer'] == 'accepts' and rest is not None
+                    and rest.strip(b'\r\n') and not _only_end(rest, step['rx'])]
+            if more and all(rest is not None for _, rest in replies):
+                defects.append({'where': f'operations.{name}.steps.{index}', 'row': more[0],
+                                'what': 'the reply begins with the request sent back, and the step declares no echo. '
+                                        'Declare it, and state it before the reply in each row: a console sends it '
+                                        'whether or not the device carries the request out'})
+    return defects
+
+
 def behaviour_check(model, table):
     """Check a behaviour table against its model, offline: `{ok, defects, rows}`.
 
@@ -676,9 +844,15 @@ def behaviour_check(model, table):
     - Implemented: each listed row's `replies`, run through the model's own engine over the scripted device that
       qualification uses, give the row's answer and are read whole. `rows` holds
       `{id, operation, answer, implemented}` for each listed row, in order, with a `reason` when it is not
-      implemented and the text of its `unobservable` condition when its `when` holds one. A row that is not implemented is a defect, except a
-      `rejects` or `silent` row whose parameters the model refuses before the device is contacted: which values an
-      operation sends is the model's declaration, so that row is reported and nothing more.
+      implemented and the text of its `unobservable` condition when its `when` holds one. A row that is not
+      implemented is a defect, except a `rejects` or `silent` row whose parameters the model refuses before the
+      device is contacted: which values an operation sends is the model's declaration, so that row is reported and
+      nothing more.
+    - Told apart (run-faults ticket 10, in `.scratch/resolved.md`): what a console sends for a request that it ignores
+      does not pass for an acceptance. The driver does not accept the end of a reply alone where a row says `silent`
+      (`_passes_the_end_alone`), does not report the same success for answers that the device tells apart, unless the
+      rows show that the request did the same (`_hidden_answers`), and declares the echo of a request where a reply
+      begins with it (`_undeclared_echoes`).
     - No other task's command: an exchange before an operation's last must not send a request that another
       operation's last exchange can send. The requests are tried at the ends of the arguments' ranges; an exchange
       with more combinations than are tried is listed under `inconclusive`, which is left out when empty.
@@ -693,7 +867,7 @@ def behaviour_check(model, table):
     if listed and identity is None and not any(defect['where'].startswith('operations.' + first) for defect in defects):
         defects.append({'where': 'operations.' + first, 'what': 'the identity operation needs an accepts row: its '
                                                                 'replies come first when any row is replayed'})
-    rows = []
+    rows, results = [], {}
     for name, entries in listed.items():
         for row in entries:
             entry = {'id': row['id'], 'operation': name, 'answer': row['answer'], 'implemented': False}
@@ -713,8 +887,16 @@ def behaviour_check(model, table):
                 entry['reason'] = 'no accepts row of the identity operation to replay before it'
                 continue
             given, result, unread = _replay(model, name, row, identity)
+            if given == row['answer'] == 'silent' and _passes_the_end_alone(model, name, row, identity, listed):
+                entry['reason'] = 'the driver takes the end of a reply alone for an acceptance'
+                defects.append({'where': row['_where'], 'row': row['id'],
+                                'what': 'the row says the firmware is silent, but ' + entry['reason'] + '. A console '
+                                        'sends that end for a request it ignores too: let the step require the '
+                                        'confirmation, or state the end alone in an accepts row where the firmware '
+                                        'accepts in this way'})
+                continue
             if given == row['answer'] and not unread:
-                entry['implemented'] = True
+                entry['implemented'], results[row['id']] = True, result
                 continue
             if given == row['answer']:
                 entry['reason'] = 'the driver leaves part of the row\'s replies unread'
@@ -730,7 +912,9 @@ def behaviour_check(model, table):
                             'what': 'the row says the firmware ' + _SAID[row['answer']].replace('reports silence',
                                     'is silent') + ', but ' + entry['reason'] + '. A rejection is a reply the step\'s '
                                     'reject_line_prefix or reject_prefix_hex names; silence is no reply before the '
-                                    'deadline'})
+                                    'deadline, or only the echo and the end of the reply'})
+    defects.extend(_hidden_answers(model, listed, results))
+    defects.extend(_undeclared_echoes(model, listed))
     defects.extend(_unlisted_rejections(model, listed))
     others, inconclusive = _other_tasks(model)
     defects.extend(others)

@@ -4,8 +4,9 @@ Finished Runs and workstreams whose files have left the tree. Each entry says wh
 decisions of the user it recorded and what it left open. The full text of every removed file stays in Git history:
 `git show e8f30b7:<path>` for everything removed on 2026-12-10, `git show 2e149be:<path>` for the spec files, issues
 folders and map of plans removed on 2026-12-20, the commits of pull request 64, the last of them `17c1cff`, for
-reply-shapes and run-faults 01 to 06, and `fbe8102` of pull request 74 for run-faults 07 to 09, whose files never
-reached the main branch. Code and tests cite these entries by name, such as "pilot-20261127 ticket 02, part E".
+reply-shapes and run-faults 01 to 06, `fbe8102` of pull request 74 for run-faults 07 to 09, whose files never
+reached the main branch, and `e209ac2` of pull request 76 for run-faults 10. Code and tests cite these entries by
+name, such as "pilot-20261127 ticket 02, part E".
 Findings noticed during this work and still open are in [open-notes/noticed.md](open-notes/noticed.md). Open work is
 not here: tickets and decision records are in [docs/adr](../docs/adr/README.md).
 
@@ -486,6 +487,40 @@ Evidence is scripted, on invented devices and scripted workers. The scripted run
 Left open: whether workers follow the text of 07, which only runs with a model show. Count the rounds that decline
 and the commands tied to the wrong task, before and after. If rounds still decline, the operator's statement of
 authority over the firmware is the next step; it waits for the owner as before. Two limits are in the open notes.
+
+### run-faults, ticket 10
+
+[PR 76](https://github.com/cam-berger/generative-driver/pull/76). A console can ignore a request and still send the echo
+and the end of its reply: the prompt, a delimiter or a completion line. A driver that took these for an acceptance
+reported an ignored write as done, and nothing sent it back, since one worker writes the table and the model. The owner
+asked on 2026-12-31 for a ticket around a stricter check and approved it the same day with both choices as recommended:
+every end of a reply counts, not the prompt alone, and an echo that a step does not declare is a defect. It amends
+decision 4 of [ADR 0018](../docs/adr/0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md). Evidence is
+scripted, on invented devices and scripted workers; no model ran. Removed 2026-12-31, from `docs/adr/`.
+
+- The echo and the end of a reply alone read as `silent` (`behaviour.answer_of`). The engine marks such a reply,
+  `end_alone`, in the transcript of an operation that failed on it and nowhere else, so the records of earlier packages
+  still replay (D1 to D3).
+- `behaviour_check` finds a driver that reports the same success for two accepted answers of the device, when one does
+  not show what the request does in the other (D4, D5); a driver that takes the end alone for an acceptance where a row
+  says `silent` (D6); and an echo that the step does not declare (D7).
+- The model document, the interpretation skill and `CONTEXT.md` define `silent` by the same rule (D9). In a scripted run
+  the wrong driver goes back to interpretation once, and the corrected one reports the ignored write as failed (D8).
+
+The build made four points of the ticket exact. An end that says more than its rule names, such as `stored BUSY` for the
+token `stored`, is an answer. Where another row with the same reply shows the effect, the device itself hides the
+difference, and nothing is asked of the driver. Replies that differ only by the arguments of the request count as the
+same. A row must list each state that takes an argument of the request; of fixed states one is enough, since which of
+them the request is for is not known.
+
+Limits. A line other than the echo that the device prints either way is not known as such. Where neither row lists an
+effect, only the end alone is known, so a driver that takes `BUSY` for `OK` passes. `up_to` names no end. Where a
+request sends an argument in binary, replies are compared only between rows with the same arguments. A row that the
+table lacks is found only behind an undeclared echo, or by `qualify`. A defect starts one repair in a run; if it stands
+afterwards, the run notes it and its verdict stays the same.
+
+Left open: a driver that requires the confirmation reports an ignored write as failed, so its effect stays uncertain and
+a run on the operator's binding stops (ticket 11). Two other ways to drop a command are in the open notes.
 
 ## Removed earlier
 

@@ -49,6 +49,12 @@ driver that works. The Modbus half was measured before, on 2026-12-10
    captures and decoders get the reply without it. An echo that matches ties a reply to its request. It is never an
    acceptance: a console echoes before it parses. So an echo and then nothing before the deadline is the device's
    silence.
+
+   Amended 2026-12-31, by the owner's decision: a console also ends its reply to a request that it ignored. So an
+   echo and then only the end of the reply is the device's silence too. The end is the prompt, the delimiter or the
+   completion line that the receive rule names. Where the device does accept with the end alone, an `accepts` row
+   says so. The two other ways the owner was shown: only a prompt counts, or an echo that a step does not declare
+   is no defect ([run-faults ticket 10](../../.scratch/resolved.md#run-faults-ticket-10)).
 5. **`prompt`.** The `end` of a `lines` receive may be `{"prompt": text}`: whole lines, none starting with the prompt,
    then the prompt with no line end. Expectations and decoders get the lines without it.
 6. **The tag.** The additions are `interface-model/9`. The tool still reads 8 and 7 as the same language without the

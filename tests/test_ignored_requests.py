@@ -345,6 +345,16 @@ class ToldApartTests(unittest.TestCase):
                     self.assertEqual(pump(reply, 0, 1, level=level, **step), ['set_level.locked'])
                     self.assertEqual(pump(reply, 1, 1, level=level, **step), [])
 
+    def test_10_D4_rows_stated_for_the_same_request_differ_by_any_byte_and_any_name(self):
+        start = {'op': 'exchange', 'timeout_ms': 200, 'capture': 'done', 'tx': [{'hex': '52'}],
+                 'rx': {'mode': 'exact', 'length': 2}, 'expect': {'prefix_hex': '52'}}
+        rows = [row('set_level.' + name, 'accepts', [{'hex': reply}], when=when, effect=effect, parameters={})
+                for name, reply, when, effect in (('locked', '5209', BUSY, ()), ('ok', '5220', None, level_is(100)[1]))]
+        self.assertEqual([name for name, _, _ in check(start, *rows, parameters={})], ['set_level.locked'])
+        names = {'type': 'string', 'enum': ['ch1', 'ch 1']}
+        self.assertEqual(cells(names, 'ch1', stored('locked', 'ch1', 5, 'LOCKED', 'OK', when=BUSY, at='ch 1'),
+                               stored('ok', 'ch1', 5, 'OK')), ['set_level.locked'])
+
     def test_10_D4_a_row_whose_own_request_no_other_row_carries_out_is_compared_with_what_others_do(self):
         # Both rows are stated for a level that the shell refuses at any other time.
         step = WRONG['until the prompt']
@@ -420,6 +430,21 @@ class ToldApartTests(unittest.TestCase):
                 with self.subTest(cells=(one, another), level=title):
                     self.assertEqual(cells(spec, one, stored('same', another, 5, 'UNCHANGED', 'OK', when=BUSY, **same),
                                            stored('ok', one, 7, 'OK', **ok)), [])
+
+    def test_10_D5_an_argument_that_begins_like_another_does_not_take_its_place(self):
+        # The shell confirms `level <port> <pin>` with the pin, also while its panel is locked and nothing changes.
+        step = {**shell.command([{'text': 'level '}, argument('port'), {'text': ' '}, argument('pin')], 'done', 4),
+                'rx': UNTIL, 'expect': {'contains_text': 'OK'}}
+        spec = {'port': {'type': 'string', 'enum': ['A', 'B']}, 'pin': {'type': 'string', 'enum': ['A1', 'B2']}}
+
+        def confirmed(name, stated, **of):
+            sent = f"level {stated['port']} {stated['pin']}"
+            return row('set_level.' + name, 'accepts', [said(step, sent, stated['pin'], 'OK')], parameters=stated, **of)
+        for one, another in (({'port': 'A', 'pin': 'A1'}, {'port': 'B', 'pin': 'B2'}),
+                             ({'pin': 'A1', 'port': 'A'}, {'pin': 'B2', 'port': 'B'})):
+            with self.subTest(order=list(one)):
+                self.assertEqual(check(step, confirmed('locked', one, when=BUSY),
+                                       confirmed('ok', another, effect=level_is(100)[1]), parameters=spec), [])
 
     def test_10_D5_a_binary_reply_that_repeats_the_request_differs_only_by_its_argument(self):
         # The pump confirms a write also while its panel is locked and nothing changes.

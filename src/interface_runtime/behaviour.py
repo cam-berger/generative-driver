@@ -684,31 +684,38 @@ def _unlisted_rejections(model, listed):
 _SIGNS = re.compile(r'((?:(?<!\w)-)?\d+(?:\.\d+)?)|\S', re.ASCII)
 
 
-def _signs(text):
-    """The numbers of a text and its other characters, in order and without blanks."""
+def _signs(value):
+    """The numbers in a value and its other characters, in order and without blanks. What is no text is read as
+    JSON."""
+    text = value if type(value) is str else json.dumps(value, sort_keys=True)
     return [float(found[1]) if found[1] else found[0] for found in _SIGNS.finditer(text)]
 
 
 def _agree(one, another, arguments):
     """Whether two sequences are equal but for the arguments of the two requests that they are about: where the one
     holds what its request gives for an argument, the other may hold what its own gives for the same. `arguments`
-    holds these pairs of sequences."""
-    pairs = [pair for pair in arguments if pair[0] != pair[1]]
-    at = to = 0
-    while at < len(one) or to < len(another):
-        mine, theirs = next((pair for pair in pairs if one[at:at + len(pair[0])] == pair[0]
-                             and another[to:to + len(pair[1])] == pair[1]), (one[at:at + 1], another[to:to + 1]))
-        if mine != theirs and (mine, theirs) not in pairs:
-            return False
-        at, to = at + len(mine), to + len(theirs)
-    return True
+    holds these pairs of sequences. Every way to match them is tried, since one argument may begin like another."""
+    places = [(0, 0)]
+    seen = set(places)
+    while places:
+        at, to = places.pop()
+        if (at, to) == (len(one), len(another)):
+            return True
+        for mine, theirs in [*arguments, (one[at:at + 1], one[at:at + 1])]:
+            place = at + len(mine), to + len(theirs)
+            if place not in seen and one[at:place[0]] == mine and another[to:place[1]] == theirs:
+                seen.add(place)
+                places.append(place)
+    return False
 
 
-def _same(text, row, another, other):
-    """Whether a text about the listed row `row` and another about `other` hold the same numbers and other characters
-    but for the arguments for which each row states the request."""
+def _same(value, row, another, other):
+    """Whether a value about the listed row `row` and another about `other` are equal. Between rows stated for
+    different arguments they are when they hold the same numbers and other characters but for these arguments."""
     mine, theirs = [one['replies']['parameters'] for one in (row, other)]
-    return _agree(_signs(text), _signs(another),
+    if mine == theirs:
+        return value == another
+    return _agree(_signs(value), _signs(another),
                   [(_signs(str(mine[name])), _signs(str(theirs[name]))) for name in mine])
 
 
@@ -729,7 +736,7 @@ def _alike(steps, row, other):
     if all('check' not in part and part.get('format', 'ascii') == 'ascii' for step in steps for part in step['tx']):
         return all(_same(mine.decode('latin-1'), row, theirs.decode('latin-1'), other) for mine, theirs in replies)
     sent = lambda one: [part for step in steps for part in _encoded_parts(step['tx'], one['replies']['parameters'])]
-    return all(_agree(mine, theirs, zip(sent(row), sent(other))) for mine, theirs in replies)
+    return all(_agree(mine, theirs, list(zip(sent(row), sent(other)))) for mine, theirs in replies)
 
 
 def _shows(rows, steps, row, other):
@@ -752,16 +759,14 @@ def _shows(rows, steps, row, other):
 
     def of(effect, entries):
         """The effects or state tests of the row that read what `effect` reads, be it for the row's own arguments."""
-        read = json.dumps(effect['observation'], sort_keys=True)
-        return [entry for entry in entries
-                if _same(json.dumps(entry['observation'], sort_keys=True), row, read, other)]
+        return [entry for entry in entries if _same(entry['observation'], row, effect['observation'], other)]
 
     def holds(effect):
         seen = [state(mine) for mine in of(effect, row['effect'])] or [
             test['expected'] for test in of(effect, row['when'].get('state', ())) if test['operator'] == 'eq']
         if 'parameter' in effect['becomes']:
             return state(effect) in seen
-        return any(_same(json.dumps(value), row, json.dumps(state(effect)), other) for value in seen)
+        return any(_same(value, row, state(effect), other) for value in seen)
 
     def switched(effect):
         return any(row not in _may_apply(rows, parameters, lambda seen: (
@@ -797,7 +802,7 @@ def _hidden_answers(model, listed, results):
         accepted = [row for row in rows if row['answer'] == 'accepts' and row['id'] in results]
         met = {row['id']: {one['id'] for one in _may_apply(rows, row['replies']['parameters'], _not_read)}
                for row in accepted}
-        reported = {row['id']: json.dumps(results[row['id']]['outputs'], sort_keys=True) for row in accepted}
+        reported = {row['id']: results[row['id']]['outputs'] for row in accepted}
         for row in accepted:
             alike = [like for like in accepted if _alike(steps, row, like)]
             other = next((other['id'] for other in _beside(row, accepted, met) if named.get(other['id']) != row['id']

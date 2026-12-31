@@ -39,10 +39,9 @@ Two smaller decisions are tickets: how an emulated I2C or SPI bus reaches the ru
 TCP bus bridge) and where SVD files come from ([analysis-front-end 05](analysis-front-end-05-svd-peripherals.md),
 recommended: operator-supplied only).
 
-Two tickets of `run-faults` give a design for the owner to approve, who said on 2026-12-28 that both can wait:
-[11](run-faults-11-a-write-the-device-refuses.md), before the next run on a physical device, and
-[10](run-faults-10-a-command-dropped-without-a-status.md) after it. 11 amends ADR 0011: today one write that a physical
-device refuses halts the run.
+One ticket of `run-faults` gives a design for the owner to approve.
+[11](run-faults-11-a-write-the-device-refuses.md), before the next run on a physical device, amends ADR 0011: today one
+write that a physical device refuses or ignores halts the run.
 
 ## Workstreams
 
@@ -57,7 +56,7 @@ device refuses halts the run.
 | [learning-loop](learning-loop-01-tabletop.md) | Parked tabletop | 1 | none | triage |
 | [modbus-rtu](0017-a-standard-protocol-is-a-runtime-profile.md#workstream-modbus-rtu) | Gap: a published protocol with a per-device register map | 17 | 01 (human), 03 | ADR 0017, interface-model-8 01, sealed test devices |
 | [pilot-20261127](pilot-20261127-04-firmware-alone-yields-a-driver.md) | Firmware without a device | 1 | none (01 to 03 done) | ADR 0012 |
-| [run-faults](run-faults-10-a-command-dropped-without-a-status.md#the-workstream) | Correction: faults that runs with a model show | 2 | none (01 to 09 done) | the owner's approval; 10 in part interface-model-8 07 |
+| [run-faults](run-faults-11-a-write-the-device-refuses.md#the-workstream) | Correction: faults that runs with a model show | 1 | none (01 to 10 done) | the owner's approval |
 | [supplied-transports](supplied-transports-03-decide-how-an-emulated-bus-reaches-the-runtime.md) | Gap: graded runs beyond UART | 3 | none | its ticket 03, a decision |
 
 ## Order

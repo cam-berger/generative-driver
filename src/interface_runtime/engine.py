@@ -815,6 +815,55 @@ def _visible(data, rx):
     return b"".join(line + b"\n" for line in whole if line not in (b"", b"\r")) + tail
 
 
+def _end_bytes(rx):
+    """The bytes that end every reply of a receive rule, as the rule names them: the delimiter, the prompt or the
+    completion line. None for a rule that names none."""
+    if rx["mode"] == "until":
+        return bytes.fromhex(rx["delimiter_hex"])
+    if rx["mode"] != "lines":
+        return None
+    [(key, value)] = rx["end"].items()
+    newline = "" if key == "prompt" else "\r\n" if rx.get("newline") == "crlf" else "\n"
+    return (value + newline).encode("ascii")
+
+
+def _only_end(data, rx):
+    """Whether a whole reply to the receive rule `rx` holds nothing but its end, and blank lines before that."""
+    end = _end_bytes(rx)
+    if end is None:
+        return False
+    data, end = data.replace(b"\r\n", b"\n"), end.replace(b"\r\n", b"\n")
+    return data.endswith(end) and not data[:-len(end)].strip(b"\r\n")
+
+
+def _accepts(operation, step, data):
+    """Whether a reply that `step` read, as `_visible` gives it, meets the step's `expect` and holds the value of every
+    output that reads it."""
+    try:
+        for decoder in operation["outputs"].values():
+            if decoder["from"] == step.get("capture"):
+                value = _decode(decoder, {decoder["from"]: data})
+                if "value" in decoder:
+                    meanings.check_value(value, decoder["value"])
+    except Exception:
+        return False
+    return _matches(data, step.get("expect", {}))
+
+
+def _mark_end_alone(model, result):
+    """Set `end_alone` in the last exchange of an operation that failed, when it read a whole reply that holds nothing
+    but its end and the model does not accept that reply. Then the device gave no answer (`behaviour.answer_of`). An
+    operation that succeeded is never marked, so a record made before the mark still replays."""
+    entry = next((entry for entry in reversed(result["transcript"]) if entry["op"] != "delay"), {})
+    if entry.get("status") != "completed":
+        return
+    operation = model["operations"][entry["operation"]]
+    step = operation["steps"][entry["step"]]
+    data = bytes.fromhex(entry["rx_hex"])[entry.get("echo_bytes", 0):]
+    if _only_end(data, step["rx"]) and not _accepts(operation, step, _visible(data, step["rx"])):
+        entry["end_alone"] = True
+
+
 def _rejects(step):
     """The line prefixes a `lines` step declares as the device's rejections. A reply holding such a line may end
     without its completion line: the transport ends the read there (`transports._Stream._line_end`)."""
@@ -1252,6 +1301,8 @@ class Session:
                 result['error']['fault'] = Fault.MODEL.value if isinstance(exc, UnicodeError) else Fault.HOST.value
             if hasattr(exc, 'invalid_outputs'):
                 result['invalid_outputs'] = exc.invalid_outputs
+            if validated:
+                _mark_end_alone(model, result)
             if validated and self.transport is not None:
                 try:
                     self.close()

@@ -201,6 +201,17 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   names this file for clients to read. (untangle)
 - `tool_process.py:24`: the service looks whether a tool call's limit has passed only every 0.05 seconds, so a tool
   that ends just after its limit still returns its result. (kit-fixes)
+- `src/interface_runtime/behaviour.py:115`, `row_call`: a device can confirm a write that it ignored. The row is
+  `accepts` without an effect and is marked `agreed`, whether the device dropped the command or carried it out. An
+  effect `{"observation": …, "becomes": {"unchanged": true}}`, read before the request and after it, would tell. It
+  needs `interface-behaviour/2` and the first reading that `interface-model-8` ticket 07 builds for `add` and `toggle`.
+  Equal readings give no mark when the observation already held what the request would have stored: the value of its
+  parameter, or the one another `accepts` row of the operation lists. (run-faults)
+- `src/interface_runtime/behaviour.py:344`, `_replies`: on a serial or TCP channel a row and an entry of `replies.json`
+  (`qualify.validate_replies`) need at least one byte. A command that the device never answers has no valid row there,
+  and the defect starts one repair that no table can satisfy. Where the receive rule is `exact` with length 0,
+  `{"hex": ""}` could be the reply on every channel, as on USB today. The faults that qualification puts into a reply do
+  not apply to such a step. (run-faults)
 - `src/interface_runtime/contracts.py:18`: `operation_warnings` has no docstring. `UNDOCUMENTED` there and
   `NUMERIC_DECODERS` in `meanings.py` have no caller outside their module but a test. (package-format)
 - `src/interface_runtime/package.py:141`: for a manifest whose `name` or `version` breaks the rule, the check says "it

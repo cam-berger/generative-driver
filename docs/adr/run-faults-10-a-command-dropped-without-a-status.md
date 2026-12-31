@@ -1,78 +1,126 @@
 # A command the device drops without a status
 
 Status: needs-triage
-Blocked by: `interface-model-8` 07, for part 2 alone
 
-Seams: runtime (`behaviour.answer_of`, `row_call`, the check of the table).
+Seams: runtime (`behaviour.answer_of`, `behaviour_check`, one field of the engine's transcript) and the texts that
+define `silent`. Amends [ADR 0018](0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md), decision 4.
 
 ## The workstream
 
 `run-faults` corrects faults of the kit that runs with a model show. It has no decision record. Tickets
 [01 to 06](../../.scratch/resolved.md#run-faults-tickets-01-to-06) and
 [07 to 09](../../.scratch/resolved.md#run-faults-tickets-07-to-09) are resolved, and the rule of the first entry holds
-for 10 and 11 too. The owner asked for 07 to 11 on 2026-12-27, and said of 10 and 11 on 2026-12-28 that they can wait.
-What these two say of the kit was seen with scripted workers on invented devices:
-[script](../../.scratch/run-faults/experiment/faults.py), [output](../../.scratch/run-faults/experiment/results.txt).
+for 10 and 11 too. The owner asked for 07 to 11 on 2026-12-27, said of 10 and 11 on 2026-12-28 that they can wait, and
+asked on 2026-12-31 for this ticket to be rewritten around a stricter check. What these two say of the kit was seen with
+scripted workers on invented devices: [script](../../.scratch/run-faults/experiment/faults.py),
+[output](../../.scratch/run-faults/experiment/results.txt).
 
-Order: 11 before the next run on a physical device, which its fault halts, then 10. Neither starts before the owner
-approves its design.
+Order: 10 before the next run with a model, and [11](run-faults-11-a-write-the-device-refuses.md) before the next run on
+a physical device, which its fault halts. Neither starts before the owner approves its design.
 
-## State: open in three of four cases
+## State: open, and a wrong driver passes
 
-A row of the behaviour table answers `accepts`, `rejects` or `silent`. A device drops a command in one of four ways:
+A console can ignore a write and still print its prompt, and runs with a model have shown it. In the script's invented
+shell, `level 7` returns its echo, `OK` and the prompt when it is carried out, and its echo and the prompt when it is
+ignored. No answer of the table fits the second reply: `rejects` needs a reply that the step names as a rejection, and
+the guide calls `silent` "no reply before the deadline". So a worker writes `accepts` with an empty `effect`, the check
+wants that reply accepted, and the worker gives up the check of the confirmation. The driver then reports an ignored
+write as done, and nothing stops it:
 
-| The device | What a row can say | What the kit does |
-| --- | --- | --- |
-| sends nothing where an accepted command is answered | `silent` | Covered |
-| returns its prompt alone, with no status line | `accepts` and `rejects` are defects; `silent` passes the check, but the call shows no answer | The call counts as the model's error and starts a repair that no model can satisfy |
-| answers as if it had accepted | `accepts` with an empty `effect` | The row is marked `agreed`, whether the device dropped the command or carried it out |
-| sends nothing, and never answers this command | On USB, `accepts` with an empty reply. On a serial or TCP channel nothing: a row and an entry of `replies.json` both need at least one byte | The model is valid and its driver sends the command, but the row is a defect of the table and starts one repair that no table can satisfy |
+- `behaviour_check` passes. It asks whether the table and the model agree, and one worker wrote both.
+- On the device the row is marked `agreed`.
+- `qualify` refuses a driver that checks nothing but the end of the reply, and a run only notes that. It passes one that
+  checks an echo it does not declare.
+- The run starts no repair and ends "equivalent".
 
-The request does not say which case the runs showed. This ticket takes the last three.
+A driver that requires the confirmation reads the ignored request as no answer. That counts as the model's error and
+starts a repair that no model can satisfy.
 
 ## What to build
 
-No fourth answer. An answer is what comes back on the wire, and in the third case the wire shows an acceptance. In the
-fourth it shows nothing either way, and only a reading of the state can tell.
+On a console the echo of a request and the end of its reply come back whatever the device did. The end is the prompt,
+the delimiter or the completion line that the step's receive rule names. The two alone are no answer, unless the table
+says that the device accepts in this way.
 
-1. **A prompt alone is silence.** Decision 4 of [ADR
-   0018](0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md) reads an echo and then nothing as the
-   device's silence, since a console echoes before it parses. A console prints its prompt whatever it did, so the same
-   holds there. `answer_of` reads an exchange that ended at the prompt with no line before it as `silent`, and a
-   `silent` row may state the echo and the prompt in `replies`. This amends decision 4 and closes a point that
-   reply-shapes left open.
-2. **An effect may say `unchanged`.** `{"observation": …, "becomes": {"unchanged": true}}` is read before the request
-   and after it. `interface-model-8` [07](interface-model-8-07-table-operators-effects.md) builds that first reading
-   for `add` and `toggle`, so `unchanged` belongs in the same `interface-behaviour/2`. The `accepts` row of a dropped
-   command then states what makes it a drop, and a device that stored the value differs from it. Equal readings show a
-   drop only where a stored value would have differed. So they give the row no mark when the observation already held
-   what the request would have stored: the value of its parameter, or the one another `accepts` row of the operation
-   lists.
-3. **A step that receives nothing may say so.** Where the receive rule is `exact` with length 0, `{"hex": ""}` is the
-   reply in `behaviour.json` and in `replies.json` on every channel, as on USB today (`behaviour._replies`,
-   `qualify.validate_replies`). The faults that qualification puts into a reply do not apply to such a step.
+1. **Reading: the end alone is silence.** `answer_of` looks for an acceptance and a declared rejection first, as today.
+   Then it reads a completed reply that holds only its end, behind the echo the step declares, as `silent`. The engine
+   marks such a reply (`end_alone`) in the transcript of a failed operation alone, so records of earlier packages still
+   replay.
+2. **Check: what the device tells apart, the driver tells apart.** In a write or an actuation, an `accepts` row without
+   an effect is a defect when the device answers another `accepts` row differently, one request can meet either row as
+   far as its arguments tell, and the driver reports the same for both. The other row must list an effect, or hold more
+   than the end where this row holds the end alone. The defect names both rows and asks for a driver that requires the
+   confirmation.
+3. **Check: the end alone against a `silent` row.** Where the unanswered step has an end, the check plays the echo and
+   that end as well. A driver that accepts them is a defect, unless an `accepts` row states the same reply. Without this
+   a worker can rename the row and keep the driver.
+4. **Check: an echo is declared.** An accepted reply that begins with the request sent back, and holds more than that
+   and its end, is a defect when the step declares no `echo`: the end alone cannot be seen behind it. Nothing is asked
+   where another row states a reply without it, since the device then repeats the request as part of an answer, nor of
+   models of 8 and 7, which cannot declare one.
+5. **Texts: `silent` is defined by the same rule.** `INTERFACE_MODEL.md` ("Behaviour table", "An echo of the request"),
+   the `interpret-interface` skill ("Behaviour") and "Answer" in `CONTEXT.md` say: "`silent`: the firmware gives no
+   answer. Nothing comes back before the deadline, or only the echo and the end of the reply. The step still requires
+   the confirmation. Where the firmware answers a request it ignored exactly as one it carried out, the row is `accepts`
+   without an effect."
 
-A console that accepts a command with its prompt alone stays unsupported, as `INTERFACE_MODEL.md` says.
+Apart from `end_alone` no format changes. Whatever a worker writes for the ignored request, something finds a driver
+that reports it as done:
 
-## On a physical device
+| The row says | What finds the driver |
+| --- | --- |
+| `accepts`, no effect | Part 2 |
+| `silent` | Part 3, or part 4 where the driver checks the echo |
+| `rejects` | The check as it is: the driver must report a rejection |
+| `accepts`, with an effect | The device, when a tester names the row: the effect reads back otherwise |
+| Nothing, the row is missing | Part 4 where the driver checks the echo, else only what `qualify` refuses |
 
-The same table and the same calls. A row of a write that is answered `silent` is never sent, on any device, because its
-effect would stay uncertain; [11](run-faults-11-a-write-the-device-refuses.md) changes that for refusals alone.
+## Limits
+
+- A line other than the echo that the device prints either way is not known as such. Only part 2 finds a driver that
+  checks nothing but that line.
+- `up_to` names no end, so parts 1 and 3 do not apply to it.
+- A defect starts one repair in a run. If it stands afterwards, the run notes it and its verdict stays the same.
+
+## On a physical device, and ticket 11
+
+The same table and the same calls. A `silent` row of a write is still never sent, on any device. A driver that requires
+the confirmation reports an ignored write as failed, so its effect stays uncertain (ADR 0011): the stage sends no later
+write, and on the operator's binding the run stops. The wrong driver hid that. Ticket 11 as written settles refusals
+alone, and an ignored write needs the same decision.
+
+## Choices for the owner
+
+1. **Every end counts (recommended).** A console read `until` its prompt's bytes, or up to a completion line, has the
+   same fault. *Alternative:* only the prompt of a `lines` receive, as this ticket said before. The format already
+   refuses such a model when it declares its echo and takes the prompt alone for an acceptance, so this would leave out
+   the drivers that can go wrong.
+2. **An undeclared echo is a defect (recommended).** A right driver that left the echo out is sent back for one more
+   field. *Alternative:* `qualify` keeps such an echo in its unrelated reply, and so refuses a check that the echo alone
+   meets. The right driver then stays as it is, but part 1 cannot read its ignored requests, and a run only notes what
+   `qualify` refuses.
 
 ## Behaviours to test first
 
-`tests/test_behaviour_table.py`, and D3 in a scripted run:
+`tests/test_behaviour_table.py`; D2 and D8 in scripted runs:
 
-- D1. An exchange that returned its echo and the prompt and no line is `silent`; one with an undeclared line shows no
-  answer, as today.
-- D2. A `silent` row that states the echo and the prompt passes the check.
-- D3. A read that the device drops this way, as a row says, starts no repair.
-- D4. `unchanged` differs when the readings are not equal, whatever the first one was. When they are equal it agrees,
-  but there is no mark if the observation already held what the request would have stored. Without a first reading
-  there is no mark either.
-- D5. On a serial channel, a command that never has a reply passes the check of the table and qualifies; an empty reply
-  to a step that receives something stays a defect.
+- D1. The echo and the end alone read as `silent` for a prompt, a delimiter and a completion line. With one more line
+  they show no answer, as today.
+- D2. A read that the device drops this way, as a row says, starts no repair.
+- D3. The transcript of a successful operation holds no mark, and a record made before this change replays.
+- D4. Part 2 finds the driver under `until`, `up_to`, `lines` to a completion line, and `lines` to a prompt behind an
+  undeclared echo, also where no read shows the effect.
+- D5. Part 2 finds none where the device answers both rows alike, the arguments tell the rows apart, an output hands on
+  the device's words, both rows list an effect, or the end alone is the only acceptance.
+- D6. Part 3 finds a driver that accepts the end alone, and none when an `accepts` row states that reply.
+- D7. Part 4 asks for the echo, but not where only the end follows it, where a refusal comes without it, or in a model
+  of 8 or 7.
+- D8. A driver that takes the prompt alone for an acceptance goes back to interpretation, and the corrected one reports
+  the ignored write as failed.
+- D9. The three texts hold the definition of `silent`.
 
 ## Done when
 
-D1 to D5 pass. Parts 1 and 3 can be built alone.
+D1 to D9 pass and decision 4 of ADR 0018 is amended. Two other ways to drop a command hold nothing up and are in the
+[open notes](../../.scratch/open-notes/noticed.md): a device that confirms a write it ignored, and a command that never
+has a reply.

@@ -12,6 +12,11 @@
    a row that says silent is valid
    on the device, the silent row is marked None, answer None, error model: response expectation mismatch
    in a run, repairs started: 1
+10 dropped, only the prompt comes back, and the driver takes that for an acceptance
+   checks an echo it does not declare: the model is valid, the table is valid, the driver qualifies
+      in a run: level 7 is reported done, the level stays 40, the row is marked agreed; repairs started: 0; Final verdict: equivalent
+   checks the prompt: the model is valid, the table is valid, the driver does not qualify (operation:unrelated)
+      in a run: level 7 is reported done, the level stays 40, the row is marked agreed; repairs started: 0; Final verdict: equivalent
 11 supplied device: a write the device answers with ERR, a read, another write
    set_level {'level': 99}: answered b'ERR range\n', device_rejected True, predicted by {'answer': 'rejects', 'rows': ['set_level.high']}
    level {}: ok

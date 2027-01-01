@@ -155,6 +155,10 @@ function: no decompiled code, and no entry in the index that a worker reads firs
 nobody was told. CodeRabbit had named the cause in its review of PR 54; it was confirmed on 2027-01-01, and the owner
 chose to correct it in a pull request of its own.
 
+- What is seeded: every entry of a table that is not zero, is odd and points inside the image. An odd entry that points
+  outside is left out and counted. The decision lists this for each table under `programs` (`vector_file_offset`,
+  `load_base`, `role` `first` or `later`, `seeds`, `seeds_skipped`). The script is given the addresses of the tables,
+  never those of the handlers, and finds the same handlers by the same rule.
 - `SeedCortexM.java` sets the context only where no instruction begins. One that was read across the start of a handler,
   by code that ran past its own end, is undone, since the table says where the handler begins. Nothing behind the
   handler's first instruction is touched, since another function may stand right there (V3: seven handlers, four of them

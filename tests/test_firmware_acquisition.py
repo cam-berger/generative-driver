@@ -420,11 +420,13 @@ class ConfirmedReadingTests(RecordCase):
             'print("Stub flasher running." if offset not in os.environ["WITHOUT_STUB"].split() else "No stub.")\n',
             encoding='utf-8')
         script, whole = Path(core.BENCH) / 'tools' / 'read_flash_chunked.py', self.root / 'flash.bin'
-        for without, confirmed in (('', True), ('0', False), ('1048576', False)):
+        # Windows removes a variable that is set to an empty text, so the first case names no offset in words.
+        for without, confirmed in (('none', True), ('0', False), ('1048576', False)):
             with self.subTest(without=without), \
                     patch.dict(os.environ, {'PYTHONPATH': str(self.root), 'WITHOUT_STUB': without}):
-                code, said, _ = core.sh([sys.executable, str(script), 'port', '2', str(whole)])
-                self.assertEqual((code, whole.read_bytes()), (0, b'\0' * 0x100000 + b'\1' * 0x100000))
+                code, said, error = core.sh([sys.executable, str(script), 'port', '2', str(whole)])
+                self.assertEqual(code, 0, said + error)
+                self.assertEqual(whole.read_bytes(), b'\0' * 0x100000 + b'\1' * 0x100000)
                 self.assertEqual(bool(acquire._ESP_STUB_RUNS.search(said)), confirmed, said)
 
     def test_01_A3_no_record_is_written_of_a_reading_that_nothing_confirmed(self):

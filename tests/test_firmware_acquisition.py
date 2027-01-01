@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from generative_driver import firmware_readout, tool_process
-from generative_driver._toolchain import acquire, core
+from generative_driver._toolchain import acquire, core, firmware_readers
 from generative_driver.toolkit import call_tool
 from interpret_task_fixtures import cortex_m_image, stand_in_ghidra
 from test_acquisition_pipeline import acquisition, eventually
@@ -427,7 +427,7 @@ class ConfirmedReadingTests(RecordCase):
                 code, said, error = core.sh([sys.executable, str(script), 'port', '2', str(whole)])
                 self.assertEqual(code, 0, said + error)
                 self.assertEqual(whole.read_bytes(), b'\0' * 0x100000 + b'\1' * 0x100000)
-                self.assertEqual(bool(acquire._ESP_STUB_RUNS.search(said)), confirmed, said)
+                self.assertEqual(bool(firmware_readers.ESP_STUB_RUNS.search(said)), confirmed, said)
 
     def test_01_A3_no_record_is_written_of_a_reading_that_nothing_confirmed(self):
         path = self.root / 'provenance.json'
@@ -583,16 +583,12 @@ class InterpretationTests(AcquireCase):
                 content = path.read_bytes().lower()
                 self.assertEqual([secret for secret in secrets if secret in content], [], path)
 
-    def test_01_A9_of_two_records_of_the_same_bytes_the_one_that_knows_the_load_address_counts(self):
-        # As when a chip is read and a file with the same program is imported too.
-        self.fresh()
-        binary = self.import_file('pump.bin', PROGRAM)
+    def test_01_A9_the_record_of_an_image_is_found_by_its_bytes(self):
         self.fresh()
         placed = self.import_file('pump.hex', lines(hex_line(0, 4, b'\x08\x00'), hex_line(0, 0, PROGRAM),
                                                     hex_line(0, 1, b'')))
-        for results in ((binary, placed), (placed, binary)):
-            files = [Path(path) for result in results for path in (result['artifact'], result['provenance'])]
-            self.assertEqual(firmware_readout.of(files[0], files)['image']['load_address'], '0x08000000')
+        files = [Path(placed['artifact']), Path(placed['provenance'])]
+        self.assertEqual(firmware_readout.of(files[0], files)['image']['load_address'], '0x08000000')
         other = self.root / 'other.bin'
         other.write_bytes(PROGRAM[::-1])
         self.assertIsNone(firmware_readout.of(other, files))

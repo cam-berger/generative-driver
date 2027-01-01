@@ -91,9 +91,9 @@ a serial port, USB descriptors, bus scans and documents.
 
 ## Not verified
 
-No physical device was read for this decision or for ticket 01. The trials ran on emulators, on scripts that answer
-as a chip's document says, and on a file. Those show no wiring, no baud-rate errors, no reset circuits and no real
-protection. That an STM32 stays halted between two launches of ST's program is taken from a user's report.
+No physical device was read for this decision or for tickets 01 and 02. The trials ran on emulators, on scripts that
+answer as a chip's document says, and on a file. Those show no wiring, no baud-rate errors, no reset circuits and no
+real protection. That an STM32 stays halted between two launches of ST's program is taken from a user's report.
 
 ## Workstream `firmware-acquisition`
 
@@ -111,7 +111,7 @@ Seams: client interface (start request), configurator (leases, reading, restart)
 
 ### Interfaces
 
-1. The start request (ticket 02):
+1. The start request, as it is since ticket 02. `u-boot` needs the rows of ticket 04:
 
    ```json
    {"firmware_sources": [
@@ -131,30 +131,34 @@ Seams: client interface (start request), configurator (leases, reading, restart)
     "read": {"operation": "dump", "parameter": "address", "block": 1024, "decode": "hex_dump"}}
    ```
 
-3. The record, as `firmware_readout.write` makes it since ticket 01. What is not known is left out:
+3. The record, as `firmware_readout` makes it since ticket 02. What is not known is left out:
 
    ```json
    {"schema": "firmware-readout/2", "state": "complete",
     "source": {"reader": "esptool", "origin": "device_dump", "mac": "..."},
-    "confirmed_by": "device_checksum",
+    "confirmed_by": "device_checksum", "returned_to_application": true,
     "device": {"name": "ESP32-S3 (QFN56)", "protection": "off"},
     "regions": [{"start": "0x00000000", "size": 8388608, "sha256": "..."}],
     "programs": [
       {"name": "ota_0", "offset": "0x00010000", "size": 1048576, "sha256": "...", "starts": false},
       {"name": "ota_1", "offset": "0x00110000", "size": 1048576, "sha256": "...", "starts": true,
-       "evidence": "The newest valid entry of the OTA data is number 6, which selects ota_1 of 2 update slots."}],
+       "evidence": "The newest valid entry of the OTA data is number 6, which selects ota_1 of 2 update slots.",
+       "image": {"size": 912384, "sha256": "...", "processor": "xtensa", "converted_from": "esp32-application"}}],
     "image": {"size": 912384, "sha256": "...", "processor": "xtensa", "converted_from": "esp32-application"}}
    ```
 
    `confirmed_by` is `second_reading`, `device_checksum` or `expected_sha256`. A reading that nothing confirmed is not
-   `complete`, and it leaves no record. `image` may also hold `load_address`, `entry` and `evidence`.
+   `complete`, and it leaves no record. `image` is the file that interpretation gets, and may also hold `load_address`,
+   `entry` and `evidence`. The `image` of a program is the file made of it. `returned_to_application` is false when a
+   device that the reading stopped could not be started again.
 
 ### Tickets
 
 Each is one pull request, useful without the next one, and starts when the one before it is merged.
 
 1. Correct what exists: resolved, see [resolved work](../../.scratch/resolved.md#firmware-acquisition-ticket-01)
-2. [Sources, and a reading that the configurator makes](firmware-acquisition-02-sources-and-the-configurators-reading.md)
+2. Sources, and a reading that the configurator makes: resolved, see
+   [resolved work](../../.scratch/resolved.md#firmware-acquisition-ticket-02)
 3. [Program rows](firmware-acquisition-03-program-rows.md)
 4. [Model rows](firmware-acquisition-04-model-rows.md)
 5. [A row written by a worker](firmware-acquisition-05-a-row-written-by-a-worker.md)

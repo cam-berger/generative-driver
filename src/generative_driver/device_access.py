@@ -115,10 +115,11 @@ class DeviceAccess:
             return
         self._claim(lease_key(binding), owner_id, db, 'Device binding is already owned by another run or session')
 
-    def claim_probe(self, owner_id, db):
-        """Claim the one lease that the runs which declare a debug probe share."""
-        from .debug_probe import LEASE, TAKEN
-        self._claim(LEASE, owner_id, db, TAKEN)
+    def claim_sources(self, sources, owner_id, db):
+        """Claim the connection of each of the firmware `sources` that a run lists."""
+        from .firmware_sources import leases
+        for identity, refusal in leases(sources):
+            self._claim(identity, owner_id, db, refusal)
 
     def _claim(self, identity, owner_id, db, refusal):
         """Give `owner_id` the lease `identity`, or raise `refusal` while another owner that is still on holds it."""

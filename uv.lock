@@ -306,7 +306,7 @@ hardware = [
 [package.metadata]
 requires-dist = [
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.2" },
-    { name = "esptool", marker = "extra == 'hardware'", specifier = ">=4.8" },
+    { name = "esptool", marker = "extra == 'hardware'", specifier = ">=5" },
     { name = "jsonschema", specifier = ">=4.20,<5" },
     { name = "mcp", specifier = ">=2.2,<3" },
     { name = "pyftdi", marker = "extra == 'hardware'", specifier = ">=0.57" },

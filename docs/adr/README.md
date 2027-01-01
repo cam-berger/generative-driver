@@ -47,7 +47,7 @@ recommended: operator-supplied only).
 | --- | --- | --- | --- | --- |
 | [analysis-front-end](analysis-front-end-03-firmware-file-formats.md) | Correction and extension | 3 | open parts of 03, 04 (01, 02 done) | none |
 | [effect-labels](effect-labels-01-observe-read-state-changes.md) | Measurement integrity | 1 | none | triage |
-| [firmware-acquisition](0020-one-reader-with-a-table-of-methods.md#workstream-firmware-acquisition) | Gap: firmware from more devices and ports | 4 | 02 (01 done) | none |
+| [firmware-acquisition](0020-one-reader-with-a-table-of-methods.md#workstream-firmware-acquisition) | Gap: firmware from more devices and ports | 3 | none (01, 02 done) | its ticket 03, a list of the owner's devices |
 | [generality-eval](0013-how-a-generality-claim-is-measured.md#workstream-generality-eval) | Measurement (lives with the benchmark) | 5 | 01, 02 (human), 03 (human); 06 done | none |
 | [honest-ledger](0016-the-verdict-says-what-was-tested.md#workstream-honest-ledger) | Measurement integrity | 1 | none (01 done) | ADR 0016 |
 | [interface-model-8](0015-interface-model-8.md#workstream-interface-model-8) | Gap: protocols the model language cannot express | 8 | none | ADR 0015 |
@@ -69,7 +69,7 @@ flowchart LR
     subgraph P2["Phase 2: widen reach"]
       A16{{ADR 0016}} --> L2[honest-ledger 02]
       ST[supplied-transports]
-      FA[firmware-acquisition 02-05]
+      FA[firmware-acquisition 03-05]
       A14{{ADR 0014}} --> T[interface-triage]
     end
     subgraph P3["Phase 3: widen expressiveness"]

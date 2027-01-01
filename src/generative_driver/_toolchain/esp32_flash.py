@@ -57,7 +57,7 @@ def applications(flash):
     for place in order:
         row = found[place]
         image = flash[row['offset']:row['offset'] + row['size']]
-        if image and not image.startswith(_IMAGE) or row['sha256'] and not _intact(image):
+        if image and not image.startswith(_IMAGE) or row['sha256'] and not intact(image):
             continue
         if place != first:
             evidence += (' There is no intact image in %s, so a bootloader that checks images goes on to %s.'
@@ -67,7 +67,7 @@ def applications(flash):
     return list(found.values())
 
 
-def _intact(image):
+def intact(image):
     """Whether the checksum of an application image is right, and so is the SHA-256 behind it where the header announces
     one."""
     if len(image) < _HEADER:

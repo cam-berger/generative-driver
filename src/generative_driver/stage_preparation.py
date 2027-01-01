@@ -12,7 +12,7 @@ import shutil
 import tempfile
 import time
 
-from . import (debug_probe, device_answers, device_evidence, device_recovery, dispatch_record, firmware_readout,
+from . import (device_answers, device_evidence, device_recovery, dispatch_record, firmware_reading, firmware_readout,
                handoffs, start_request, tool_process, unfinished_round, warning_repair)
 from .device_access import SafetyError
 from .emitted_package import packaged_record, packages_of
@@ -88,12 +88,13 @@ def prepare(store, kit, spec, stage, run_dir, workspace, accepted):
         if not device:
             # What the acquisition recorded of the image, without where it is from.
             record = firmware_readout.of(images[0], artifacts)
-            acquired = firmware_readout.task_entry(record) if record else None
+            others = firmware_readout.others(record, artifacts) if record else {}
+            acquired = firmware_readout.task_entry(record, others) if record else None
             analysis = _kit_analysis(store, kit, spec, run_dir, images[0],
                                      record['image'].get('load_address') if record else None)
             # A repair keeps the sealed workspace and adds the device diff and the candidate it contradicts.
             from .analysis import firmware_analysis_inputs
-            inputs = {'image.bin':str(images[0]),
+            inputs = {'image.bin':str(images[0]), **others,
                       **firmware_analysis_inputs(run_dir / 'preparation' / workspace.name / 'context', spec),
                       **kit_analysis.sealed_inputs(analysis)}
         # A successful passive listen records transport settings and boot/reset evidence.
@@ -223,6 +224,8 @@ def prepare(store, kit, spec, stage, run_dir, workspace, accepted):
     # later stages receive what they need from the latest handoff that has it, and earlier notes.
     # Neither receives the prior conversation.
     missing = []
+    # The firmware that the operator's sources hold, read before the worker starts.
+    firmware = firmware_reading.read(store, kit, spec, run_dir) if stage == STAGES[0] else None
     if stage == 'reuse':
         source = next(([a['path'] for a in packages_of(h)] for h in reversed(accepted)
                        if h['stage'] == 'emit' and packages_of(h)), [])
@@ -262,9 +265,8 @@ def prepare(store, kit, spec, stage, run_dir, workspace, accepted):
         context['serial'] = ('Listen first with acquire_serial_listen. If it reports unsolicited output the device '
                              'resets on open, and every later connection needs the operator reset grant. '
                              'Granted effects: ' + ', '.join(spec.get('effects', [])) + '.')
-    probe_declared = stage == 'acquire' and debug_probe.KEY in spec
-    if probe_declared:
-        context[debug_probe.KEY] = debug_probe.CONTEXT
+    if firmware:
+        context['firmware'] = firmware_reading.told(firmware)
     if spec.get('_operator_observations'):
         context['operator_observations'] = spec['_operator_observations']
     if missing:
@@ -273,8 +275,11 @@ def prepare(store, kit, spec, stage, run_dir, workspace, accepted):
     if prior:
         context['prior_notes'] = prior
     prepared = {'objective': GROUND_OBJECTIVE + spec['goal'] if stage == 'ground' else spec['goal'], 'inputs': inputs,
-            'allowed_tools': [*STAGE_TOOLS[stage], debug_probe.TOOL] if probe_declared else STAGE_TOOLS[stage],
+            'allowed_tools': [tool for tool in STAGE_TOOLS[stage] if not (
+                # The configurator read the firmware, so the worker imports none.
+                firmware and firmware['files'] and tool == 'acquire_firmware_artifact')],
             'context': context,
+            **({'firmware': firmware} if firmware else {}),
             **({'input_notes': missing} if missing else {}),
             **({'undocumented': undocumented} if undocumented else {})}
     return _generated_reuse(prepared) if stage == 'reuse' else prepared

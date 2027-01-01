@@ -55,9 +55,46 @@ UART can bind by USB identity from doctor’s `serial_ports`: `{"vendor_id":4292
 
 Firmware runs accept optional absolute `ghidra_home`/`java_home` in run JSON or `driver_start`. The interpreter gets the sealed analysis kit and `ANALYSIS_TOOLS.json`; workers infer architecture/mapping. Missing optional analysis is reported.
 
-## Read STM32 firmware through a debug probe
+## Read a device's firmware
 
-A run can read the flash of an STM32 through an ST-LINK debug probe. The read starts `STM32_Programmer_CLI`, the command-line program of STM32CubeProgrammer, which is a separate installation from ST. Save its command once:
+List the places where a run may get the device's firmware, in the order to try them, in run JSON or in `driver_start`:
+
+```json
+{"binding": {"port": "/dev/ttyUSB0"}, "effects": ["read", "reset"],
+ "firmware_sources": [{"reader": "esptool", "port": "/dev/ttyUSB0"},
+                      {"reader": "file", "path": "/absolute/path/to/pump.hex", "origin": "public_release"}]}
+```
+
+| `reader` | Where the firmware is | Keys beside `reader` |
+|---|---|---|
+| `esptool` | An ESP32 on a serial port. It needs esptool 5, which the `hardware` extra installs, and the `reset` grant, because its application is stopped for the reading. | `port`; `size` if the chip reports none |
+| `stm32-programmer` | An STM32 behind an ST-LINK debug probe. It needs [STM32CubeProgrammer](#stm32-through-an-st-link). | `probe`, the serial number of the ST-LINK, if several are attached; `size` if the program reports none |
+| `file` | A raw binary, an ELF, or a file in Intel HEX, S-record or UF2. | `path`, which is absolute; `origin`, which is `device_dump`, `provided_binary` or `public_release`; `sha256` if you know it |
+
+`size` is hex text, such as `0x400000`. A start is refused when a key is wrong, a file is damaged, or another run holds a connection.
+
+The configurator reads the sources before the first worker starts. It stops at the first complete one and opens no port that is not listed. Nothing is written, erased or unlocked. A flash is read in blocks of 1 MiB. A block counts once a checksum that the chip computed confirms it, or once two readings in a row agree, of five at most. Interpretation gets every intact application in an ESP32's flash, and `image.bin` is the one that the device starts.
+
+The run's event `firmware_source.finished` says how each source ended, and why:
+
+| State | Meaning |
+|---|---|
+| `complete` | Every block was confirmed. Only such a reading is used. |
+| `unsettled` | No two readings in a row of some block agreed. Check the wiring. An STM32 that is read without the `reset` grant may be writing its flash meanwhile. |
+| `blank` | Every byte has the same value. |
+| `protected` | The chip reports readout protection, flash encryption or secure boot. |
+| `refused` | The chip answered, but its flash shows no application that it starts, or its fuses do not say whether it is protected. |
+| `failed` | Nothing answered, or the reading broke off. |
+| `skipped` | A grant, a program or the size is missing. |
+
+- Without a complete reading the run goes on [without firmware](codex.md#documents-and-runs-without-firmware).
+- `returned_to_application` in the event says whether a chip that was stopped runs its application again. If it is false, reset the device. A cancel, a shutdown or a spent budget stops a reading, and the chip is returned then too.
+- Confirmed blocks stay in the run's folder. A resumed run reads only what is missing from an ESP32. An STM32 is read anew, because ST's program does not tell one chip from another.
+- A run on a supplied device takes no sources, because its client gives the firmware.
+
+### STM32 through an ST-LINK
+
+The reading starts `STM32_Programmer_CLI`, the command-line program of STM32CubeProgrammer, which is a separate installation from ST. Save its command once:
 
 ```sh
 python -m generative_driver configure-program --program stm32-programmer --command "/absolute/path/to/STM32_Programmer_CLI"
@@ -65,21 +102,10 @@ python -m generative_driver configure-program --program stm32-programmer --comma
 
 Use the `.exe` path on Windows. A path that is not absolute is refused, and so is a `.bat` or `.cmd` file. Pass arguments that stand before the tool's own with repeated `--argument` flags. `doctor` reports the program under `dependencies.stm32_programmer` and never starts it. A run keeps the command it started with.
 
-Declare the probe in the run's binding, alone or beside the device's serial, USB or FTDI binding:
-
-```json
-{"binding": {"debug_probe": {"kind": "stlink", "serial_number": "..."}}}
-```
-
-Give `serial_number` when more than one probe is attached; otherwise leave it out. The acquire worker then has `acquire_stm32_flash`. It reads from `0x08000000` the flash size the program reports, repeats the read until two in a row agree, five times at most, and hands the image to interpretation with its load address. Without two that agree there is no image. It only reads: it never writes or erases.
-
-- Without the `reset` grant the tool neither resets nor halts the chip. With it the chip is reset to connect and stays halted for the whole read. One more launch is to start it again, and `returned_to_application` in the result says whether it did. If that is false, reset the chip.
-- Reads that never agree have a cause to find. Without the `reset` grant the application runs on and may write its flash during the read, so grant `reset`. With the grant, check the wiring.
-- A read that the configurator stops under the `reset` grant (a cancel, a shutdown, a spent budget or the limit of a tool call) can leave the chip halted until it is reset.
-- One run with a declared probe runs at a time. A second is refused until the first has ended.
-- A read-protected chip is not read. The run goes on without an image.
+- Without the `reset` grant the chip is neither reset nor halted, and its application runs on. With the grant it is reset to connect and stays halted until the reading is done.
+- One run with a debug probe runs at a time. A second is refused until the first has ended.
 - On many STM32 families, attaching a probe to a read-protected chip stops its application until the next power cycle. This has not been checked on a chip.
-- A run on a supplied device takes no probe.
+- `"debug_probe": {"kind": "stlink", "serial_number": "..."}` in the run's binding is read as the last source of the list. Its `serial_number` is the source's `probe`.
 
 ## Recovery
 

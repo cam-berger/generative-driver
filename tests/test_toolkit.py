@@ -313,7 +313,7 @@ print(json.dumps({'_exit': 0}))
             self.assertTrue(result["artifacts"])
             self.assertTrue(any("default-reset" in c for c in commands))
 
-    def test_01_B6_esp_flash_selects_protection_fuses_by_chip_and_refuses_unknown_protection(self):
+    def test_01_B6_esp_flash_goes_by_the_protection_fuses_and_refuses_unknown_protection(self):
         from unittest.mock import patch
         from generative_driver.toolkit import call_tool
         from generative_driver._toolchain import core
@@ -351,39 +351,35 @@ print(json.dumps({'_exit': 0}))
                 self.assertTrue(res["available"], res)
                 self.assertTrue(any("read-flash" in c for c in cmds), cmds)
 
-        # Documented ESP32-S2 package variants and esptool 5 "Chip type:" output -> modern unlocked dumps.
+        # Any chip whose fuses are those of the later chips, and off -> dumps. Its name does not count, since esptool
+        # also puts into it what the package holds.
         modern_unlocked = "SPI_BOOT_CRYPT_CNT = Disable\nSECURE_BOOT_EN = False\n"
         for label, chip_line in (
                 ("esptool 4 ESP32-S2FNR2", "Chip is ESP32-S2FNR2 (revision v0.0)"),
-                ("esptool 4 ESP32-S2FH2", "Chip is ESP32-S2FH2 (revision v1.0)"),
-                ("esptool 4 ESP32-S2FH4", "Chip is ESP32-S2FH4 (revision v1.0)"),
-                ("esptool 4 ESP32-S2FN4R2", "Chip is ESP32-S2FN4R2 (revision v1.0)"),
-                ("esptool 4 ESP32-S2R2", "Chip is ESP32-S2R2 (revision v0.0)"),
                 ("esptool 5 Chip type S3", "Detecting chip type... ESP32-S3\nChip type:      ESP32-S3 (QFN56) (revision v0.2)"),
-                ("esptool 5 Chip type S2FH2", "Chip type: ESP32-S2FH2 (revision v1.0)")):
+                ("esptool 5 Chip type C6FH4", "Chip type: ESP32-C6FH4 (QFN32) (revision v0.2)"),
+                ("esptool 5 Chip type C2", "Chip type: ESP8684H (revision v1.0)")):
             with self.subTest(label):
                 res, cmds = run_case(chip_line, modern_unlocked)
                 self.assertTrue(res["available"], res)
                 self.assertNotEqual(res["chip"], "unknown", res)
                 self.assertTrue(any("read-flash" in c for c in cmds), cmds)
 
-        # Missing expected fields or unrecognized chip -> protection unknown, exit 1, no dump.
-        for label, chip_line, fuses in (
-                ("esp32 missing classic fields", "Chip is ESP32-D0WD-V3 (revision v3.0)",
-                 "SPI_BOOT_CRYPT_CNT = Disable\nSECURE_BOOT_EN = False\n"),
-                ("esp32s3 missing crypt cnt", "Chip is ESP32-S3 (QFN56)", "SECURE_BOOT_EN = False\n"),
+        # A fuse that is missing or cannot be read -> protection unknown, exit 1, no dump.
+        for label, chip_line, fuses, missing in (
+                ("esp32 missing classic field", "Chip is ESP32-D0WD-V3 (revision v3.0)",
+                 "FLASH_CRYPT_CNT = 0\nABS_DONE_0 = False\n", "ABS_DONE_1"),
+                ("esp32s3 missing crypt cnt", "Chip is ESP32-S3 (QFN56)", "SECURE_BOOT_EN = False\n",
+                 "SPI_BOOT_CRYPT_CNT"),
                 ("esp32s3 unreadable field", "Chip is ESP32-S3 (QFN56)",
-                 "SPI_BOOT_CRYPT_CNT = ???\nSECURE_BOOT_EN = False\n"),
-                ("unrecognized chip", "Chip is ESP32-X99 (rev 1)",
-                 "SPI_BOOT_CRYPT_CNT = Disable\nSECURE_BOOT_EN = False\n"),
-                ("esptool 5 unrecognized chip", "Chip type: ESP32-X99 (rev 1)", modern_unlocked),
-                ("unrecognized S2 suffix", "Chip is ESP32-S2BOGUS (rev 1)", modern_unlocked),
-                ("missing chip line", "Detecting chip type... failed", modern_unlocked)):
+                 "SPI_BOOT_CRYPT_CNT = ???\nSECURE_BOOT_EN = False\n", "SPI_BOOT_CRYPT_CNT"),
+                ("no fuse that protects the flash", "Chip is ESP32-S3 (QFN56)", "DIS_USB_JTAG = False\n",
+                 "SPI_BOOT_CRYPT_CNT, SECURE_BOOT_EN")):
             with self.subTest(label):
                 res, cmds = run_case(chip_line, fuses)
                 self.assertFalse(res["available"], res)
                 self.assertEqual(res["_exit"], 1, res)
-                self.assertIn("unknown", res["reason"].lower(), res)
+                self.assertIn("unknown (missing or unreadable fuse fields: %s)" % missing, res["reason"], res)
                 self.assertFalse(any("read-flash" in c for c in cmds), cmds)
 
     def test_01_B6_classification_names_no_front_end_for_an_elf_image_a_datasheet_or_a_bus_scan(self):
@@ -790,13 +786,14 @@ print(json.dumps({'_exit': 0}))
                  "behaviour_check": "the configurator", "ghidra_run": "the configurator's own analysis",
                  "interpret_collect": "the configurator", "interpret_run": "the configurator",
                  "model_validate": "the configurator",
+                 "acquire_stm32_flash": "the command line, until firmware-acquisition ticket 03 replaces it",
                  "emit_test_live": "the command line, docs/extending-drivers-and-mcp.md"}
 
     @staticmethod
     def offered():
-        from generative_driver import debug_probe, device_first
+        from generative_driver import device_first
         from generative_driver.stage_preparation import STAGE_TOOLS
-        return {name for tools in STAGE_TOOLS.values() for name in tools} | {*device_first.TOOLS, debug_probe.TOOL}
+        return {name for tools in STAGE_TOOLS.values() for name in tools} | set(device_first.TOOLS)
 
     def test_dead_code_D1_a_tool_that_no_stage_offers_has_a_stated_use(self):
         from generative_driver.toolkit import list_tools

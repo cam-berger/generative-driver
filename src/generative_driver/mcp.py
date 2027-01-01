@@ -28,7 +28,8 @@ def driver_start(goal: str, executor: Literal["codex"] | None = None, inputs: di
                  scoped_tool_approval: Literal["bound-device"] | None = None,
                  ghidra_home: str | None = None, java_home: str | None = None,
                  interpretation: Literal["single", "tasks"] | None = None,
-                 vector_tables: list[str] | None = None) -> str:
+                 vector_tables: list[str] | None = None,
+                 firmware_sources: list[dict] | None = None) -> str:
     """Start a durable six-stage run using a configured runtime. Save the returned run_id.
     Configure the Codex executor with `generative-driver configure` before starting a run.
     Supply explicit inputs and operator binding; effects default to read. request_id deduplicates starts.
@@ -39,6 +40,11 @@ def driver_start(goal: str, executor: Literal["codex"] | None = None, inputs: di
     opt-in and its effect on cost and quality is unmeasured.
     vector_tables optionally names addresses of Cortex-M vector tables in a raw image, such as an application's behind
     a bootloader, for that analysis to seed as later programs.
+    firmware_sources optionally lists where the device's firmware may be had, in the order to try. The configurator
+    reads them before any worker starts and stops at the first complete one. Each is an object with its reader:
+    {"reader": "esptool", "port": ...} for an ESP32 on a serial port, {"reader": "stm32-programmer", "probe": ...} for
+    an STM32 behind an ST-LINK, or {"reader": "file", "path": ..., "origin": ...}, whose origin is device_dump,
+    provided_binary or public_release. Reading an ESP32 stops its application, so it needs the reset grant.
     Set bound-device approval only with the user's explicit consent to assigned tools for that binding/effect scope.
     """
     return _call("start", goal=goal, executor=executor, inputs=inputs or {}, binding=binding,
@@ -46,7 +52,8 @@ def driver_start(goal: str, executor: Literal["codex"] | None = None, inputs: di
                  request_id=request_id, scoped_tool_approval=scoped_tool_approval,
                  ghidra_home=ghidra_home, java_home=java_home,
                  **({"interpretation": interpretation} if interpretation is not None else {}),
-                 **({"vector_tables": vector_tables} if vector_tables is not None else {}))
+                 **({"vector_tables": vector_tables} if vector_tables is not None else {}),
+                 **({"firmware_sources": firmware_sources} if firmware_sources is not None else {}))
 
 
 @server.tool()

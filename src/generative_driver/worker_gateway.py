@@ -12,7 +12,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from . import debug_probe, device_evidence, device_recovery, dispatch_record, service_log, tool_process
+from . import device_evidence, device_recovery, dispatch_record, service_log, tool_process
 from .device_access import is_serial_binding
 from .emitted_package import request_digest
 from .integrity import digest
@@ -102,8 +102,8 @@ class WorkerGateway:
                 owned += ('address', 'serial_number')
             if contract['name'] == DOCUMENT_IMPORT:
                 owned += ('inputs_dir',)
-            if contract['name'] == debug_probe.TOOL:
-                owned += debug_probe.ARGUMENTS
+            if contract['name'] == 'acquire_classify' and assignment.get('firmware'):
+                owned += ('flash_backend',)
             if contract['name'] == BEHAVIOUR_STATUS:
                 owned += ('model_dir',)
             for bound in owned:
@@ -133,8 +133,10 @@ class WorkerGateway:
             raise ValueError('USB device selection is configurator-owned: a worker names a transport, never a device')
         if name == DOCUMENT_IMPORT and 'inputs_dir' in arguments:
             raise ValueError('The inputs folder is configurator-owned: a worker names a file in it, never a folder')
-        if name == debug_probe.TOOL and set(debug_probe.ARGUMENTS) & arguments.keys():
-            raise ValueError(debug_probe.ARGUMENTS_OWNED)
+        # The configurator read the firmware sources that the run lists, so this tool reads no flash of its own.
+        reads_flash = name == 'acquire_classify' and not assignment.get('firmware')
+        if name == 'acquire_classify' and not reads_flash and arguments.get('flash_backend') is not None:
+            raise ValueError('The configurator read the firmware sources of this run; acquire_classify reads no flash')
         if name == BEHAVIOUR_STATUS:
             # The ledger is of the assigned model, as the configurator hashed it: a worker names no other.
             if arguments:
@@ -196,7 +198,8 @@ class WorkerGateway:
                 arguments['serial_number'] = binding['serial_number']
         serial_binding = is_serial_binding(binding)
         # A USB identity can also identify a serial adapter, but an explicit descriptor request never opens its port.
-        serial_tool = name in ('acquire_serial_listen','acquire_flash') or (name == 'acquire_classify' and serial_binding and not selfdescribing)
+        serial_tool = name in ('acquire_serial_listen','acquire_flash') or (
+            reads_flash and serial_binding and not selfdescribing)
         model_tool = name in ('probe_run','interface_execute') and not arguments.get('replay')
         if model_tool and arguments.get('model_dir') is not None:
             # Before anything is read from the model: its channel, its effects or the grants they need.
@@ -229,8 +232,6 @@ class WorkerGateway:
         arguments['run_dir'] = str(records or workspace / 'tools')
         if name == DOCUMENT_IMPORT:
             arguments['inputs_dir'] = str(workspace / 'inputs')
-        if name == debug_probe.TOOL:
-            arguments.update(debug_probe.arguments(spec, assignment['effects']))
         if name == 'acquire_classify' and isinstance(binding.get('url'), str) and binding['url'].lower().startswith('ftdi://'):
             # The operator's bridge is the only bus a worker's acquisition walks, as the bound port is the only serial
             # endpoint: a worker's own bus_url is refused above.

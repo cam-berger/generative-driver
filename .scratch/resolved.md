@@ -734,8 +734,9 @@ physical device was read and no model ran. Behaviours 02-S1 to 02-S13, in `tests
 - **Files** (S9). An ESP32's flash in a file gives the same programs as the chip. A file that `esptool merge-bin` wrote
   ends with its last image, and as HEX or UF2 it begins where the first one does. So an application counts where its
   image is intact, also when its partition goes on behind the end of the file, and every region of a file counts as part
-  of the flash. This was tried with 16 files of `esptool` 5.7.0. Interpretation gets each region of memory that a file
-  fills: one is `image.bin`, and the others are `region-0x<address>.bin`. Before, the record only named these.
+  of the flash. This was tried with 16 files of `esptool` 5.7.0. A file that also fills memory behind 128 MB is no
+  flash of an ESP32. Interpretation gets each region of memory that any other file fills: one is `image.bin`, and the
+  others are `region-0x<address>.bin`. Before, the record only named these.
 - **A supplied device** (S13). The owner decided on 2027-01-01 that a client's file in Intel HEX, S-record or UF2 is
   converted. Interpretation gets the bytes that the file places, and `TASKS.json` their load address. A damaged file is
   refused at the start.

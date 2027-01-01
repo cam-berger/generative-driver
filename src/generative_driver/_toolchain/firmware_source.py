@@ -162,12 +162,15 @@ def unpacked(data, suffix='', *, start=None, esp32=False):
 
 
 def _flash(regions):
-    """What `regions` hold of an ESP32's flash, from its first byte on. A file leaves out what it does not write, and
-    that is 0xff here."""
+    """The ESP32's flash that `regions` are parts of, from its first byte on, with 0xff for what a file leaves out. It
+    is empty when they are no such parts: none holds the place of the partition table, or one lies behind the end of
+    the largest flash."""
+    table = any(start <= esp32_flash.TABLE < start + len(part) for start, part in regions)
+    if not table or regions[-1][0] >= _ESP32_END:
+        return b''
     flash = bytearray()
     for start, part in regions:
-        if start < _ESP32_END:
-            flash += bytes([firmware_formats.FILL]) * (start - len(flash)) + part
+        flash += bytes([firmware_formats.FILL]) * (start - len(flash)) + part
     return bytes(flash)
 
 

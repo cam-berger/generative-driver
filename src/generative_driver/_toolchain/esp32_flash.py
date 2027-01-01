@@ -15,7 +15,7 @@ import operator
 import struct
 import zlib
 
-_TABLE, _SECTOR = 0x8000, 0x1000
+TABLE, _SECTOR = 0x8000, 0x1000  # Where the partition table begins, and the size of a sector.
 _PARTITION = struct.Struct('<2sBBII20x')
 _OTA_ENTRY = struct.Struct('<I20xII')
 _EMPTY = 0xFFFFFFFF
@@ -39,7 +39,7 @@ def applications(flash):
     image is there. None starts when no intact image is left, or when the OTA data was not read whole. The list is
     empty when there is no table, or when it names none."""
     found, slots, ota = {}, 0, None
-    for at in range(_TABLE, len(flash) - _PARTITION.size + 1, _PARTITION.size):
+    for at in range(TABLE, len(flash) - _PARTITION.size + 1, _PARTITION.size):
         magic, kind, subtype, offset, size = _PARTITION.unpack_from(flash, at)
         if magic != b'\xaa\x50':
             break

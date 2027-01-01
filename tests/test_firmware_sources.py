@@ -14,6 +14,7 @@ import struct
 import sys
 import threading
 import time
+import tracemalloc
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -591,17 +592,29 @@ class ReadingTests(SourceCase):
                                     if not path.endswith('.json')} for found in (result, whole)))
 
     def test_02_S9_a_converted_file_is_an_esp32s_flash_only_where_its_bytes_lie_as_one_does(self):
-        flash = flash_image([(FACTORY, 'factory')])[:0x20000]
-        for start, named in ((0, ['factory']), (0x08000000, [])):
-            with self.subTest(start=hex(start)):
-                data = b''.join(uf2_block(start + at, flash[at:at + 256], at // 256, len(flash) // 256)
-                                for at in range(0, len(flash), 256))
-                result = self.read(self.ready(data, 'pump.uf2'), hex(start))
+        flash, more = flash_image([(FACTORY, 'factory')])[:0x20000], bytes(range(256))
+        for label, regions, named, address, files in (
+                ('from address 0', [(0, flash)], ['factory'], None, ['interpret-input.elf']),
+                ('from another one', [(0x08000000, flash)], [], '0x08000000', ['interpret-input.bin']),
+                # No flash reaches that far, so what lies there would be lost if the rest counted as one.
+                ('with bytes behind any flash', [(0, flash), (0x08000000, more)], [], '0x00000000',
+                 ['interpret-input.bin', 'region-0x08000000.bin'])):
+            with self.subTest(label):
+                blocks = [(start + at, part[at:at + 256]) for start, part in regions for at in range(0, len(part), 256)]
+                data = b''.join(uf2_block(*block, number, len(blocks)) for number, block in enumerate(blocks))
+                result = self.read(self.ready(data, 'pump.uf2'), label)
                 record = self.record(result)
                 self.assertEqual((result['state'], [program['name'] for program in record['programs']],
-                                  record['image'].get('load_address')),
-                                 ('complete', named, None if named else '0x08000000'))
+                                  record['image'].get('load_address')), ('complete', named, address))
+                self.assertEqual({Path(path).name for path in result['files']}, {*files, 'provenance.json'})
         self.assertEqual(self.read(self.ready(b'\xff' * 64, 'blank.bin'), 'blank')['state'], 'blank')
+
+    def test_02_S9_a_few_bytes_at_a_high_address_are_read_without_memory_for_all_that_lies_below(self):
+        data = '\n'.join((hex_line(0, 4, b'\x07\xff'), hex_line(0xff00, 0, bytes(range(16))), hex_line(0, 1, b'')))
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        self.assertEqual(self.read(self.ready(data.encode(), 'pump.hex'))['state'], 'complete')
+        self.assertLess(tracemalloc.get_traced_memory()[1], 1 << 24)
 
 
 class RunTests(SourceCase):

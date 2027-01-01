@@ -752,6 +752,55 @@ class ClearTests(FinishCase):
         self.assertEqual(self.state('session', 'session'), ([write], True))
 
 
+class RefusedRequestTests(FinishCase):
+    """A request that the device refused, when the kit's own reads showed that nothing changed (run-faults ticket 11,
+    in `.scratch/resolved.md`)."""
+
+    def write(self, request, result, call=RUN):
+        dispatch = self.record.begin('run', **call, effects=['write'], request=request)
+        self.finish('run', call, dispatch, result, request=request)
+        return dispatch
+
+    @staticmethod
+    def refusal(settled=True):
+        return executed(interface_result(ok=False), rejection={'settled': settled})
+
+    def refused_again(self, request):
+        with self.assertRaises(ValueError) as refusal:
+            self.record.begin('run', **RUN, effects=['write'], request=request)
+        return str(refusal.exception)
+
+    def test_11_W5_a_refused_request_is_not_sent_again_in_its_assignment_and_another_request_is(self):
+        self.write('high', self.refusal())
+        self.assertEqual(self.state('run', 'run'), ([], False))
+        journal = self.journal()
+        self.assertEqual(self.refused_again('high'),
+                         'The device refused this request before in this stage, and a refused request is not sent '
+                         'again; nothing was dispatched')
+        self.assertEqual((self.journal(), self.state('run', 'run')), (journal, ([], False)))
+        self.write('low', SUCCEEDED)
+        self.assertEqual(self.state('run', 'run'), ([], False))
+        self.assertIn('refused this request', self.refused_again('high'))
+
+    def test_11_W5_another_assignment_may_send_it(self):
+        self.write('high', self.refusal())
+        self.change("UPDATE assignments SET id='probe-2'")
+        self.write('high', SUCCEEDED, {**RUN, 'assignment_id': 'probe-2'})
+        self.assertEqual(self.state('run', 'run'), ([], False))
+
+    def test_11_W5_a_request_that_was_accepted_or_never_sent_may_be_sent_again(self):
+        for result in (SUCCEEDED, NEVER_OPENED):
+            self.write('high', result)
+        self.write('high', SUCCEEDED)
+        self.assertEqual(self.state('run', 'run'), ([], False))
+
+    def test_11_a_refusal_that_no_reading_settles_leaves_the_write_uncertain(self):
+        write = self.write('high', self.refusal(settled=False))
+        self.assertEqual(self.state('run', 'run'), ([write], True))
+        self.assertEqual(self.refused_again('high'), REFUSED_WHILE_UNCERTAIN)
+        self.assertEqual(self.refused_again('low'), REFUSED_WHILE_UNCERTAIN)
+
+
 class LockTests(RecordCase):
     """The record takes the configurator's lock for what it does in a transaction of its own, and none inside the
     caller's transaction."""

@@ -935,23 +935,22 @@ class DeviceRepairTests(unittest.TestCase):
         self.assertEqual((marked['read_level.running']['checked'], marked['read_level.running']['condition']),
                          ('condition_not_met', 'not_met'))
 
-    def test_pilot02_D13_a_refusal_row_of_a_write_is_refused_before_contact_and_leaves_nothing_uncertain(self):
+    def test_pilot02_D13_a_row_that_says_a_write_is_ignored_is_refused_before_contact_and_leaves_no_uncertainty(self):
         from test_behaviour_table import Firmware
         got = []
         def work(call, assigned, workspace):
-            got.append(call('probe_run', model_dir=assigned, operation='set_level', parameters={'level': 40},
-                            row='set_level.running'))
+            got.append(call('probe_run', model_dir=assigned, operation='sleep', row='sleep.running'))
         result, events, seen = self.dimmer_stage(Firmware(mode=3), work)
         self.assertEqual((result['status'], result['uncertain_effect']), ('completed', False), result)
         self.assertEqual((got[0]['ok'], got[0]['transport_open_attempted'], got[0]['row']),
-                         (False, False, {'id': 'set_level.running', 'refused': 'would leave a write uncertain'}), got)
+                         (False, False, {'id': 'sleep.running', 'refused': 'would leave a write uncertain'}), got)
         self.assertEqual(seen, [])
         [finished] = [e['data'] for e in events if e['kind'] == 'tool.finished']
         self.assertEqual((finished['effectful'], finished['refused_before_open'], finished['effects_reconciled']),
                          (True, True, True), finished)
         [notes] = self.stage_notes(result, 'probe')
         marked = {row['id']: row for row in notes['configurator']['behaviour']['rows']}
-        self.assertEqual((marked['set_level.running']['checked'], marked['set_level.running']['reason']),
+        self.assertEqual((marked['sleep.running']['checked'], marked['sleep.running']['reason']),
                          ('not_tested', 'would leave a write uncertain'))
         self.assertEqual(notes['configurator']['device_diff'], None)
 
@@ -967,7 +966,7 @@ class DeviceRepairTests(unittest.TestCase):
                 self.assertEqual((result['status'], result['uncertain_effect']), ('completed', False), result)
                 self.assertEqual((got[0]['ok'], got[0]['row']['mark'], got[0]['row']['effects']), (True, mark, [
                     {'observation': LEVEL, 'expected': 40, 'observed': observed, 'agreed': mark == 'agreed'}]), got)
-                self.assertEqual(seen, [b'ID', b'MODE?', b'ID', b'SET 40', b'ID', b'LEVEL?'])
+                self.assertEqual(seen, [b'ID', b'MODE?', b'ID', b'LEVEL?', b'ID', b'SET 40', b'ID', b'LEVEL?'])
                 [notes] = self.stage_notes(result, 'probe')
                 counts = notes['configurator']['behaviour']['counts']
                 self.assertEqual((counts['agreed'], counts['differed']), (int(mark == 'agreed'), int(mark == 'differed')))
@@ -999,8 +998,7 @@ class DeviceRepairTests(unittest.TestCase):
                                              'condition_not_met': 0, 'condition_not_observed': 0,
                                              'unobservable_listed': 0})
         self.assertEqual({row['id']: row.get('reason') for row in before['rows'] if row.get('reason')},
-                         {'set_level.running': 'would leave a write uncertain',
-                          'set_level.low': 'would leave a write uncertain', 'sleep.running': 'would leave a write uncertain'})
+                         {'sleep.running': 'would leave a write uncertain'})
         marked = {row['id']: row for row in after['rows']}
         self.assertEqual((after['counts']['agreed'], marked['read_level.ok']['checked'],
                           len(marked['read_level.ok']['dispatches'])), (1, 'agreed', 1))
@@ -2082,6 +2080,32 @@ class BehaviourDifferenceTests(unittest.TestCase):
         self.assertEqual(self.read([self.execute('4', 'accepted', row=self.row('set.ok', 'accepts', 'agreed'))]),
                          ([], []))
 
+    def rejection(self, after, **more):
+        return {'settled': False, 'reason': f'level.level was 20 and is {after}', 'readings': [
+            {'observation': {'operation': 'level', 'parameters': {}, 'output': 'level'}, 'before': 20, 'after': after}],
+            **more}
+
+    def test_11_W3_a_refused_write_that_the_device_carried_out_is_a_difference_that_holds_the_readings(self):
+        done = self.rejection(5, carried_out='set.ok')
+        for call in (self.probe_run, self.execute):
+            for told in ({}, {'row': self.row('set.locked', 'rejects', 'differed')}):
+                with self.subTest(tool=call.__name__, named=bool(told)):
+                    [entry], answers = self.read([call('2', 'rejected', rejection=done, **told)])
+                    self.assertEqual((entry['dispatch_id'], entry['rejection'], entry.get('row'), len(entry['failed'])),
+                                     ('2', done, told.get('row'), 1))
+                    for words in ("row 'set.ok'", 'level.level was 20 and is 5'):
+                        self.assertIn(words, entry['what'])
+                    self.assertEqual(answers, [])
+
+    def test_11_W3_a_refusal_that_no_reading_settles_is_the_devices_answer_and_no_difference(self):
+        for told in ({'predicted': {'answer': 'rejects', 'rows': ['set.locked']}},
+                     {'row': self.row('set.locked', 'rejects', None)}):
+            with self.subTest(named='row' in told):
+                diff, answers = self.read([self.execute('2', 'rejected', rejection=self.rejection(10), **told)])
+                self.assertEqual((diff, answers), ([], [{'source': 'interface_execute', 'dispatch_id': '2',
+                                                         'operation': 'set', 'answer': 'rejects',
+                                                         'rows': ['set.locked']}]))
+
     def test_pilot02_F9_a_failure_the_table_does_not_explain_stays_a_difference(self):
         unanswered = self.row('set.ok', None, None)
         for name, event in (('no table', self.execute('2', 'rejected')),
@@ -2223,7 +2247,7 @@ class FinalVerdictTests(unittest.TestCase):
                         'source_evidence_kind': 'replay' if replay == 'supplied' else 'live',
                         'evidence_sha256': digest(emitted_probe)}
             raise AssertionError('Unexpected tool ' + name)
-        def invoke_package(package, pin, operation, parameters, binding, effects):
+        def invoke_package(package, pin, operation, parameters, binding, effects, table):
             result = next(results)
             if isinstance(result, BaseException):
                 raise result

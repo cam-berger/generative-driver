@@ -18,7 +18,7 @@ noticed and left open is in [the open notes](../../.scratch/open-notes/noticed.m
 | [0008](0008-run-the-installed-runtime-over-package-data.md) | The installed runtime runs over a package's data | Accepted |
 | [0009](0009-device-first-interpretation.md) | Interpretation talks to the device when there is no firmware | no status line |
 | [0010](0010-a-package-is-data-in-one-format.md) | A package is data in one format | Accepted |
-| [0011](0011-what-leaves-an-effect-uncertain.md) | What leaves an effect uncertain | Accepted |
+| [0011](0011-what-leaves-an-effect-uncertain.md) | What leaves an effect uncertain, and when a refused write does not | Accepted |
 | [0012](0012-firmware-alone-yields-an-untested-driver.md) | Firmware alone yields a driver marked untested | Proposed |
 | [0013](0013-how-a-generality-claim-is-measured.md) | How any generality claim is measured: a named population, one registered run per device, a draw after the kit is frozen, every run counted, the kit's own verdict checked against the grader's | Accepted |
 | [0014](0014-interpretation-classifies-the-host-interface.md) | Interpretation records a host-interface kind before the inventory, with a strategy per kind | Proposed |
@@ -39,10 +39,6 @@ Two smaller decisions are tickets: how an emulated I2C or SPI bus reaches the ru
 TCP bus bridge) and where SVD files come from ([analysis-front-end 05](analysis-front-end-05-svd-peripherals.md),
 recommended: operator-supplied only).
 
-One ticket of `run-faults` gives a design for the owner to approve.
-[11](run-faults-11-a-write-the-device-refuses.md), before the next run on a physical device, amends ADR 0011: today one
-write that a physical device refuses or ignores halts the run.
-
 ## Workstreams
 
 | Workstream | Kind | Open tickets | Ready now | Depends on |
@@ -56,7 +52,6 @@ write that a physical device refuses or ignores halts the run.
 | [learning-loop](learning-loop-01-tabletop.md) | Parked tabletop | 1 | none | triage |
 | [modbus-rtu](0017-a-standard-protocol-is-a-runtime-profile.md#workstream-modbus-rtu) | Gap: a published protocol with a per-device register map | 17 | 01 (human), 03 | ADR 0017, interface-model-8 01, sealed test devices |
 | [pilot-20261127](pilot-20261127-04-firmware-alone-yields-a-driver.md) | Firmware without a device | 1 | none (01 to 03 done) | ADR 0012 |
-| [run-faults](run-faults-11-a-write-the-device-refuses.md#the-workstream) | Correction: faults that runs with a model show | 1 | none (01 to 10 done) | the owner's approval |
 | [supplied-transports](supplied-transports-03-decide-how-an-emulated-bus-reaches-the-runtime.md) | Gap: graded runs beyond UART | 3 | none | its ticket 03, a decision |
 
 ## Order

@@ -5,6 +5,7 @@ runtime's own check, or from the configurator's record of the tools that built a
 holds, how `emit_check` verified it, and which of its operations are functions, that is, ask the device something the
 identity does not. The verdict rests on these facts and is given in `verdict.py` (split-configurator, in
 `.scratch/resolved.md`)."""
+import hashlib
 import json
 from pathlib import Path
 
@@ -161,6 +162,13 @@ def operation_requests(op, parameters=None):
             entry.update(setup=setup, rx=step.get('rx'))
         out.add(json.dumps(entry, sort_keys=True))
     return out
+
+
+def request_digest(op, parameters):
+    """One hash of the requests that a call of `op` with these `parameters` sends (`operation_requests`), the same
+    whatever the operation is called."""
+    given = parameters if isinstance(parameters, dict) else {}
+    return hashlib.sha256(json.dumps(sorted(operation_requests(op, given))).encode('utf-8')).hexdigest()
 
 
 def _functions(model):

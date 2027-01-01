@@ -44,12 +44,11 @@ def counts(rows):
             'unobservable_listed': sum('unobservable' in row for row in rows)}
 
 
-def start(check, writes=(), previous=None):
+def start(check, previous=None):
     """The ledger of one model and table from the configurator's own `behaviour_check` result, or None when the model
-    has no table that was checked. Every listed row starts `not_tested`; a `rejects` or `silent` row of an operation
-    in `writes` (those not declared `read`) says why it stays so: sending it would leave an uncertain effect
-    (docs/adr/0011-what-leaves-an-effect-uncertain.md). The marks of `previous`, an earlier stage's ledger, carry
-    over when it names the same model and table digests."""
+    has no table that was checked. Every listed row starts `not_tested`; a row that no call sends (`unsent`) says why
+    it stays so: its answer would leave an uncertain effect (docs/adr/0011-what-leaves-an-effect-uncertain.md). The
+    marks of `previous`, an earlier stage's ledger, carry over when it names the same model and table digests."""
     table = check.get('table') if isinstance(check, dict) else None
     if not (isinstance(table, dict) and isinstance(check.get('rows'), list)):
         return None
@@ -59,7 +58,7 @@ def start(check, writes=(), previous=None):
                'implemented': listed.get('implemented') is True, 'checked': 'not_tested'}
         if 'unobservable' in listed:
             row['unobservable'] = True
-        if listed['operation'] in writes and listed['answer'] != 'accepts':
+        if 'unsent' in listed:
             row['reason'] = UNCERTAIN_WRITE
         rows.append(row)
     return carry({'table': table, 'model_sha256': check.get('model_sha256'), 'rows': rows, 'counts': counts(rows)},

@@ -12,7 +12,8 @@ whether an operation sends another task's command. `answer_of` reads the answer 
 way wherever a row is checked. `row_call` is one device call that names a row: it reads the conditions of the row
 and of those before it on the device, does not send the request when another row applies, and says whether the
 device answered as the row predicts.
-`predicted_answer` reads a call that named no row: which rows give the answer the device gave."""
+`predicted_answer` reads a call that named no row: which rows give the answer the device gave.
+`write_check` checks a refused write: whether the kit's own reads show that nothing changed."""
 import itertools
 import json
 import math
@@ -89,6 +90,7 @@ def input_holds(row, parameters):
 
 
 UNCERTAIN_WRITE = 'would leave a write uncertain'
+_LATER = 'the refusal answers a later exchange, so what the exchanges before it did stands'
 
 
 def _status(row, parameters, reading):
@@ -137,6 +139,179 @@ def _hidden(row, reading):
     return found
 
 
+def _once(read):
+    """`read` for one moment of a call: each read operation runs once for its arguments, however many of its outputs are
+    asked for, and a read that cannot run is a failed result."""
+    made = []
+
+    def once(operation, parameters):
+        for name, arguments, result in made:
+            if (name, arguments) == (operation, parameters):
+                return result
+        try:
+            result = read(operation, parameters)
+        except Exception as exc:    # A read that cannot run shows nothing; it is no reason to stop the call.
+            result = {'ok': False, 'error': {'message': type(exc).__name__ + ': ' + str(exc)}}
+        made.append((operation, parameters, result))
+        return result
+    return once
+
+
+def _observed(read, observation):
+    """What `read` shows of an observation: `{observation, value}` or `{observation, error}`."""
+    result = read(observation['operation'], observation['parameters'])
+    if result.get('ok') is True:
+        return {'observation': observation, 'value': result['outputs'][observation['output']]}
+    return {'observation': observation, 'error': str((result.get('error') or {}).get('message'))}
+
+
+def _becomes(effect, parameters):
+    """The value that a listed effect gives its observation when the request holds these `parameters`."""
+    becomes = effect['becomes']
+    return becomes['value'] if 'value' in becomes else parameters.get(becomes['parameter'])
+
+
+def _changes(row, parameters):
+    """What a listed accepts row says that a request with these `parameters` changes, as `(observation, value)` pairs,
+    or None when it says nothing about this request: an argument differs from the one the row is stated for, and no
+    effect takes it. For such a request only the effects that take an argument count."""
+    stated, taken = row['replies']['parameters'], {effect['becomes'].get('parameter') for effect in row['effect']}
+    other = [name for name, value in parameters.items() if name not in stated or stated[name] != value]
+    return None if not taken.issuperset(other) else [
+        (effect['observation'], _becomes(effect, parameters)) for effect in row['effect']
+        if not other or 'parameter' in effect['becomes']]
+
+
+def _asked(model, listed, defects, operation, parameters):
+    """`(rows, reason)`: the accepts rows that say what a request of `operation` with these `parameters` changes if the
+    device carries it out, or no row and the reason why no reading can show that it did not. `listed` and `defects`
+    are `listed_rows` of the model's table. An accepts row that the request's own arguments rule out says nothing of
+    it, unless they rule out every one: the device may take a value that the table says it refuses."""
+    declared, where = model['operations'][operation], 'operations.' + operation
+    if declared['effect'] != 'write':
+        return [], 'an actuation may have moved something, and no read shows that nothing moved'
+    first = next(iter(_exchange_steps(declared)), {}).get('expect', {})
+    if not {'reject_line_prefix', 'reject_prefix_hex'} & first.keys():
+        return [], _LATER
+    for defect in defects:
+        if (defect['where'] + '.').startswith(where + '.'):
+            return [], f"a row of the operation is not valid ({defect['where']}: {defect['what']})"
+    listed = listed.get(operation, ())
+    for row in listed:
+        if row['answer'] == 'accepts' and not row['effect']:
+            return [], f"row '{row['id']}' lists no effect, so no read shows whether the device carried the request out"
+        if row['answer'] == 'rejects' and row['effect']:
+            return [], f"row '{row['id']}' lists an effect, so the device changes something when it refuses"
+    accepted = [row for row in listed if row['answer'] == 'accepts']
+    rows = ([row for row in accepted if input_holds(row, parameters)]
+            or [row for row in accepted if _changes(row, parameters) is not None])
+    for row in rows:
+        if _changes(row, parameters) is None:
+            return [], f"row '{row['id']}' is not stated for these arguments"
+    return (rows, None) if rows else ([], 'no accepts row says what this request changes')
+
+
+class WriteCheck:
+    """The check of a refusal: whether the kit's own reads show that a write the device refuses changed nothing
+    (docs/adr/0011-what-leaves-an-effect-uncertain.md, decision 6).
+
+    `before` reads every state that the rows of the operation list as an effect before the request is sent, and `after`
+    reads them again when the device refused it. `reason` says why no reading can show it, as soon as that is known, and
+    is None until then. `report` is None unless the device refused the request, and then either
+
+    - `{settled: True, readings}`: every state reads as before, and carrying the request out would have changed one
+      of them. Each reading is `{observation, before, after}`; or
+    - `{settled: False, reason, readings}`, with what was read before the reason was known, if anything.
+      `carried_out` is the accepts row whose changes the device shows now and did not show before, if there is one:
+      it did what it said it refused."""
+
+    def __init__(self, model, listed, defects, operation, parameters):
+        rows, self.reason = _asked(model, listed, defects, operation, parameters)
+        self.report, self._readings = None, []
+        self._changes = {row['id']: _changes(row, parameters) for row in rows}
+        for effect in (effect for row in listed.get(operation, ()) for effect in row['effect']):
+            if effect['observation'] not in [seen['observation'] for seen in self._readings]:
+                self._readings.append({'observation': effect['observation']})
+
+    def before(self, read):
+        """Read the states with `read(operation, parameters)`. Returns `reason`."""
+        self._read(_once(read), 'before')
+        shown = self._shown('before')
+        if shown is not None:
+            self.reason = (f"the device already shows what row '{shown}' changes, so no reading tells a refusal from "
+                           'a request that was carried out')
+        return self.reason
+
+    def after(self, results, read):
+        """Read the states again when the last of `results`, the executions of the request in order, shows that the
+        device refused it. Returns `report`."""
+        if answer_of(results[-1]) != 'rejects':
+            return None
+        sent = [entry for entry in results[-1]['transcript']
+                if entry['operation'] == results[-1]['operation'] and entry['op'] != 'delay']
+        self.reason = self.reason or (_LATER if len(sent) > 1 else 'an earlier sample of the same request was accepted'
+                                      if len(results) > 1 else None)
+        self._read(_once(read), 'after')
+        carried = self._shown('after')
+        changed = [f"{_name(seen['observation'])} was {seen['before']!r} and is {seen['after']!r}"
+                   for seen in self._readings if 'after' in seen and seen['after'] != seen['before']]
+        self.reason = self.reason or ', '.join(changed) or None
+        readings = [seen for seen in self._readings if 'before' in seen]
+        self.report = {'settled': self.reason is None, **({'reason': self.reason} if self.reason else {}),
+                       **({'readings': readings} if readings else {}), **({'carried_out': carried} if carried else {})}
+        return self.report
+
+    def _read(self, read, moment):
+        """Read every state, unless a reason is known, until one cannot be read."""
+        for seen in self._readings if self.reason is None else ():
+            found = _observed(read, seen['observation'])
+            if 'error' in found:
+                self.reason = f"{_name(seen['observation'])} cannot be read: {found['error']}"
+                break
+            seen[moment] = found['value']
+
+    def _shown(self, moment):
+        """The first row whose changes all show in the readings of this `moment`, or None, also when a reason is
+        known."""
+        shows = lambda observation, value: any(seen['observation'] == observation and seen[moment] == value
+                                               for seen in self._readings)
+        return next((row for row, changes in self._changes.items()
+                     if all(shows(*change) for change in changes)), None) if self.reason is None else None
+
+
+def _name(observation):
+    """An observation in a sentence: its operation and output, with the arguments when it has any."""
+    parameters = observation['parameters']
+    return (observation['operation'] + '.' + observation['output']
+            + (' for ' + json.dumps(parameters, sort_keys=True) if parameters else ''))
+
+
+def _write_check(model, listed, defects, operation, parameters):
+    declared = model['operations'][operation]
+    try:
+        _arguments(declared['parameters'], parameters)
+    except ModelError:
+        return None
+    return None if declared['effect'] == 'read' else WriteCheck(model, listed, defects, operation, parameters)
+
+
+def write_check(model, table, operation, parameters):
+    """The `WriteCheck` of one request of `operation` with these `parameters`, from the behaviour `table` of the valid
+    `model`. None for a read, and for arguments that the model refuses: nothing is sent."""
+    return _write_check(model, *listed_rows(model, table), operation, parameters)
+
+
+def _unsent(row, check):
+    """Why the request of a listed row is not sent, or None: the answer that the row says the device gives would leave
+    an uncertain effect. Silence always does, and a refusal does when `check`, the request's `WriteCheck`, cannot
+    show that nothing changed."""
+    if check is None or row['answer'] == 'accepts':
+        return None
+    reason = check.reason or (_LATER if len(row['replies']['steps']) > 1 else None)
+    return (UNCERTAIN_WRITE if row['answer'] == 'silent' else
+            UNCERTAIN_WRITE + ': ' + reason if reason else None)
+
+
 def row_call(model, table, operation, parameters, identifier, read, send):
     """One device call of `operation` that names the row `identifier` of the valid `model`'s `table`:
     `(result, report)`.
@@ -145,10 +320,10 @@ def row_call(model, table, operation, parameters, identifier, read, send):
     `send()` runs the request and returns its execution result. The rows of the operation are taken in order, as the
     firmware checks them, with input tests from `parameters` and state tests read afresh.
 
-    - Refused, nothing read or sent: `result` is None and `report` is `{id, refused}`. An id the table does not hold
-      for this operation, a row that is not valid or that stands after one, and a `rejects` or `silent` row of a
-      write or actuate operation, whose request would leave an uncertain effect
-      (docs/adr/0011-what-leaves-an-effect-uncertain.md).
+    - Refused, nothing sent: `result` is None and `report` is `{id, refused}`. An id the table does not hold for this
+      operation, a row that is not valid or that stands after one, and a `rejects` or `silent` row of a write or
+      actuate operation whose request would leave an uncertain effect (`_unsent`). Nothing is read either, unless
+      only the readings before the request show that a refusal could not be checked.
     - The row does not apply, nothing sent: `result` is None and `report` is
       `{id, condition: 'not_met', holds, readings}`, where `holds` is the row that does apply, or None.
     - Sent: `report` is `{id, condition, answer, mark, readings, effects}`. `condition` is `met`, or `not_observed`
@@ -157,7 +332,9 @@ def row_call(model, table, operation, parameters, identifier, read, send):
       back as listed, `differed` when it gave another answer or an effect read back otherwise, and None when the
       result shows no answer or an effect could not be read back. Each reading is `{observation, value}` or
       `{observation, error}`; each effect is `{observation, expected, observed, agreed}` or
-      `{observation, expected, error}`.
+      `{observation, expected, error}`. When the device refused a write, `rejection` is the report of its
+      `WriteCheck`, and `mark` counts it: `agreed` only when it is settled, and `differed` when the device carried
+      the request out, which no row explains.
 
     A condition that is `not_observed` leaves candidate rows: the rows that may have applied instead, as far as the
     device shows. They are the rows before the named one that were passed over as not observed and, when the named
@@ -179,26 +356,21 @@ def row_call(model, table, operation, parameters, identifier, read, send):
         return refused(f"the row belongs to operation '{owner}'")
     rows = listed[operation]
     row = next(row for row in rows if row['id'] == identifier)
-    if model['operations'][operation]['effect'] != 'read' and row['answer'] != 'accepts':
-        return refused(UNCERTAIN_WRITE)
+    check = _write_check(model, listed, defects, operation, parameters)
+    unsent = _unsent(row, check)
+    if unsent:
+        return refused(unsent)
     if '_after' in row:
         return refused(f"the row at {row['_after']}, before this one, is not valid, so the table cannot say whether it "
                        'applies first')
-    readings = []
+    readings, before, after = [], _once(read), _once(read)
 
     def reading(observation):
         for seen in readings:
             if seen['observation'] == observation:
                 return seen
-        try:
-            result = read(observation['operation'], observation['parameters'])
-            seen = ({'observation': observation, 'value': result['outputs'][observation['output']]}
-                    if result.get('ok') is True else
-                    {'observation': observation, 'error': str((result.get('error') or {}).get('message'))})
-        except Exception as exc:    # A read that cannot run shows nothing; it is no reason to stop the call.
-            seen = {'observation': observation, 'error': type(exc).__name__ + ': ' + str(exc)}
-        readings.append(seen)
-        return seen
+        readings.append(_observed(before, observation))
+        return readings[-1]
 
     candidates, hidden, condition = [], [], None
     for index, candidate in enumerate(rows):
@@ -226,35 +398,23 @@ def row_call(model, table, operation, parameters, identifier, read, send):
         if status is None:
             candidates.append(candidate['id'])
             hidden.extend(_hidden(candidate, reading))
+    if check is not None:
+        check.before(before)
+        unsent = _unsent(row, check)
+        if unsent:
+            return refused(unsent)
     result = send()
-    given = answer_of(result)
-    shown = []    # Each read made after the request, `(operation, parameters, result)`: one read serves every row.
-
-    def after(observation):
-        for operation, arguments, found in shown:
-            if (operation, arguments) == (observation['operation'], observation['parameters']):
-                return found
-        try:
-            found = read(observation['operation'], observation['parameters'])
-        except Exception as exc:
-            found = {'ok': False, 'error': {'message': type(exc).__name__ + ': ' + str(exc)}}
-        shown.append((observation['operation'], observation['parameters'], found))
-        return found
+    given, rejection = answer_of(result), None if check is None else check.after([result], after)
+    carried_out = 'carried_out' in (rejection or {})
 
     def read_back(listed):
         """The effects a row lists, as the device shows them after an accepted request."""
         effects = []
         for effect in listed['effect']:
-            becomes = effect['becomes']
-            expected = becomes['value'] if 'value' in becomes else parameters.get(becomes['parameter'])
-            found = after(effect['observation'])
-            if found.get('ok') is True:
-                observed = found['outputs'][effect['observation']['output']]
-                effects.append({'observation': effect['observation'], 'expected': expected, 'observed': observed,
-                                'agreed': observed == expected})
-            else:
-                effects.append({'observation': effect['observation'], 'expected': expected,
-                                'error': str((found.get('error') or {}).get('message'))})
+            found, expected = _observed(after, effect['observation']), _becomes(effect, parameters)
+            effects.append({'observation': effect['observation'], 'expected': expected, **(
+                {'error': found['error']} if 'error' in found else
+                {'observed': found['value'], 'agreed': found['value'] == expected})})
         return effects
 
     def fits(other):
@@ -265,14 +425,17 @@ def row_call(model, table, operation, parameters, identifier, read, send):
 
     effects = read_back(row) if given == 'accepts' and row['answer'] == 'accepts' else []
     report = {'id': identifier, 'condition': condition, 'answer': given, 'mark': None, 'readings': readings,
-              'effects': effects}
-    if given is not None and (given != row['answer'] or any(effect.get('agreed') is False for effect in effects)):
-        explained = [other['id'] for other in rows if other['id'] in candidates and fits(other)]
+              'effects': effects, **({} if rejection is None else {'rejection': rejection})}
+    if given is not None and (given != row['answer'] or carried_out
+                              or any(effect.get('agreed') is False for effect in effects)):
+        explained = [other['id'] for other in rows
+                     if other['id'] in candidates and not carried_out and fits(other)]
         if explained:
             report['predicted_by'], report['unobserved'] = explained, hidden
         else:
             report['mark'] = 'differed'
-    elif given == row['answer'] and all(effect.get('agreed') is True for effect in effects):
+    elif (given == row['answer'] and all(effect.get('agreed') is True for effect in effects)
+          and (rejection is None or rejection['settled'])):
         report['mark'] = 'agreed'
     return result, report
 
@@ -884,7 +1047,8 @@ def behaviour_check(model, table):
     - Implemented: each listed row's `replies`, run through the model's own engine over the scripted device that
       qualification uses, give the row's answer and are read whole. `rows` holds
       `{id, operation, answer, implemented}` for each listed row, in order, with a `reason` when it is not
-      implemented and the text of its `unobservable` condition when its `when` holds one. A row that is not
+      implemented, the text of its `unobservable` condition when its `when` holds one, and `unsent`, why no call
+      tests the row on a device, when its answer would leave an uncertain effect (`_unsent`). A row that is not
       implemented is a defect, except a `rejects` or `silent` row whose parameters the model refuses before the
       device is contacted: which values an operation sends is the model's declaration, so that row is reported and
       nothing more.
@@ -907,12 +1071,15 @@ def behaviour_check(model, table):
     if listed and identity is None and not any(defect['where'].startswith('operations.' + first) for defect in defects):
         defects.append({'where': 'operations.' + first, 'what': 'the identity operation needs an accepts row: its '
                                                                 'replies come first when any row is replayed'})
-    rows, results = [], {}
+    rows, results, unlisted = [], {}, list(defects)
     for name, entries in listed.items():
         for row in entries:
             entry = {'id': row['id'], 'operation': name, 'answer': row['answer'], 'implemented': False}
             if 'unobservable' in (row.get('when') or {}):
                 entry['unobservable'] = row['when']['unobservable']
+            unsent = _unsent(row, _write_check(model, listed, unlisted, name, row['replies']['parameters']))
+            if unsent:
+                entry['unsent'] = unsent
             rows.append(entry)
             try:
                 _arguments(model['operations'][name]['parameters'], row['replies']['parameters'])

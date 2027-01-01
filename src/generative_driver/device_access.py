@@ -301,15 +301,18 @@ class DeviceAccess:
             raise ValueError(refusal_text(checked))
         return checked
 
-    def invoke_package(self, package, pin, operation, parameters, binding, effects):
+    def invoke_package(self, package, pin, operation, parameters, binding, effects, table=None):
         """One operation of the package on the installed runtime, in a child process over a checked copy of the
-        package's data; callers hold the owner lease and journal dispatch."""
+        package's data; callers hold the owner lease and journal dispatch. With `table`, the behaviour table of the
+        package's model, a write that the device refuses is checked, and the result holds the report as
+        `rejection`."""
         from ._toolchain.interface import checked_copy, refusal_text, run_child
         with tempfile.TemporaryDirectory(dir=self.owner.home) as temporary:
             copy, _, refused = checked_copy(package, None, pin, temporary)
             if refused is not None:
                 raise ValueError(refusal_text(refused))
-            completed = run_child(copy, operation, parameters, binding, [grant for grant in effects if grant != 'read'])
+            completed = run_child(copy, operation, parameters, binding, [grant for grant in effects if grant != 'read'],
+                                  table=table)
             result = completed['stdout_json']
             if type(result) is not dict:
                 result = {'schema': 'driver-result/1', 'operation': operation, 'ok': False,
@@ -365,6 +368,9 @@ class DeviceAccess:
         """Generated tool Adapter joins the run's existing lease and independent observer."""
         from interface_runtime.catalog import render_mcp
         from interface_runtime.package import verify_package, the_driver
+        from .dispatch_record import marks
+        from .device_evidence import accepted_table
+        from .emitted_package import request_digest
         configured = assignment['device_mcp']
         package = Path(configured['package_dir'])
         verify_inputs(assignment['inputs'])
@@ -384,7 +390,7 @@ class DeviceAccess:
             raise ValueError('Tool is not assigned to this worker')
         operation = catalog['operations'][name]['operation']
         arguments = params.get('arguments', {})
-        model = the_driver(checked)[1]
+        entry, model = the_driver(checked)
         effect = model['operations'][operation]['effect']
         if effect != 'read' and effect not in assignment['effects']:
             raise ValueError('Operation requires an effect grant the operator has not supplied')
@@ -412,9 +418,15 @@ class DeviceAccess:
         facts = {'connected': True, 'argument_sha256': {'package_dir': assignment['inputs'][str(package)]},
                  'operation': operation, 'parameters': arguments,
                  **({'device_session_id': (progress.get('device') or {}).get('session_id')} if spec.get('device') else {})}
+        # What a marked call sends, and the table that says what it changes: the package holds none, and the fresh
+        # worker is told neither the table nor what the check read.
+        request = request_digest(model['operations'][operation], arguments) if marks([effect]) else None
+        table = accepted_table(self.owner.store.accepted(run['id']), checked['manifest']['files'][entry['model']]) \
+            if marks([effect]) else None
         dispatch = self.owner.dispatch_record.begin(
             run['id'], kind='run', name=name, actor='worker', effects=[effect], stage=assignment['stage'],
-            assignment_id=assignment['id'], facts=facts, before_mark=self._unstopped(caller, request_id),
+            assignment_id=assignment['id'], facts=facts, request=request,
+            before_mark=self._unstopped(caller, request_id),
             after_start=self._invocation_row(caller, request_id, request_payload))
         if dispatch is None:
             return {**self._invocation(caller, request_id, operation, arguments, run['uncertain'])[1],
@@ -427,7 +439,8 @@ class DeviceAccess:
                  'package_sha256': assignment['inputs'][str(package)],
                  'assignment_id': assignment['id'], 'dispatch_id': str(dispatch),
                  'request_id': params.get('request_id')}
-        invoke = lambda: self.invoke_package(package, configured['manifest_sha256'], operation, arguments, binding, assignment['effects'])
+        invoke = lambda: self.invoke_package(package, configured['manifest_sha256'], operation, arguments, binding,
+                                             assignment['effects'], table)
         undispatched = False
         if spec.get('device'):
             from .device_client import open_device
@@ -437,11 +450,12 @@ class DeviceAccess:
         else:
             result = invoke()
         result = {**result, 'mcp': proof}
+        told = {key: value for key, value in result.items() if key != 'rejection'}
         evidence = self.owner.dispatch_record.finish(
             run['id'], dispatch, result, kind='run', name=name, actor='worker', generated=True,
             undispatched=undispatched, stage=assignment['stage'], assignment_id=assignment['id'], facts=facts,
-            after_finish=self._saved_result(caller, request_id, dispatch, result))
-        return {**result, 'session_id': run['id'], 'request_id': request_id,
+            request=request, after_finish=self._saved_result(caller, request_id, dispatch, told))
+        return {**told, 'session_id': run['id'], 'request_id': request_id,
                 'dispatch_id': str(dispatch), 'evidence_id': str(evidence)}
 
     def status(self, params):

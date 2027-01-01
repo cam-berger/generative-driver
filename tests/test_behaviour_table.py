@@ -221,8 +221,9 @@ class ImplementedTests(unittest.TestCase):
                          {'id': 'set_level.ok', 'operation': 'set_level', 'answer': 'accepts', 'implemented': True})
         self.assertEqual(rows['set_level.running'], {'id': 'set_level.running', 'operation': 'set_level',
                                                      'answer': 'rejects', 'implemented': True})
-        self.assertEqual(rows['sleep.running'],
-                         {'id': 'sleep.running', 'operation': 'sleep', 'answer': 'silent', 'implemented': True})
+        self.assertEqual(rows['sleep.running'], {
+            'id': 'sleep.running', 'operation': 'sleep', 'answer': 'silent', 'implemented': True,
+            'unsent': 'would leave a write uncertain'})
 
     def test_ledger01_H2_a_row_with_an_unobservable_condition_says_so_and_the_others_do_not(self):
         table = behaviour()
@@ -690,7 +691,8 @@ class RowCallTests(unittest.TestCase):
             'id': 'set_level.ok', 'condition': 'met', 'answer': 'accepts', 'mark': 'agreed',
             'readings': [{'observation': MODE, 'value': 0}],
             'effects': [{'observation': LEVEL, 'expected': 40, 'observed': 40, 'agreed': True}]})
-        self.assertEqual(self.seen, [b'ID', b'MODE?', b'ID', b'SET 40', b'ID', b'LEVEL?'])
+        # The level is read before the request as well: if the device refused it, the two readings would settle that.
+        self.assertEqual(self.seen, [b'ID', b'MODE?', b'ID', b'LEVEL?', b'ID', b'SET 40', b'ID', b'LEVEL?'])
 
     def test_pilot02_D2_an_effect_that_reads_back_otherwise_marks_the_row_differed(self):
         result = self.call(Firmware(faults=('stores one more',)), 'set_level', 'set_level.ok', parameters={'level': 40})
@@ -728,7 +730,7 @@ class RowCallTests(unittest.TestCase):
                 self.assertTrue(result['ok'], result)
                 self.assertEqual((result['row']['mark'], result['row']['effects'][0]['observed'], opened),
                                  ('agreed', 40, ['uart']))
-                self.assertEqual(self.seen, [b'ID', b'MODE?', b'ID', b'SET 40', b'ID', b'LEVEL?'])
+                self.assertEqual(self.seen, [b'ID', b'MODE?', b'ID', b'LEVEL?', b'ID', b'SET 40', b'ID', b'LEVEL?'])
                 if tool == 'interface_execute':
                     self.assertEqual([bytes.fromhex(sent['tx_hex']) for sent in result['transactions']],
                                      [b'ID\n', b'SET 40\n'])
@@ -748,13 +750,10 @@ class RowCallTests(unittest.TestCase):
                 reading = dispatch_outcome.read('interface_execute', result)
                 self.assertEqual((reading.leaves_uncertain, reading.outcome), (False, 'refused'))
 
-    def test_pilot02_D4_a_refusal_row_of_a_write_is_refused_before_the_device_is_contacted(self):
-        for name, operation in (('set_level.running', 'set_level'), ('sleep.running', 'sleep')):
-            with self.subTest(row=name):
-                result = self.call(Firmware(mode=3), operation, name,
-                                   parameters={'level': 40} if operation == 'set_level' else {})
-                self.assertEqual((result['ok'], result['transport_open_attempted'], self.seen), (False, False, []))
-                self.assertEqual(result['row'], {'id': name, 'refused': 'would leave a write uncertain'})
+    def test_pilot02_D4_a_row_that_says_a_write_is_ignored_is_refused_before_the_device_is_contacted(self):
+        result = self.call(Firmware(mode=3), 'sleep', 'sleep.running')
+        self.assertEqual((result['ok'], result['transport_open_attempted'], self.seen), (False, False, []))
+        self.assertEqual(result['row'], {'id': 'sleep.running', 'refused': 'would leave a write uncertain'})
 
     def test_pilot02_D5_a_row_the_table_does_not_hold_for_the_operation_is_refused_before_contact(self):
         cases = (('no such row', 'set_level', 'set_level.none', None, {}),

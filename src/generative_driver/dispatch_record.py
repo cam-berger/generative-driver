@@ -34,9 +34,11 @@ class DispatchRecord:
         with connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS pending_effects (dispatch_id INTEGER PRIMARY KEY, '
                        'run_id TEXT NOT NULL, assignment_id TEXT, actor TEXT NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS refused_requests (assignment_id TEXT NOT NULL, '
+                       'request TEXT NOT NULL, PRIMARY KEY(assignment_id, request))')
 
     def begin(self, owner_id, *, kind, name, actor, effects, stage=None, assignment_id=None, facts=None,
-              condition=False, before_mark=None, after_start=None):
+              condition=False, request=None, before_mark=None, after_start=None):
         """The id of the dispatch, recorded as `tool.started` before its tool runs, or None when the caller gave it
         up. `facts` are the caller's own fields of the event; a field of the record wins over a fact of the same name.
 
@@ -48,7 +50,8 @@ class DispatchRecord:
         A dispatch starts only for an owner that is active: a run that is `running`, a session that is `open`, and
         neither cancelled. A run's dispatch names its assignment, which must be the run's current one. While the owner
         is uncertain a read still starts; a marked call and one that selects a condition of a supplied device
-        (`condition`) are refused."""
+        (`condition`) are refused. So is a marked call whose `request`, the hash of what it sends, the device refused
+        before in this assignment (`finish`): a refusal is no reason to retry."""
         table, active, inactive = _OWNERS[kind]
         marked = marks(effects)
         with self._lock, self._connect() as db:
@@ -61,6 +64,10 @@ class DispatchRecord:
             if (marked or condition) and uncertain:
                 raise ValueError('Outstanding effect is uncertain; nothing that would change the device is sent until '
                                  'the operator resolves it')
+            if marked and db.execute('SELECT 1 FROM refused_requests WHERE assignment_id=? AND request=?',
+                                     (assignment_id, request)).fetchone():
+                raise ValueError('The device refused this request before in this stage, and a refused request is not '
+                                 'sent again; nothing was dispatched')
             # The flag is stored with the start, before the tool runs: neither a crash nor a cancellation can turn
             # an outstanding effect into a retry.
             if marked:
@@ -75,7 +82,7 @@ class DispatchRecord:
             return dispatch_id
 
     def finish(self, owner_id, dispatch_id, result, *, kind, name, actor, generated=False, undispatched=False,
-               stage=None, assignment_id=None, facts=None, artifacts=None, after_finish=None):
+               stage=None, assignment_id=None, facts=None, request=None, artifacts=None, after_finish=None):
         """The id of the event `tool.finished`, which records the dispatch with the `result` its tool returned. `facts`
         are the caller's own fields of the event; a field of the record wins over a fact of the same name.
 
@@ -83,7 +90,9 @@ class DispatchRecord:
         configurator itself ran an operation of a package, and `undispatched` that it wrote the result itself because
         the call never started. A marked dispatch the reading clears loses its pending effect, and its owner stays
         uncertain only while it has another one; this holds also when the owner was cancelled while the call ran. Any
-        other dispatch leaves the pending effects and the flag as they are.
+        other dispatch leaves the pending effects and the flag as they are. When the reading clears it because the
+        device refused the `request` and changed nothing, `begin` refuses that request for the rest of the
+        assignment.
 
         `after_finish(db, event_id)` writes what the caller keeps with the finish, inside the record's lock and
         transaction; if it raises, the finish is not recorded either."""
@@ -95,6 +104,8 @@ class DispatchRecord:
                 db.execute('DELETE FROM pending_effects WHERE dispatch_id=?', (dispatch_id,))
                 db.execute(f'UPDATE {_OWNERS[kind][0]} SET uncertain=EXISTS(SELECT 1 FROM pending_effects '
                            'WHERE run_id=?) WHERE id=?', (owner_id, owner_id))
+                if reading.refused_by_device and request is not None:
+                    db.execute('INSERT OR IGNORE INTO refused_requests VALUES(?,?)', (assignment_id, request))
             event_id = self._write_event(owner_id, 'tool.finished', {
                 **(facts or {}), 'stage': stage, 'assignment_id': assignment_id, 'name': name, 'actor': actor,
                 'effectful': marked, 'ok': reading.succeeded, 'result': result, 'artifacts': artifacts or {},

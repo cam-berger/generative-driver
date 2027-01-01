@@ -1117,7 +1117,9 @@ def _decode(decoder, captures):
 
 class Session:
     """One open transport for a sequence of operations; identity is verified before each operation.
-    The transport opens lazily, after the first operation passes validation, and always closes."""
+    The transport opens lazily, after the first operation passes validation, and always closes: with the session, or
+    when an operation fails. It stays open after a refusal that the model declares when opening it again would reset
+    the device: the reply was read whole, and what the device holds now can still be read."""
 
     def __init__(self, model, *, binding=None, allow_effects=(), transport_factory=None, delay_fn=None):
         self.model, self.binding, self.allow_effects = model, binding, allow_effects
@@ -1303,7 +1305,10 @@ class Session:
                 result['invalid_outputs'] = exc.invalid_outputs
             if validated:
                 _mark_end_alone(model, result)
-            if validated and self.transport is not None:
+            if validated and self.transport is not None and not (
+                    model["channel"].get("resets_on_open") and result["identity_verified"]
+                    and result["transcript"][-1]["status"] == "completed"
+                    and result["transcript"][-1].get("device_rejected")):
                 try:
                     self.close()
                 except Exception:

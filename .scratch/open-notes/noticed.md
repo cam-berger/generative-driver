@@ -56,11 +56,11 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `_toolchain/interface.py:42`: `unknown_format` only passes on to `format_refusal`. (package-format)
 - `_toolchain/interface.py:24`: `RUNTIME` is the folder of `interface_runtime`; `replay.py:22` defines another
   `RUNTIME`, the text `'replay'`, so one name stands for two unrelated things. (untangle)
-- `_toolchain/interface.py:463`, `_check_copy`: when the replay fails, `emit_check` returns before it compares
+- `_toolchain/interface.py:492`, `_check_copy`: when the replay fails, `emit_check` returns before it compares
   `README.md` and `mcp.json`, so an edited rendered file is not named beside a failed replay. (package-format)
-- `_toolchain/interface.py:646`: `model_qualify` has no `@core.tool` decorator, unlike its neighbours, so its calls
+- `_toolchain/interface.py:677`: `model_qualify` has no `@core.tool` decorator, unlike its neighbours, so its calls
   leave no event. (package-format)
-- `_toolchain/interpret.py:310` and `:325`: the interpret seal and the result of `interpret_run` still carry
+- `_toolchain/interpret.py:304` and `:319`: the interpret seal and the result of `interpret_run` still carry
   `schema_document`, which is always `INTERFACE_MODEL.md`. (package-format)
 - `_windows_worker.py:56`: the Windows launch wrapper reports only the message of a launch that failed; the service's
   log gets no traceback for it. (kit-fixes)
@@ -88,7 +88,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `configurator.py:108` and `:118` and `device_recovery.py:109`: the reasons with which a stage stops for an uncertain
   effect still say "operator reconciliation". They are not the refusal of a dispatch, so the dispatch-outcome Run kept
   their texts. (dispatch-outcome)
-- `device_evidence.py:300`, `stage_preparation.py:131`, `stage_check.py:85` and `device_first.py:48` name
+- `device_evidence.py:326`, `stage_preparation.py:131`, `stage_check.py:85` and `device_first.py:48` name
   things "contract" against the wording rule of `STANDARDS.md`: `model_contract`, `candidate-task-contract/1` and
   `executable_model_contract`. (package-format)
 - `configurator.py:115`: a stage whose differences find no repair left notes "continuing with best revision". The run
@@ -110,7 +110,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   preparation that hangs holds its run. Each makes a `gd-candidate-*` workspace in the system temporary directory, and
   each interpret task a `gd-task-*` one (`interpret_tasks.py:450`); nothing removes them. (kit-fixes)
 - `stage_check.py:181`: the emit part keeps its own success condition for `emit_check`. (dispatch-outcome)
-- `worker_gateway.py:122`: the refusal of a `condition_id` says "sampled-sensor", a device family the tool no longer
+- `worker_gateway.py:123`: the refusal of a `condition_id` says "sampled-sensor", a device family the tool no longer
   knows. The texts a worker gets on a supplied device call it "the provided emulator" and "the emulated device"
   (`supplied/stages.py:25` and others), and the approval for such a run is the value `emulator` (`mcp.py:83`, `cli.py`,
   `docs/setup.md`, `docs/client-interface.md`). The tool's term is "supplied device"; renaming the approval changes the
@@ -123,9 +123,9 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   read of its worker may still run in a child of the stopped configurator. Decision 3 of ADR 0011 widened this to a
   run granted `write` or `actuate` with no pending effect. The reviewer named it as worth the owner's eye. Not
   re-checked. (dispatch-outcome)
-- `device_evidence.py:386`, `absent_model`: a device-first interpretation that leaves no model reads the device again
+- `device_evidence.py:419`, `absent_model`: a device-first interpretation that leaves no model reads the device again
   on its repair, read-only as before. (run-faults)
-- `device_evidence.py:93`, `_probe_records`: a stage hands on the newest record that `interface_execute` left of each
+- `device_evidence.py:94`, `_probe_records`: a stage hands on the newest record that `interface_execute` left of each
   operation. An operation can repeat the identity's request for one value of a parameter and ask for something else
   with another. When a worker calls it last with the first value, the older record, which ran a function, is not
   handed on, and the verdict can rest on the identity alone. The newest record of each distinct call would close
@@ -151,16 +151,16 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   reconciliation" also for a session with no uncertain effect, which needs no statement. (dispatch-outcome)
 - `device_access.py:252`: the reply `invocation_pending` takes `uncertain_effect` from the owner's flag, not from that
   invocation's dispatch. (dispatch-outcome)
-- `device_access.py:389` and `:397`: `worker_tool` checks the effect grant itself, and `_effectful` checks it again.
+- `device_access.py:395` and `:403`: `worker_tool` checks the effect grant itself, and `_effectful` checks it again.
   Without the `reset` grant, a call on a device that resets when opened is refused with `_effectful`'s general
   sentence (`:145`), which does not name the grant. (dispatch-outcome, package-format)
-- `device_access.py:415` and `:430`: `worker_tool` records the dispatch before `invoke_package` checks the package's
+- `device_access.py:426` and `:442`: `worker_tool` records the dispatch before `invoke_package` checks the package's
   copy. When the copy is refused or cannot be read back, the call ends as `tool.abandoned`, and a write stays
   uncertain although nothing reached the device. The dispatch-outcome Spec left the clearing out of scope (01-B10).
   (dispatch-outcome, package-format)
 - `device_recovery.py:16` (`_generated`) and `:70` raise on a stored result that is truthy and no object;
   `diagnostic_faults` guards its own call. (dispatch-outcome)
-- `dispatch_outcome.py:145`: `_outcome` imports `interface_runtime.faults` inside the function, so each reading of an
+- `dispatch_outcome.py:148`: `_outcome` imports `interface_runtime.faults` inside the function, so each reading of an
   outcome passes the import statement again. (dispatch-outcome)
 - `integrity.py:30`: the hash of a directory lists its files in the order of `sorted(path.rglob('*'))`, and `pathlib`
   sorts Windows paths with letter case folded. The same files can hash differently on Windows and macOS, for example a
@@ -201,13 +201,13 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   names this file for clients to read. (untangle)
 - `tool_process.py:24`: the service looks whether a tool call's limit has passed only every 0.05 seconds, so a tool
   that ends just after its limit still returns its result. (kit-fixes)
-- `src/interface_runtime/behaviour.py:140`, `row_call`: a device can confirm a write that it ignored. The row is
+- `src/interface_runtime/behaviour.py:315`, `row_call`: a device can confirm a write that it ignored. The row is
   `accepts` without an effect and is marked `agreed`, whether the device dropped the command or carried it out. An
   effect `{"observation": …, "becomes": {"unchanged": true}}`, read before the request and after it, would tell. It
-  needs `interface-behaviour/2` and the first reading that `interface-model-8` ticket 07 builds for `add` and `toggle`.
-  Equal readings give no mark when the observation already held what the request would have stored: the value of its
-  parameter, or the one another `accepts` row of the operation lists. (run-faults)
-- `src/interface_runtime/behaviour.py:358`, `_replies`: on a serial or TCP channel a row and an entry of `replies.json`
+  needs `interface-behaviour/2`; the reading before a write is there since run-faults 11 (`WriteCheck`). Equal readings
+  give no mark when the observation already held what the request would have stored: the value of its parameter, or the
+  one another `accepts` row of the operation lists. (run-faults)
+- `src/interface_runtime/behaviour.py:521`, `_replies`: on a serial or TCP channel a row and an entry of `replies.json`
   (`qualify.validate_replies`) need at least one byte. A command that the device never answers has no valid row there,
   and the defect starts one repair that no table can satisfy. Where the receive rule is `exact` with length 0,
   `{"hex": ""}` could be the reply on every channel, as on USB today. The faults that qualification puts into a reply do
@@ -271,7 +271,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   on 2026-12-10, and three `WinError 10054` tracebacks in every hosted Windows run as of 2026-11-19. The tests pass.
   Decide whether the test device or the tests change, then keep the output free of it. (test-noise, untangle,
   dispatch-outcome)
-- `tests/test_dispatch_outcome.py:499`: the tests that a module holds no copy of a rule (01-B1, 01-B3, 01-B4) read
+- `tests/test_dispatch_outcome.py:526`: the tests that a module holds no copy of a rule (01-B1, 01-B3, 01-B4) read
   that module's source, so they check the structure of the code and break when it is rearranged. (dispatch-outcome)
 - `tests/test_distribution.py:3`: `Path` is imported and not used. (untangle)
 - `tests/test_guides.py:33`: `GONE` is a case-sensitive substring check, so `'schema 2'` would match a lowercase

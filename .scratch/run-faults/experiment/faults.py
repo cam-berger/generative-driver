@@ -1,7 +1,7 @@
-"""What the kit does with a write the device refuses or ignores (run-faults ticket 11, in docs/adr/) and with two
-dropped commands of the open notes (`row_call` and `_replies`, in .scratch/open-notes/noticed.md). Scripted workers
-on the invented devices of the tests: no model runs, and no firmware or physical device is involved. results.txt
-holds the output.
+"""What the kit does with a write the device refuses or ignores (run-faults ticket 11, in .scratch/resolved.md) and
+with two dropped commands of the open notes (`row_call` and `_replies`, in .scratch/open-notes/noticed.md). Scripted
+workers on the invented devices of the tests: no model runs, and no firmware or physical device is involved.
+results.txt holds the output.
 
 From the root of a checkout, in a few seconds: uv run python .scratch/run-faults/experiment/faults.py"""
 import json
@@ -43,7 +43,7 @@ def acquire(worker):
 
 class OnASuppliedDevice(ScriptedCase):
     where = 'supplied device'
-    read = 'level'
+    read, shown = 'level', 'level'
 
     def model(self):
         return gauge_model()
@@ -66,7 +66,7 @@ class OnASuppliedDevice(ScriptedCase):
 
 class OnTheOperatorsBinding(RunCase):
     where = "operator's binding"
-    read = 'measure'
+    read, shown = 'measure', 'temperature'
 
     def model(self):
         return generic.model()
@@ -109,21 +109,23 @@ class RefusedWrite:
             above = {'input': [{'parameter': 'level', 'operator': 'gt', 'value': 50}]}
             table['operations']['set_level'] = {'rows': [
                 dimmer.row('set_level.high', answer, stated, when=above, parameters={'level': 99}),
-                dimmer.row('set_level.ok', 'accepts', [['OK']], parameters={'level': 10})]}
+                dimmer.row('set_level.ok', 'accepts', [['OK']], parameters={'level': 10}, effect=[
+                    {'observation': dimmer.observe(self.read, self.shown), 'becomes': {'parameter': 'level'}}])]}
             worker.write('model.json', model)
             worker.write('behaviour.json', table)
 
         def probe(worker):
             folder = self.model_dir(worker)
-            for operation, parameters in (('set_level', {'level': 99}), (self.read, {}), ('set_level', {'level': 10})):
+            for operation, parameters in (('set_level', {'level': 99}), (self.read, {}), ('set_level', {'level': 10}),
+                                          ('set_level', {'level': 99})):
                 got = worker.tool('interface_execute', model_dir=folder, operation=operation, parameters=parameters)
                 last = {} if isinstance(got, Exception) else got['transcript'][-1]
                 calls.append(f'{operation} {parameters}: ' + (
                     'NOT SENT: ' + str(got) if isinstance(got, Exception) else 'ok' if got['ok'] else
                     f"answered {bytes.fromhex(last['rx_hex'])}, device_rejected {last.get('device_rejected')}, "
-                    f"predicted by {got.get('predicted')}"))
+                    f"predicted by {got.get('predicted')}, settled {got.get('rejection', {}).get('settled')}"))
         result = self.go(replies={b'W99': reply, b'W10': b'OK\n'}, interpret=interpret, probe=probe)
-        say(f'11 {self.where}: a write the device {title}, a read, another write', *calls,
+        say(f'11 {self.where}: a write the device {title}, a read, another write, the first write again', *calls,
             ' '.join(request.stage for request, _ in self.launched)
             + f"; {result['status']}, {result['outcome_category']}: {result['reason']}",
             f"device replaced: {sum(event['kind'] == 'emulator.recovered' for event in self.events())}")

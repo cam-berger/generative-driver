@@ -20,15 +20,15 @@ def command():
     return [sys.executable, '-I', '-B', '-c', _BOOT]
 
 
-def request(package, operation, parameters, binding, allow_effects, replay=None):
+def request(package, operation, parameters, binding, allow_effects, replay=None, table=None):
     """What the child reads from its standard input: the import path of this process, the package's folder, the
     operation, its parameters, the binding and the effect grants, as one JSON document. With `replay`, an
-    `interface-replay/1` fixture, the call runs on those recorded transactions instead of opening the binding."""
+    `interface-replay/1` fixture, the call runs on those recorded transactions instead of opening the binding. With
+    `table`, the behaviour table of the package's model, a write that the device refuses is checked."""
     given = {'path': [os.path.abspath(entry) for entry in sys.path], 'package': str(package),
              'operation': operation, 'parameters': parameters, 'binding': binding,
              'allow_effects': list(allow_effects)}
-    if replay is not None:
-        given['replay'] = replay
+    given.update({name: value for name, value in (('replay', replay), ('table', table)) if value is not None})
     return json.dumps(given, allow_nan=False)
 
 
@@ -39,7 +39,7 @@ def main(request):
     try:
         result = execute_package(request['package'], request['operation'], request['parameters'],
                                  binding=request['binding'], allow_effects=tuple(request['allow_effects']),
-                                 replay=request.get('replay'))
+                                 replay=request.get('replay'), table=request.get('table'))
     except (OSError, ValueError, TypeError, KeyError) as exc:
         result = {'ok': False, 'error': {'code': 'package_error', 'message': str(exc)}}
     print(json.dumps(result, allow_nan=False))

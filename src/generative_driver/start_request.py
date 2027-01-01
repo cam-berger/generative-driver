@@ -10,7 +10,8 @@ from pathlib import Path
 import re
 import shutil
 
-from . import debug_probe
+from . import firmware_sources
+from ._toolchain import firmware_formats
 from .device_access import binding_identity
 from .integrity import IntegrityError, digest
 from .run_store import json_text
@@ -60,9 +61,7 @@ def settled(params, home):
         raise ValueError('A supplied run needs a device, a firmware and a mission together; this start lacks '
                          + ', '.join(lacking))
     supplied = not lacking
-    refused = debug_probe.refusal(params.get('binding'), supplied, home)
-    if refused:
-        raise ValueError(refused)
+    sources = firmware_sources.settled(params, supplied, home)
     _client_record(params)
     # On a supplied run a given `executor_config` is the whole configuration: its client settled it, and what
     # the operator configured since is not laid under it.
@@ -73,8 +72,7 @@ def settled(params, home):
         config = _replay_config(params, config)
     # The spec keeps the request as it came beside what the service settled from it.
     spec = {**params, 'executor': executor, 'executor_config': config, 'budget_seconds': budget, 'effects': effects,
-            '_submitted_intent': params}
-    debug_probe.settle(spec, home)
+            **sources, '_submitted_intent': params}
     validate_scoped_approval(spec)
     device = _supplied_device(spec) if supplied else None
     return spec, device
@@ -136,8 +134,8 @@ def _client_record(params):
 def _supplied_device(params):
     """The device record of a supplied run, from what its client sends: the session and the binding of the descriptor,
     with no receipt yet. It refuses a start without the hash of the client's token, a descriptor, a firmware or a
-    mission with a fault, a firmware whose file is missing or hashes otherwise, and a device that runs another
-    firmware. The configurator admits nothing itself and holds no truth."""
+    mission with a fault, a firmware whose file is missing or hashes otherwise or is a damaged file of its format, and
+    a device that runs another firmware. The configurator admits nothing itself and holds no truth."""
     from .client_interface import firmware_errors, mission_errors
     from .device_client import descriptor_errors
     token = params.get('evaluation_token_sha256')
@@ -149,26 +147,30 @@ def _supplied_device(params):
     if errors:
         raise ValueError('Invalid device descriptor: ' + '; '.join(errors))
     errors = firmware_errors(firmware)
-    found = None if errors else _firmware_sha256(firmware)
-    if not errors and found is None:
+    data = None if errors else _firmware_bytes(firmware)
+    if not errors and data is None:
         errors = ['no file at path']
     if errors:
         raise ValueError('Invalid firmware: ' + '; '.join(errors))
     errors = mission_errors(params['mission'])
     if errors:
         raise ValueError('Invalid mission: ' + '; '.join(errors))
-    if found != firmware['sha256']:
+    if hashlib.sha256(data).hexdigest() != firmware['sha256']:
         raise IntegrityError('The supplied firmware\'s bytes do not hash to its sha256')
     if device['firmware_sha256'] != firmware['sha256']:
         raise IntegrityError('The supplied device runs another firmware than the one supplied')
+    try:
+        firmware_formats.convert(data, Path(firmware['path']).suffix)
+    except firmware_formats.Refused as refused:
+        raise ValueError('Invalid firmware: ' + str(refused)) from None
     binding_identity(device['binding'])
     return {'session_id': device['session_id'], 'binding': dict(device['binding']), 'receipts': []}
 
 
-def _firmware_sha256(firmware):
-    """The SHA-256 of the bytes of the supplied firmware's file, or None when there is no file to read."""
+def _firmware_bytes(firmware):
+    """The bytes of the supplied firmware's file, or None when there is no file to read."""
     try:
-        return hashlib.sha256(Path(firmware['path']).read_bytes()).hexdigest()
+        return Path(firmware['path']).read_bytes()
     except OSError:
         return None
 
@@ -176,8 +178,10 @@ def _firmware_sha256(firmware):
 def verify_firmware(spec):
     """Hold a supplied run to the firmware it was started with: its file still has the hash the start gave. A run
     without a supplied device has none to check."""
-    if spec.get('device') and _firmware_sha256(spec['firmware']) != spec['firmware']['sha256']:
-        raise IntegrityError('The supplied firmware changed after the run started')
+    if spec.get('device'):
+        data = _firmware_bytes(spec['firmware'])
+        if data is None or hashlib.sha256(data).hexdigest() != spec['firmware']['sha256']:
+            raise IntegrityError('The supplied firmware changed after the run started')
 
 
 def copy_candidate(config, run_dir):

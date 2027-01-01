@@ -1178,7 +1178,7 @@
     },
     {
       "name": "acquire_stm32_flash",
-      "description": "Stage 1. Read the flash of an STM32 through the operator's ST-LINK debug probe with the command-line program of STM32CubeProgrammer, and keep it as the image for interpretation. It only reads: nothing is written or erased, and a read-protected chip is not read. Without the reset grant the tool neither resets nor halts the chip; with it the chip is reset to connect, stays halted while it is read and is started again after the last read. The read starts at 0x08000000 and takes the flash size the program reports, or size_kb. It is repeated until two reads in a row agree, five at most; if none do, nothing is handed on. The configurator supplies the program, the probe and the reset permission.",
+      "description": "Stage 1. Read the flash of an STM32 through the operator's ST-LINK debug probe with the command-line program of STM32CubeProgrammer, and keep it as the image for interpretation. It only reads: nothing is written or erased, and a read-protected chip is not read. Without the reset grant the tool neither resets nor halts the chip; with it the chip is reset to connect, stays halted while it is read and is started again after the last read. The read starts at 0x08000000 and takes the flash size the program reports, or size_kb. It is repeated until two reads in a row agree, five at most; if none do, nothing is handed on. A run reads an STM32 through its firmware_sources and not with this tool.",
       "inputSchema": {
         "type": "object",
         "required": [

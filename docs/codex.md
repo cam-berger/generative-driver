@@ -94,7 +94,7 @@ Pass a manual, protocol notes or a datasheet with a run as a named input of `dri
 {"goal": "...", "inputs": {"firmware.bin": "/absolute/path/firmware.bin", "manual.pdf": "/absolute/path/manual.pdf"}}
 ```
 
-Such a firmware file may be a raw binary, an ELF, or a file in Intel HEX, S-record or UF2. One of these three is imported as the bytes it places, with the address they load at. Where a gap above 1 MiB separates them into regions of memory, only the region that holds the file's start address is interpreted, or else the largest. A file that is malformed or cut short is refused.
+The acquire worker imports such a firmware file. To have the configurator read it before the first worker starts, or to read the firmware from the device itself, list it in [`firmware_sources`](setup.md#read-a-devices-firmware) instead. Either way it may be a raw binary, an ELF, or a file in Intel HEX, S-record or UF2. One of these three is read as the bytes it places, with the address they load at. Where a gap above 1 MiB separates them into regions of memory, interpretation gets each region, and `image.bin` is the one that holds the file's start address, or else the largest. A file that is malformed or cut short is refused.
 
 The acquire worker imports each PDF, `.txt` or `.md` input with `acquire_document`, which splits it into page text. A PDF needs pypdf: install `generative-driver[docs]`. Every interpret worker reads the text of the run's documents, with the datasheet pages and protocol specifications the acquire stage fetched, under `documents/` with `DOCUMENTS.json`, up to 2 MiB in all. Documents are evidence of meanings, units and framing; where one disagrees with the firmware or the device, the worker follows the firmware or the device.
 

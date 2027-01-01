@@ -17,6 +17,8 @@ _MODULE_TOOLS = {
                 "acquire_selfdescription", "acquire_protocol_spec", "acquire_classify",
                 "acquire_bus_scan", "acquire_register_sweep", "acquire_stm32_flash"),
     "documents": ("acquire_document",),
+    # The configurator's own reading of a run's firmware sources. tools.json does not list it: no worker is given it.
+    "firmware_source": ("read_firmware_source",),
     "interpret": ("interpret_run", "interpret_collect", "model_validate", "behaviour_check", "behaviour_status"),
     "probe": ("probe_run", "probe_diff"),
     "emit": ("emit_package", "emit_check", "emit_test_live"),

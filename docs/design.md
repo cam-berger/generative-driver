@@ -31,7 +31,9 @@ Before the final verdict, a supplied device may be replaced only when every unre
 
 The configurator replaces the device once the worker of the stage has ended. The worker of probe, ground or fresh reuse can have it replaced earlier, with the tool `replace_device` and at most three times in a stage, and then goes on ([ADR 0011](adr/0011-what-leaves-an-effect-uncertain.md), decision 7).
 
-Blind interpretation receives its prepared inputs and generic tools. What the acquisition recorded of the device and of the image, such as the address the image loads at, is among them; where the firmware is from is not ([ADR 0020](adr/0020-one-reader-with-a-table-of-methods.md)). Fresh reuse receives only the package, objective and permitted operating information. Exclude the developer chat, private answers and prior candidates from fresh worker inputs; authorized repair feedback stays within its run. Record restrictions actually enforced.
+Where the operator lists sources of the device's firmware, the configurator reads them before the first worker starts ([ADR 0020](adr/0020-one-reader-with-a-table-of-methods.md), decision 3). A worker learns how each ended and not what it was.
+
+Blind interpretation receives its prepared inputs and generic tools. What the acquisition recorded of the device and of the image, such as the address the image loads at, is among them; where the firmware is from is not (ADR 0020, decision 10). Fresh reuse receives only the package, objective and permitted operating information. Exclude the developer chat, private answers and prior candidates from fresh worker inputs; authorized repair feedback stays within its run. Record restrictions actually enforced.
 
 ## Repository and integrations
 

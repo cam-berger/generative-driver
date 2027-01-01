@@ -1,18 +1,20 @@
 """Runs whose binding declares an ST-LINK debug probe.
 
-Feature 01 of the stm32-acquire Run (`.scratch/resolved.md`), 01-B3 to 01-B8 and 01-B15,
-at the configurator. The operator declares the probe as `debug_probe` in a run's binding. The configurator takes it
-out of the binding, leases it, assigns the acquire worker the tool that reads an STM32's flash, and supplies that tool
-the program, the probe and the reset permission.
+The operator declares the probe as `debug_probe` in a run's binding. The configurator takes it out of the binding and
+leases it, and reads the STM32 behind it itself before the acquire worker starts, as a source of the run's
+`firmware_sources` (`firmware-acquisition` ticket 02, ADR 0020). Before that the worker was assigned a tool that read
+it (Feature 01 of the stm32-acquire Run, `.scratch/resolved.md`): what a declaration is, what it leases and what the
+binding shows to the stages is as it was, 01-B3 to 01-B6, and the program, the probe and the permission still come
+from the operator alone, 01-B4 and 01-B8.
 
 In-process runs with the scripted workers and the stand-in serial device of `tests/input_path_fixtures.py`, and the
-stand-in program of `tests/stm32_programmer_stand_in.py`. One test builds its configurator as the service builds one,
-so that the tool runs in a process the configurator can stop. Temporary homes only; no model, no hardware and no
-program of ST's. Nothing here is physical evidence.
+stand-in program of `tests/stm32_programmer_stand_in.py`. Temporary homes only; no model, no hardware and no program
+of ST's. Nothing here is physical evidence.
 """
 import contextlib
 import json
 import os
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -20,9 +22,11 @@ from unittest.mock import patch
 
 import stm32_programmer_stand_in as stand_in
 from input_path_fixtures import RunCase, Worker
+from interpret_task_fixtures import delete_once_free
 from stand_in_modules import stand_in_modules
 from test_stm32_flash_tool import outside_the_list
 
+# The tool that read an STM32 for a worker until ticket 02, which no run is assigned any more.
 TOOL = 'acquire_stm32_flash'
 STLINK = {'kind': 'stlink'}
 SERIAL_PORT = '/dev/stand-in-serial'
@@ -40,6 +44,7 @@ class ProbeCase(RunCase):
 
     def setUp(self):
         super().setUp()
+        self.addCleanup(self.delete_the_readings)
         self.state = self.root / 'stand-in'
         self.state.mkdir()
         environment = patch.dict(os.environ, {stand_in.STATE: str(self.state)})
@@ -47,9 +52,17 @@ class ProbeCase(RunCase):
         self.addCleanup(environment.stop)
         self.addCleanup(self.hold_every_launch_to_the_list)
 
+    def delete_the_readings(self):
+        """A program that was stopped with its reading holds the reading's folder for a moment more on Windows."""
+        for folder in self.root.glob('home*/runs/*/firmware'):
+            delete_once_free(folder)
+
     def hold_every_launch_to_the_list(self):
         for launch in stand_in.launches(self.state):
-            self.assertEqual(outside_the_list(launch['arguments'], Path(launch['cwd']) / 'flash.bin'), [], launch)
+            unlisted = outside_the_list(launch['arguments'], Path(launch['cwd']) / 'block.part')
+            # The configurator reads in blocks, so a read may also begin at a later address of the main flash.
+            self.assertEqual([argument for argument in unlisted if not re.fullmatch('0x08[0-9a-f]{6}', argument)], [],
+                             launch)
 
     def next_home(self):
         """The home the next `run_with` gives its run."""
@@ -92,10 +105,6 @@ class ProbeCase(RunCase):
         """Start a generic run of `params` on `controller`."""
         return controller.call('start', {'goal': GOAL, 'executor_config': {'command': ['never-launched']}, **params})
 
-
-class StartTests(ProbeCase):
-    """A start that declares a probe is checked before a run exists (01-B3)."""
-
     def refused(self, controller, text, **params):
         """Hold a start of `params` to the refusal `text`, with no run made."""
         self.requests = getattr(self, 'requests', 0) + 1
@@ -106,6 +115,10 @@ class StartTests(ProbeCase):
         with self.assertRaises(ValueError) as unknown:
             controller.call('status', {'request_id': request})
         self.assertEqual(str(unknown.exception), 'Unknown request_id')
+
+
+class StartTests(ProbeCase):
+    """A start that declares a probe is checked before a run exists (01-B3)."""
 
     def test_01_B3_stm32_a_malformed_declaration_is_refused_before_a_run_exists(self):
         home = self.root / 'home'
@@ -202,6 +215,8 @@ class BindingTests(ProbeCase):
             seen['execute'] = worker.tool('interface_execute', model_dir=str(worker.workspace), operation='identify')
             seen['approved'] = worker.request.approve_scoped_tools
         self.configure()
+        # Nothing answers through the probe, so the run goes on as one without firmware does.
+        stand_in.steer(self.state, exit={'identify': 1})
         device = fake_serial(boot=b'DEMO-42 booting\r\n', replies={b'ID?': b'DEMO-42\n'})
         with stand_in_modules({'serial': device}):
             result = self.run_with({'acquire': acquire, 'interpret': interpret}, binding=binding,
@@ -234,6 +249,7 @@ class BindingTests(ProbeCase):
         self.run_with({})
         plain_outline = self.outline()
         self.configure()
+        stand_in.steer(self.state, exit={'identify': 1})
         result = self.run_with({}, binding={'debug_probe': STLINK})
         self.assertEqual([event['data']['binding'] for event in self.events('stage.assigned')],
                          [{}] * len(self.events('stage.assigned')))
@@ -359,15 +375,14 @@ SERIAL_CONTEXT = {**ACQUIRE_CONTEXT, 'device': (
     'pass a port or binding.'), 'serial': (
     'Listen first with acquire_serial_listen. If it reports unsolicited output the device resets on open, and every '
     'later connection needs the operator reset grant. Granted effects: read.')}
-PROBE_CONTEXT = (
-    'An ST-LINK debug probe is attached to this device. If the device is an STM32 and no firmware file is among the '
-    'inputs, read its firmware with acquire_stm32_flash. The configurator supplies the program and the probe. Without '
-    'the reset grant the tool neither resets nor halts the chip; with it the chip is reset to connect and again after '
-    'the read.')
+# What the worker learns of a probe through which nothing answered: that it was tried and how it ended.
+FAILED_READING = [{'number': 1, 'reader': 'stm32-programmer', 'state': 'failed',
+                   'reason': 'No STM32 answered through the debug probe'}]
 
 
 class AssignmentTests(ProbeCase):
-    """The acquire stage of a probe run is assigned the tool and told of the probe (01-B7)."""
+    """The acquire stage of a probe run is told how the reading of the probe ended, and is assigned no tool that reads
+    through it (01-B7, `firmware-acquisition` ticket 02)."""
 
     def stages(self, **params):
         """What each stage of a run of `params` was assigned and told, in a home whose program is configured: a
@@ -382,6 +397,7 @@ class AssignmentTests(ProbeCase):
                 self.addCleanup(shutil.rmtree, worker.workspace.parent, True)
             tasks.setdefault(worker.stage, worker.task)
         self.configure()
+        stand_in.steer(self.state, exit={'identify': 1})
         self.run_with({stage: note for stage in STAGES}, **params)
         assigned = {}
         for event in self.events('stage.assigned'):
@@ -395,28 +411,31 @@ class AssignmentTests(ProbeCase):
         self.assertEqual((tools, task['allowed_tools'], task['context']), (ACQUIRE_TOOLS, ACQUIRE_TOOLS, context))
 
     def assert_gained(self, stages, plain):
-        """Hold `stages`, those of a run that declares a probe, to those of the same run without one, `plain`: the
-        acquire stage has the tool after its tools and the one more entry of context, and nothing else differs."""
+        """Hold `stages`, those of a run that declares a probe through which nothing answers, to those of the same run
+        without one, `plain`: the acquire stage learns how the reading ended, and nothing else differs."""
         import json
         tools, task = stages['acquire']
-        self.assertEqual((tools, task['allowed_tools']), ([*ACQUIRE_TOOLS, TOOL], [*ACQUIRE_TOOLS, TOOL]))
-        self.assertEqual(task['context'], {**plain['acquire'][1]['context'], 'debug_probe': PROBE_CONTEXT})
-        self.assertEqual({**task, 'context': None, 'allowed_tools': None, 'inputs': None},
-                         {**plain['acquire'][1], 'context': None, 'allowed_tools': None, 'inputs': None})
+        self.assertEqual((tools, task['allowed_tools']), (ACQUIRE_TOOLS, ACQUIRE_TOOLS))
+        told = dict(task['context'])
+        firmware = told.pop('firmware')
+        self.assertEqual(told, plain['acquire'][1]['context'])
+        self.assertEqual(firmware['sources'], FAILED_READING)
+        self.assertEqual({**task, 'context': None, 'inputs': None},
+                         {**plain['acquire'][1], 'context': None, 'inputs': None})
         self.assertEqual(list(stages), list(plain))
         for stage in stages:
             if stage != 'acquire':
                 self.assertEqual(stages[stage][0], plain[stage][0], stage)
-                self.assertNotIn('debug_probe', json.dumps(stages[stage][1]), stage)
+                self.assertNotIn('debug', json.dumps(stages[stage][1]), stage)
 
-    def test_01_B7_stm32_the_acquire_stage_of_a_probe_run_is_assigned_the_tool_and_told_of_the_probe(self):
+    def test_01_B7_stm32_the_acquire_stage_of_a_probe_run_learns_how_its_reading_ended_and_never_the_probe(self):
         import json
         from generative_driver.stage_preparation import STAGE_TOOLS
         plain = self.stages(binding={'port': SERIAL_PORT})
         self.assert_unchanged(plain, SERIAL_CONTEXT)
         declared = self.stages(binding={'port': SERIAL_PORT, 'debug_probe': {**STLINK, 'serial_number': '0670FF3632'}})
         self.assert_gained(declared, plain)
-        # The worker is told that a probe exists, never which.
+        # The worker learns how the reading ended, never which probe.
         self.assertNotIn('0670FF3632', json.dumps(declared['acquire'][1]))
         self.assertEqual(STAGE_TOOLS['acquire'], ACQUIRE_TOOLS)
 
@@ -441,139 +460,108 @@ class AssignmentTests(ProbeCase):
         self.assert_gained(self.stages(binding={'debug_probe': STLINK}), plain)
 
 
-OWNED = 'Connection, output directory and effect grants are configurator-owned'
-PROBE_OWNED = 'The debug probe and its program are configurator-owned'
 SERIAL_NUMBER = '0670FF3632'
 
 
-class GatewayTests(ProbeCase):
-    """Through the gateway a worker gives the size alone; the configurator supplies the rest (01-B8)."""
+class ReadingTests(ProbeCase):
+    """The configurator reads through the probe with the program, the probe and the permission that the operator
+    gives (01-B8), before the acquire worker starts."""
 
-    def probe_run(self, work, probe=STLINK, **params):
-        """A run whose binding declares `probe` alone, with `work(worker)` as its acquire worker. Returns the launches
-        the stand-in program recorded for it."""
+    def probe_run(self, work=lambda worker: None, **params):
+        """A run of `params`, with `work(worker)` as its acquire worker. Returns the launches the stand-in program
+        recorded for it, each as its arguments with the file of the read by its name, and the source's ending."""
         before = len(stand_in.launches(self.state))
         self.configure()
-        self.run_with({'acquire': work}, binding={'debug_probe': probe}, **params)
-        return stand_in.launches(self.state)[before:]
+        self.run_with({'acquire': work}, **params)
+        [ended] = [event['data'] for event in self.events('firmware_source.finished')]
+        return [[Path(value).name if Path(value).is_absolute() else value for value in launch['arguments']]
+                for launch in stand_in.launches(self.state)[before:]], ended
 
-    def test_01_B8_stm32_the_workers_schema_of_the_tool_shows_the_size_alone(self):
-        from generative_driver.toolkit import list_tools
-        seen = {}
-
-        def acquire(worker):
-            seen['tools'] = worker.controller.call('tools', worker.identity)['tools']
-        launches = self.probe_run(acquire, {**STLINK, 'serial_number': SERIAL_NUMBER}, effects=['read', 'reset'])
-        # The gateway lists the assigned tools in the catalogue's order, in which the tool is the last.
-        names = [tool['name'] for tool in seen['tools']]
-        self.assertEqual((names[-1], sorted(names)), (TOOL, sorted([*ACQUIRE_TOOLS, TOOL])))
-        schema = seen['tools'][-1]['inputSchema']
-        self.assertEqual((list(schema['properties']), schema.get('required', [])), (['size_kb'], []))
-        self.assertEqual(launches, [])
-        # The catalogue describes what the configurator supplies as well.
-        whole = [tool for tool in list_tools() if tool['name'] == TOOL][0]['inputSchema']
-        self.assertEqual((sorted(whole['properties']), whole['required']),
-                         (['allow_reset', 'probe_serial_number', 'program', 'run_dir', 'size_kb'],
-                          ['run_dir', 'program']))
-
-    def test_01_B8_stm32_the_configurator_supplies_the_program_the_probe_and_the_reset_permission(self):
+    def test_01_B8_stm32_the_configurator_launches_the_program_with_the_probe_the_size_and_the_permission(self):
         hotplug = ['-c', 'port=SWD', 'mode=HOTPLUG']
         normal = ['-c', 'port=SWD', 'mode=NORMAL', 'reset=SWrst']
-        cases = {
-            'a named probe and no reset grant': (
-                {**STLINK, 'serial_number': SERIAL_NUMBER}, {}, {},
-                [[*hotplug, 'sn=' + SERIAL_NUMBER, '-ob', 'displ'],
-                 *[[*hotplug, 'sn=' + SERIAL_NUMBER, '--upload', '0x08000000', '65536', 'flash.bin']] * 2],
-                {'connection': 'hotplug', 'size': 65536, 'returned_to_application': None}),
-            'an unnamed probe, the reset grant and a size': (
-                STLINK, {'effects': ['read', 'reset']}, {'size_kb': 16},
-                [[*normal, '-ob', 'displ'], *[[*normal, '--upload', '0x08000000', '16384', 'flash.bin']] * 2,
-                 [*hotplug, '-rst']],
-                {'connection': 'normal', 'size': 16384, 'returned_to_application': True}),
-            'a grant that is not the reset grant': (
-                STLINK, {'effects': ['read', 'write']}, {},
-                [[*hotplug, '-ob', 'displ'], *[[*hotplug, '--upload', '0x08000000', '65536', 'flash.bin']] * 2],
-                {'connection': 'hotplug', 'size': 65536, 'returned_to_application': None}),
-        }
-        for label, (probe, params, sent, expected, result) in cases.items():
+        named = {**STLINK, 'serial_number': SERIAL_NUMBER}
+        for label, params, connection, probe, size, returned in (
+                ('a named probe and no reset grant', {'binding': {'debug_probe': named}}, hotplug,
+                 ['sn=' + SERIAL_NUMBER], '65536', None),
+                ('a named probe, the reset grant and a size',
+                 {'firmware_sources': [{'reader': 'stm32-programmer', 'probe': SERIAL_NUMBER, 'size': '0x4000'}],
+                  'effects': ['read', 'reset']}, normal, ['sn=' + SERIAL_NUMBER], '16384', True),
+                ('a grant that is not the reset grant',
+                 {'binding': {'debug_probe': STLINK}, 'effects': ['read', 'write']}, hotplug, [], '65536', None)):
             with self.subTest(label):
-                seen = {}
+                launches, ended = self.probe_run(**params)
+                read = [*connection, *probe, '--upload', '0x08000000', size, 'block.part']
+                self.assertEqual(launches, [[*connection, *probe, '-ob', 'displ'], read, read,
+                                            *([[*hotplug, *probe, '-rst']] if returned else [])])
+                self.assertEqual((ended['state'], ended['returned_to_application'], ended['details']['connection']),
+                                 ('complete', returned, 'normal' if returned else 'hotplug'))
 
-                def acquire(worker):
-                    seen['folder'] = worker.workspace / 'tools'
-                    seen['result'] = worker.tool(TOOL, **sent)
-                launches = self.probe_run(acquire, probe, **params)
-                self.assertIsInstance(seen['result'], dict, seen['result'])
-                self.assertIs(seen['result'].get('available'), True, seen['result'])
-                self.assertEqual({key: seen['result'].get(key) for key in result}, result)
-                # The image is under the folder the configurator gave the tool, in the stage's workspace.
-                image = seen['folder'] / 'acquire' / 'interpret-input.bin'
-                self.assertEqual((Path(seen['result']['artifact']), image.is_file()), (image, True))
-                # The read writes under that folder too; the file's path stands here as its name.
-                flash = seen['folder'] / 'acquire' / 'stm32' / 'flash.bin'
-                self.assertEqual([['flash.bin' if Path(value) == flash else value for value in launch['arguments']]
-                                  for launch in launches], expected)
-
-    def test_01_B8_stm32_a_worker_cannot_send_what_the_configurator_owns(self):
+    def test_01_B8_stm32_no_worker_is_given_the_tool_that_read_through_the_probe(self):
         seen = {}
 
         def acquire(worker):
-            seen['refused'] = {
-                'run_dir': worker.tool(TOOL, run_dir=str(worker.workspace / 'elsewhere')),
-                'allow_reset': worker.tool(TOOL, allow_reset=True),
-                'allow_reset, false': worker.tool(TOOL, size_kb=16, allow_reset=False),
-                'program': worker.tool(TOOL, program=[sys.executable, '-c', 'pass']),
-                'probe_serial_number': worker.tool(TOOL, size_kb=16, probe_serial_number='A1'),
-                'allow_reset and program': worker.tool(TOOL, allow_reset=True, program=stand_in.COMMAND),
-            }
-            seen['files'] = sorted(path.name for path in worker.workspace.rglob('*') if path.is_file())
+            seen['tools'] = worker.tools()
+            seen['answers'] = [worker.tool(TOOL), worker.tool(TOOL, size_kb=16), worker.tool('read_firmware_source')]
+        launches, ended = self.probe_run(acquire, binding={'debug_probe': STLINK}, effects=['read', 'reset'])
+        self.assertEqual(ended['state'], 'complete')
+        # The worker has a firmware to hand on, so it needs no tool that fetches one.
+        self.assertEqual(sorted(seen['tools']), sorted(set(ACQUIRE_TOOLS) - {'acquire_firmware_artifact'}))
+        self.assertEqual([str(answer) for answer in seen['answers']], ['Tool is not assigned to this worker'] * 3)
+        self.assertEqual([launch[-1] for launch in launches], ['displ', 'block.part', 'block.part', '-rst'])
 
-        def plain(worker):
-            seen['unassigned'] = worker.tool(TOOL)
-        launches = self.probe_run(acquire, effects=['read', 'reset'])
-        self.assertEqual({sent: str(answer) for sent, answer in seen['refused'].items()}, {
-            'run_dir': OWNED, 'allow_reset': OWNED, 'allow_reset, false': OWNED, 'program': PROBE_OWNED,
-            'probe_serial_number': PROBE_OWNED, 'allow_reset and program': OWNED})
-        self.assertEqual([type(answer) for answer in seen['refused'].values()], [ValueError] * 6)
-        # A refused call launches nothing and leaves no file.
-        self.assertEqual((launches, seen['files']), ([], []))
-        # A run without a declared probe is not assigned the tool, whatever its home has configured.
-        self.configure()
-        self.run_with({'acquire': plain})
-        self.assertEqual(str(seen['unassigned']), 'Tool is not assigned to this worker')
+    def test_01_B8_stm32_acquire_classify_reads_no_flash_where_the_configurator_read_it(self):
+        seen = {}
+
+        def acquire(worker):
+            schema, = [tool['inputSchema'] for tool in worker.controller.call('tools', worker.identity)['tools']
+                       if tool['name'] == 'acquire_classify']
+            seen['owned'] = {'port', 'flash_backend', 'allow_reset'} & set(schema['properties'])
+            seen['answer'] = worker.tool('acquire_classify', flash_backend='esp32')
+        self.probe_run(acquire, binding={'port': SERIAL_PORT, 'debug_probe': STLINK})
+        self.assertEqual(seen['owned'], set())
+        self.assertEqual(str(seen['answer']), 'The configurator read the firmware sources of this run; '
+                         'acquire_classify reads no flash')
 
 
 class ProgramKeptTests(ProbeCase):
     """A run launches the program's command it started with (01-B4)."""
 
     def test_01_B4_stm32_a_configure_program_after_the_start_does_not_change_what_the_run_launches(self):
+        import esptool_stand_in
         # Another program: it leaves a mark that it was started, and answers as a probe without a controller.
         other = self.root / 'another program.py'
         other.write_text('import sys\nfrom pathlib import Path\n'
                          "Path(__file__).with_name('started').write_text('started', encoding='utf-8')\n"
                          'sys.exit(1)\n', encoding='utf-8')
         mark = other.with_name('started')
-        seen = {}
-
-        def reconfigure_then_read(worker):
-            self.configure([sys.executable, str(other)], self.homes[-1])
-            seen['first'] = worker.tool(TOOL)
-
-        def read(worker):
-            seen['second'] = worker.tool(TOOL)
-        self.configure()
-        self.run_with({'acquire': reconfigure_then_read}, binding={'debug_probe': STLINK})
-        self.assertIs(seen['first'].get('available'), True, seen['first'])
-        launches = [launch['kind'] for launch in stand_in.launches(self.state)]
-        self.assertEqual(launches, ['identify', 'read', 'read'])
-        self.assertFalse(mark.exists())
-        # The configuration did change: a run started after it launches the other program.
-        self.configure([sys.executable, str(other)])
-        self.run_with({'acquire': read}, binding={'debug_probe': STLINK})
-        self.assertEqual((seen['second'].get('available'), seen['second'].get('reason')),
-                         (False, 'no controller answered through the debug probe'))
+        home = self.root / 'home'
+        self.configure(home=home)
+        controller = self.configurator(home)
+        # An ESP32 that takes two seconds to fail is read first, so the configuration changes before the probe is used.
+        esp32 = self.root / 'esp32'
+        esptool_stand_in.chip(esp32, port=False, outlast={'flash-id': 2})
+        programs = esptool_stand_in.installed(self.root / 'programs')
+        path = os.pathsep.join(part for part in (programs, os.environ.get('PYTHONPATH')) if part)
+        with patch.dict(os.environ, {esptool_stand_in.STATE: str(esp32), 'PYTHONPATH': path}), \
+                self.workers(controller):
+            run = self.start(controller, binding={'debug_probe': STLINK}, effects=['read', 'reset'],
+                             firmware_sources=[{'reader': 'esptool', 'port': SERIAL_PORT}])
+            self.configure([sys.executable, str(other)], home)
+            self.assertEqual(stand_in.launches(self.state), [])
+            self.stopped(controller, run)
+            self.assertEqual([launch['kind'] for launch in stand_in.launches(self.state)],
+                             ['identify', 'read', 'read', 'return'])
+            self.assertFalse(mark.exists())
+            # The configuration did change: a run started after it launches the other program.
+            again = self.start(controller, binding={'debug_probe': STLINK})
+            self.stopped(controller, again)
         self.assertTrue(mark.exists())
-        self.assertEqual(len(stand_in.launches(self.state)), len(launches))
+        self.assertEqual(len(stand_in.launches(self.state)), 4)
+        ended = [event['data'] for event in controller.call('events', again)['events']
+                 if event['kind'] == 'firmware_source.finished']
+        self.assertEqual([(event['state'], event['reason']) for event in ended],
+                         [('failed', 'No STM32 answered through the debug probe')])
 
 
 class WholeRunTests(ProbeCase):
@@ -583,26 +571,21 @@ class WholeRunTests(ProbeCase):
         import hashlib
         seen = {}
 
-        def acquire(worker):
-            seen['read'] = worker.tool(TOOL)
-
         def interpret(worker):
             seen['files'] = sorted(path.relative_to(worker.workspace).as_posix()
                                    for path in worker.workspace.rglob('*') if path.is_file())
             seen['image'] = (worker.workspace / 'image.bin').read_bytes()
         self.configure()
         # No repairs: the scripted interpretation leaves no model, and one attempt is what this test reads.
-        result = self.run_with({'acquire': acquire, 'interpret': interpret}, max_revisions=0,
+        result = self.run_with({'interpret': interpret}, max_revisions=0,
                                binding={'debug_probe': {**STLINK, 'serial_number': SERIAL_NUMBER}})
         image = stand_in.image(65536)
         sha256 = hashlib.sha256(image).hexdigest()
-        self.assertIs(seen['read'].get('available'), True, seen['read'])
-        # The gateway hashed the files when the tool returned. The handoff carries its own copy of each, named
-        # with its place before the file's name, with that hash.
-        [finished] = [event['data'] for event in self.events('tool.finished') if event['data']['name'] == TOOL]
-        observed = {Path(path).name: digest for path, digest in finished['artifacts'].items()}
-        self.assertEqual(sorted(observed), ['identify.txt', 'interpret-input.bin', 'provenance.json', 'read-2.txt',
-                                            'read.txt'])
+        # The handoff carries a copy of each file of the reading, named with its place before the file's name, with
+        # the hash that the configurator found when the reading was complete.
+        [assigned] = self.assigned('acquire')
+        observed = {Path(path).name: digest for path, digest in assigned['firmware']['files'].items()}
+        self.assertEqual(sorted(observed), ['interpret-input.bin', 'provenance.json'])
         self.assertEqual(observed['interpret-input.bin'], sha256)
         [handoff] = self.handoffs(result, 'acquire')
         self.assertEqual({Path(artifact['path']).name.partition('-')[2]: artifact['sha256']
@@ -621,58 +604,59 @@ class WholeRunTests(ProbeCase):
         self.assertEqual(seen['image'], image)
         self.assertFalse([event for event in self.events('stage.skipped') if event['data']['stage'] == 'interpret'])
 
-
     def test_01_A9_stm32_interpretation_is_told_the_chip_and_the_load_address_and_not_the_probe(self):
         seen = {}
 
         def interpret(worker):
             seen['tasks'] = json.loads((worker.workspace / 'TASKS.json').read_text(encoding='utf-8'))
         self.configure()
-        self.run_with({'acquire': lambda worker: worker.tool(TOOL), 'interpret': interpret}, max_revisions=0,
+        self.run_with({'interpret': interpret}, max_revisions=0,
                       binding={'debug_probe': {**STLINK, 'serial_number': SERIAL_NUMBER}})
         told = seen['tasks']['acquisition']
         self.assertTrue(told.pop('instructions'))
         self.assertEqual(told, {'device': {'name': 'STM32F101/F102/F103 Medium-density', 'protection': 'off'},
                                 'image': {'load_address': '0x08000000', 'processor': 'cortex-m'},
-                                'regions': [{'start': '0x08000000', 'size': 65536}]})
+                                'regions': [{'start': '0x08000000', 'size': 65536, 'file': 'image.bin'}]})
         self.assertNotIn(SERIAL_NUMBER, json.dumps(seen['tasks']))
 
 
-class StoppedCallTests(ProbeCase):
-    """A read the configurator stops makes no return launch, and the program ends with the call (01-B10). The
-    configurator is built as the service builds one, so the tool runs in a process of its own."""
+class StoppedReadingTests(ProbeCase):
+    """A reading that the run's cancellation stops leaves the chip in its application (`firmware-acquisition`
+    ticket 02). Until then the chip stayed halted (01-B10)."""
 
-    def test_01_B10_stm32_a_call_the_configurator_stops_makes_no_return_launch(self):
+    def test_02_S4_stm32_a_cancelled_reading_ends_its_program_and_lets_the_chip_run_again(self):
+        self.cancelled(['read', 'reset'], 'mode=NORMAL', ['identify', 'read', 'return'], True)
+
+    def test_02_S4_stm32_without_the_reset_grant_a_cancelled_reading_resets_nothing(self):
+        self.cancelled(['read'], 'mode=HOTPLUG', ['identify', 'read'], None)
+
+    def cancelled(self, effects, mode, launched, returned):
+        """Cancel a run with these `effects` while it reads the chip, and check the program's launches."""
         import socket
         import time
         home = self.root / 'home'
         self.configure(home=home)
-        controller = self.configurator(home, for_service=True)
+        controller = self.configurator(home)
         stand_in.steer(self.state, outlast={'read': 120})
-        seen = {}
-
-        def acquire(worker):
-            seen['folder'] = worker.workspace / 'tools' / 'acquire'
-            seen['reply'] = worker.tool(TOOL)
-        with self.workers(controller, {'acquire': acquire}):
-            run = self.start(controller, binding={'debug_probe': STLINK}, effects=['read', 'reset'])
+        with self.workers(controller):
+            run = self.start(controller, binding={'debug_probe': STLINK}, effects=effects)
             until = time.monotonic() + 60
             while [launch['kind'] for launch in stand_in.launches(self.state)] != ['identify', 'read']:
                 self.assertLess(time.monotonic(), until, stand_in.launches(self.state))
                 time.sleep(.05)
-            self.assertIn('mode=NORMAL', stand_in.launches(self.state)[-1]['arguments'])
             controller.call('cancel', run)
             result = self.stopped(controller, run)
-        self.assertEqual(self.worker_errors, [])
         self.assertEqual(result['status'], 'cancelled')
-        self.assertEqual((seen['reply'].get('ok'), seen['reply'].get('abandoned')), (False, 'cancelled'), seen['reply'])
-        # No launch returns the chip to its application: under the grant it can stay halted until it is reset.
         launches = stand_in.launches(self.state)
-        self.assertEqual([launch['kind'] for launch in launches], ['identify', 'read'])
-        # The program was stopped with the call: nothing listens on the port its read launch held.
+        self.assertEqual([launch['kind'] for launch in launches], launched)
+        self.assertIn(mode, launches[1]['arguments'])
+        # The program was stopped with the reading: nothing listens on the port its read launch held.
         with self.assertRaises(OSError):
-            socket.create_connection(('127.0.0.1', launches[-1]['listening']), timeout=5).close()
-        self.assertFalse((seen['folder'] / 'interpret-input.bin').exists())
+            socket.create_connection(('127.0.0.1', launches[1]['listening']), timeout=5).close()
+        [ended] = [event['data'] for event in controller.call('events', run)['events']
+                   if event['kind'] == 'firmware_source.finished']
+        self.assertEqual((ended['stopped'], ended['returned_to_application']), ('cancelled', returned))
+        self.assertFalse((home / 'runs' / run['run_id'] / 'firmware' / 'outcome.json').exists())
 
 
 if __name__ == '__main__':

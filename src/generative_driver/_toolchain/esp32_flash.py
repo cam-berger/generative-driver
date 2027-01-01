@@ -15,7 +15,7 @@ import operator
 import struct
 import zlib
 
-_TABLE, _SECTOR = 0x8000, 0x1000
+TABLE, _SECTOR = 0x8000, 0x1000  # Where the partition table begins, and the size of a sector.
 _PARTITION = struct.Struct('<2sBBII20x')
 _OTA_ENTRY = struct.Struct('<I20xII')
 _EMPTY = 0xFFFFFFFF
@@ -31,12 +31,15 @@ _FACTORY, _TEST = -1, -2
 
 def applications(flash):
     """The applications that the partition table of `flash` names, in its order: each {name, offset, size, sha256,
-    starts}. The one the bootloader starts also has `evidence`, which says why. `flash` can be the first part of a
-    device's memory: one that goes on behind its end has `sha256` None and counts as an application that can start,
-    unless its first byte shows that no image is there. None starts when no intact image is left, or when the OTA data
-    was not read whole. The list is empty when there is no table, or when it names none."""
+    starts}. The one the bootloader starts also has `evidence`, which says why.
+
+    `flash` can be the first part of a device's memory, or a file that ends with its last image. Where a partition goes
+    on behind its end, the bytes that are there count when they hold an intact image, and `size` is then their number.
+    Otherwise `sha256` is None, and it counts as an application that can start, unless its first byte shows that no
+    image is there. None starts when no intact image is left, or when the OTA data was not read whole. The list is
+    empty when there is no table, or when it names none."""
     found, slots, ota = {}, 0, None
-    for at in range(_TABLE, len(flash) - _PARTITION.size + 1, _PARTITION.size):
+    for at in range(TABLE, len(flash) - _PARTITION.size + 1, _PARTITION.size):
         magic, kind, subtype, offset, size = _PARTITION.unpack_from(flash, at)
         if magic != b'\xaa\x50':
             break
@@ -47,8 +50,9 @@ def applications(flash):
             continue
         slots += place >= 0
         data = flash[offset:offset + size]
-        found[place] = {'name': _name(place), 'offset': offset, 'size': size, 'starts': False,
-                        'sha256': hashlib.sha256(data).hexdigest() if len(data) == size else None}
+        there = len(data) == size or intact(data)
+        found[place] = {'name': _name(place), 'offset': offset, 'size': len(data) if there else size, 'starts': False,
+                        'sha256': hashlib.sha256(data).hexdigest() if there else None}
     if ota is not None and len(ota) < 2 * _SECTOR:
         return list(found.values())  # The bootloader stops too where there is no room for both entries.
     first, evidence = _selected(ota, slots)
@@ -57,7 +61,7 @@ def applications(flash):
     for place in order:
         row = found[place]
         image = flash[row['offset']:row['offset'] + row['size']]
-        if image and not image.startswith(_IMAGE) or row['sha256'] and not _intact(image):
+        if image and not image.startswith(_IMAGE) or row['sha256'] and not intact(image):
             continue
         if place != first:
             evidence += (' There is no intact image in %s, so a bootloader that checks images goes on to %s.'
@@ -67,7 +71,7 @@ def applications(flash):
     return list(found.values())
 
 
-def _intact(image):
+def intact(image):
     """Whether the checksum of an application image is right, and so is the SHA-256 behind it where the header announces
     one."""
     if len(image) < _HEADER:

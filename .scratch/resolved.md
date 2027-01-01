@@ -695,9 +695,67 @@ test application, the fuses of a bootloader with anti-rollback, the kind and rev
 compares with the image, and a bootloader built to start images unchecked. In an image without a SHA-256 a wrong byte
 outside the data of its segments can go unnoticed, as it does in the bootloader. Of several applications in a flash only
 the one that starts is handed on; the record names the others. An ESP32's flash given as a file is not unpacked.
-Interpretation of a supplied device still gets its client's file unconverted, which ticket 02 changes.
+Interpretation of a supplied device gets its client's file unconverted. Ticket 02 changed these three for the sources
+that a run lists and for a supplied device.
 
 Left open: tickets 02 to 05, and F7 and F8 of analysis-front-end ticket 03 for AVR and MSP430 files.
+
+### firmware-acquisition, ticket 02
+
+[PR 82](https://github.com/cam-berger/generative-driver/pull/82), the second of the five steps of
+[ADR 0020](../docs/adr/0020-one-reader-with-a-table-of-methods.md): a run lists where its device's firmware may be had,
+and the configurator reads it before the first worker starts. Evidence is scripted, with stand-ins for `esptool` 5,
+`espefuse` and ST's program, and files. The reading of an ESP32 was also tried by hand with the real `esptool` 5.7.0 on
+Espressif's emulator: 4 MB came out as they were loaded, and each fuse that protects the flash ended the reading. No
+physical device was read and no model ran. Behaviours 02-S1 to 02-S13, in `tests/test_firmware_sources.py` and
+`tests/test_stm32_probe_runs.py`.
+
+- **The request** (S1, S3). `firmware_sources.py` checks the list and refuses a wrong source by its number and key. A
+  file keeps the hash that it has at the start, and an STM32 the command of ST's program that is configured then. A
+  damaged file is refused at the start, and so is a part of an ESP32's flash that ends before the application that
+  starts. A port is leased under the key of a binding with the same port. Runs that read through a debug probe share
+  one lease, whichever probe they name.
+- **The reading** (S2, S4 to S7, S12). `firmware_reading.py` tries the sources in order and stops at the first complete
+  one. Each is one call of `read_firmware_source` in a process of its own, which the limit of a worker's tool call does
+  not reach. A flash is read in blocks of 1 MiB, and each is confirmed and kept before the next one is read. A launch
+  that failed is made once more, at 115,200 baud for an ESP32. `esptool` 5 is needed, since 4 names its commands
+  otherwise.
+- **The fuses say whether an ESP32 is protected** (S4). A list of chip names stood in front of them. It refused every
+  ESP32-C5, C61, H21, H4 and S31, and packages that hold flash, such as ESP32-C6FH4, whatever their fuses said. The
+  rule now reads the fuses alone. It was right about each text that `espefuse` 5.7.0 printed for 13 kinds of chip,
+  fresh and with one fuse burnt. The fourteenth kind, the ESP32-E22, is refused, since no fuse for its flash encryption
+  is printed.
+- **After a stop** (S5). A cancel, a shutdown or a spent budget ends the process, and the configurator then returns the
+  chip to its application. A worker's tool call that was stopped left an STM32 halted. A resumed run identifies the
+  chip again and reads what is missing. ST's program names no id of a single chip, so an STM32 is read anew.
+- **What the workers get** (S8 to S11). The acquire worker learns the number, the reader, the state and the reason of
+  each source, and never the connection. Interpretation gets every intact application of an ESP32's flash:
+  `image.bin` is the one that starts, and the others are `program-0x<offset>.bin`.
+- **Files** (S9). An ESP32's flash in a file gives the same programs as the chip. A file that `esptool merge-bin` wrote
+  ends with its last image, and as HEX or UF2 it begins where the first one does. So an application counts where its
+  image is intact, also when its partition goes on behind the end of the file, and every region of a file counts as part
+  of the flash. This was tried with 16 files of `esptool` 5.7.0. A file that also fills memory behind 128 MB is no
+  flash of an ESP32. Interpretation gets each region of memory that any other file fills: one is `image.bin`, and the
+  others are `region-0x<address>.bin`. Before, the record only named these.
+- **A supplied device** (S13). The owner decided on 2027-01-01 that a client's file in Intel HEX, S-record or UF2 is
+  converted. Interpretation gets the bytes that the file places, and `TASKS.json` their load address. A damaged file is
+  refused at the start.
+- **Replaced.** With a `debug_probe` in its binding a run gave the worker the tool `acquire_stm32_flash` and filled in
+  its arguments. The probe is now the last source of the list, also of a run that an earlier version started and that is
+  resumed, and `debug_probe.py` is gone. The tool stays, as `acquire_flash` does, until a row passes its tests
+  (ticket 03), but no run assigns it.
+
+Choices that the ticket left open. A source names a port and no USB id. A size that the source gives is read as it is,
+also where the chip reports another. In a run that lists sources `acquire_classify` reads no flash, so that only listed
+ports are tried. Without listed sources the acquire worker reads an ESP32 on the run's own port, as before.
+
+Limits. A device that updates itself between a stopped reading and the one that goes on can leave blocks of two
+versions. An application mixed from both is damaged and is passed over, but the OTA data can be of the older one.
+Without the `reset` grant an STM32 runs on while it is read. An ESP32 with secure boot is not read, also where its
+flash could be. A file of bare bytes counts as a flash from its first byte on, so one that is made to be written at
+0x1000 is handed on as one image.
+
+Left open: tickets 03 to 05.
 
 ## Removed earlier
 

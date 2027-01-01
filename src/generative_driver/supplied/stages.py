@@ -12,7 +12,8 @@ from pathlib import Path
 
 from ._files import accepted_artifact as _artifact, write_json as _write
 from .candidate_context import _state
-from .. import unfinished_round
+from .. import firmware_readout, unfinished_round
+from .._toolchain import firmware_formats
 from ..device_answers import TESTING
 from ..device_client import offers_readings
 from ..emitted_package import emit_check_failure, observed_packages, packaged_record, verified_by
@@ -365,7 +366,8 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         from ..analysis import firmware_analysis_inputs
         state_path, state = _state(run_dir)
         state['revision'] = int(options.get('revision', state.get('revision', 0)))
-        sources = {'image.bin': str(Path(firmware['path'])), **firmware_analysis_inputs(ws, options)}
+        images, acquired = _images(Path(firmware['path']), ws)
+        sources = {**images, **firmware_analysis_inputs(ws, options)}
         wiring = ws/'BINDING_CONTEXT.json'
         _write(wiring, {'schema': 'interpret-binding-context/1',
             'runtime_channel': {'type': 'tcp'}, 'physical_channel': {'type': 'uart'},
@@ -376,7 +378,8 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
                 'and unresolved facts in NOTES.md. TCP cannot verify physical UART settings; do not invent them.'})
         sources['BINDING_CONTEXT.json'] = str(wiring)
         from .candidate_context import task_contract, repair_sources
-        _write(ws/'TASKS.json', task_contract(mission, options.get('configured_effects', [])))
+        _write(ws/'TASKS.json', {**task_contract(mission, options.get('configured_effects', [])),
+                                 **({'acquisition': acquired} if acquired else {})})
         sources['TASKS.json'] = str(ws/'TASKS.json')
         if options.get('feedback'):
             sources.update(repair_sources(run_dir, ws, options['feedback'], readings=readings, accepted=accepted,
@@ -394,6 +397,27 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
                 'inputs': [str(Path(prepared['workspace'])/name) for name in prepared['sealed_inputs']],
                 'allowed_tools': [], 'boundary': 'sealed inputs; encrypted evaluator evidence'}
     raise ValueError('Native stage is not implemented: ' + stage)
+
+
+def _images(path, ws):
+    """The files that interpretation gets of the supplied firmware at `path`, each as its path under its name there, and
+    what TASKS.json says of them, or None. A file in Intel HEX, S-record or UF2 is converted into `ws` to the bytes it
+    places, as an imported one is: `image.bin`, and each other region of memory that it fills. TASKS.json names the
+    addresses they load at. Any other file is `image.bin` as it is."""
+    data = path.read_bytes()
+    made = firmware_formats.convert(data, path.suffix)
+    if made is None:
+        return {'image.bin': str(path)}, None
+    images = {}
+    for name, region in {'image.bin': made['image'],
+                         **firmware_readout.beside(made['image'], made['regions'])}.items():
+        images[name] = str(ws/('converted-' + name))
+        Path(images[name]).write_bytes(region)
+    record = firmware_readout.described(
+        made['image'], source={'reader': 'client'}, confirmed_by='expected_sha256', regions=made['regions'],
+        device={'uf2_family_ids': made['record'].get('family_ids')}, load_address=made['load_address'],
+        entry=made['entry'], evidence=made['evidence'], converted_from=made['format'])
+    return images, firmware_readout.task_entry(record, images)
 
 
 def _mapping_errors(mission, mapping, model):

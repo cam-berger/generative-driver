@@ -15,8 +15,8 @@ launches; a key that is absent takes the value of `DEFAULTS`:
 - `rdp`: the RDP option byte, as two hex digits. `rdp_line`: whether its line is printed.
 - `flash_size`: the text after `Flash size`, or null for no such line. `device_name`: likewise.
 - `exit`: the exit code of each kind of launch, `identify`, `read` or `return`.
-- `write`: what a read leaves in its file: `image` (the bytes of `image`), `short` (one byte less), `blank` (every
-  byte 0xFF) or `nothing` (no file).
+- `write`: what a read leaves in its file: `image` (the bytes of `image`, a flash that begins at 0x08000000, from the
+  address of the read on), `short` (one byte less), `blank` (every byte 0xFF) or `nothing` (no file).
 - `wrong`: for each read in turn, the offsets of the bytes that come out wrong; a read past the list has none.
 - `in_the_way`: whether a read also leaves a folder named `interpret-input.bin` in the folder above its file's,
   which is where the tool is to move the image.
@@ -67,9 +67,10 @@ def launches(folder):
     return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line]
 
 
-def image(size):
-    """The bytes a read of `size` bytes leaves: no two neighbours equal, so the image is never blank."""
-    return bytes((index * 7 + index // 251) % 256 for index in range(size))
+def image(size, start=0):
+    """The `size` bytes of the flash that begin `start` bytes behind its first: no two neighbours equal, so the image
+    is never blank."""
+    return bytes((index * 7 + index // 251) % 256 for index in range(start, start + size))
 
 
 def kind_of(arguments):
@@ -194,8 +195,8 @@ def main():
     code = scenario['exit'].get(kind, 0)
     if kind == 'read' and scenario['write'] != 'nothing':
         at = arguments.index('--upload')
-        size = int(arguments[at + 2])
-        data = bytearray({'image': image(size), 'short': image(size)[:-1], 'blank': b'\xff' * size}[scenario['write']])
+        size, whole = int(arguments[at + 2]), image(int(arguments[at + 2]), int(arguments[at + 1], 16) - 0x08000000)
+        data = bytearray({'image': whole, 'short': whole[:-1], 'blank': b'\xff' * size}[scenario['write']])
         for offset in (scenario['wrong'][earlier:] or [()])[0]:
             data[offset] ^= 0x10
         Path(arguments[at + 3]).write_bytes(data)

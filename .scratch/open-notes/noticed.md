@@ -22,16 +22,13 @@ and `.scratch/test-noise/`.
 - `docs/codex.md:75` and other guides say "the kit" where the code says "the tool". (package-format)
 - `docs/extending-drivers-and-mcp.md:150`: the evidence kinds to label still include "native reference calibration",
   a term of the benchmark that left this repository. (untangle)
-- `docs/setup.md:110`: a run that was queued or running is said to be blocked after a restart until it is resumed.
+- `docs/setup.md:136`: a run that was queued or running is said to be blocked after a restart until it is resumed.
   The code keeps three earlier exceptions in which the run completes or fails without the operator. Not re-checked.
   (dispatch-outcome)
 - `CONTEXT.md` has no row for "managed session", which the SDK and the guides use. (package-format)
 - `STANDARDS.md:26` says a worktree links `.venv` to the main checkout's environment; worktrees since have made their
   own with `uv sync --extra dev`. It also says the serial suite takes about 13 minutes, where the untangle Run measured
   about 224 seconds (not re-measured). The file is the owner's to change. (package-format, untangle)
-- `plugins/generative-driver/skills/generative-driver/SKILL.md:9`: "Grant `reset` only for devices that restart on
-  port open", while the next sentence gives the grant a second use, a read through a debug probe. The owner's to word.
-  (stm32-acquire)
 - `plugins/generative-driver/.codex-plugin/plugin.json:3`: the checked-in plugin keeps version `0.1.0`, and its
   `.mcp.json` passes no plugin build to the server, so `doctor` reports `unchecked` for a server started from it.
   (kit-fixes)
@@ -45,20 +42,24 @@ and `.scratch/test-noise/`.
 
 Paths are under `src/generative_driver/` unless they say otherwise.
 
-- `_toolchain/acquire.py:50`: `acquire_firmware_artifact` tests `os.path.isabs`, which on Windows before Python 3.13
+- `_toolchain/acquire.py:51`: `acquire_firmware_artifact` tests `os.path.isabs`, which on Windows before Python 3.13
   takes a path without its drive as absolute. `acquire_stm32_flash` uses `Path.is_absolute`, which does not.
   (stm32-acquire)
-- `_toolchain/acquire.py:277`: with `chunked`, `acquire_flash` reads 8 MB whatever the size of the flash. An
+- `_toolchain/acquire.py:186`: with `chunked`, `acquire_flash` reads 8 MB whatever the size of the flash. An
   application behind them is not handed on, and what the chip sends for addresses behind a smaller flash is kept as if
   it were flash. Ticket 03 of `firmware-acquisition` takes the size from the chip. (firmware-acquisition)
-- `_toolchain/acquire.py:536`: `acquire_stm32_flash` catches an exception inside the read and returns it as a failed
+- `_toolchain/acquire.py:379`: `acquire_stm32_flash` catches an exception inside the read and returns it as a failed
   read, so no traceback reaches `daemon.log`. A `service_log.caught` in that catch would keep it. (stm32-acquire)
-- `_toolchain/core.py:122`: the event log of the tool folder records every argument of a call; for
-  `acquire_stm32_flash` that is the program's path and the probe's serial number, in a place a worker can read.
-  (stm32-acquire)
-- `_toolchain/firmware_formats.py:147`, `_uf2`: a UF2 file may hold programs for several chip families, each from the
+- `_toolchain/firmware_formats.py:153`, `_uf2`: a UF2 file may hold programs for several chip families, each from the
   same address. Such a file is refused as overlapping; it should give the program of the device's family.
   (firmware-acquisition)
+- `_toolchain/firmware_readers.py:286`, `esp_protection_state`: an ESP32 with secure boot and without flash encryption
+  counts as protected and is not read. Its flash can be read unless the chip is in Secure Download Mode, which is
+  asked before. Ticket 03 writes the rule for a protected chip into the row. (firmware-acquisition)
+- `_toolchain/firmware_source.py:155`, `unpacked`: a file of bare bytes counts as a flash from its first byte on. Some
+  projects publish the flash of an ESP32 from its bootloader on, to be written at 0x1000. No partition table stands at
+  0x8000 of such a file, so it is handed on as one image. An application image at its first byte, and a table at 0x7000,
+  would tell it from others. (firmware-acquisition)
 - `_toolchain/interface.py:42`: `unknown_format` only passes on to `format_refusal`. (package-format)
 - `_toolchain/interface.py:24`: `RUNTIME` is the folder of `interface_runtime`; `replay.py:22` defines another
   `RUNTIME`, the text `'replay'`, so one name stands for two unrelated things. (untangle)
@@ -89,12 +90,12 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   other's whole run. (package-format)
 - `client_interface.py:16`: `device_errors` is `device_client.descriptor_errors` under a second name, and `help()`
   shows it as `descriptor_errors`, a name the interface does not offer. (untangle)
-- `start_request.py:143`: the form of `evaluation_token_sha256` is checked only for a run on a supplied device. A run
+- `start_request.py:141`: the form of `evaluation_token_sha256` is checked only for a run on a supplied device. A run
   without one keeps any value given under that key, unchecked. (untangle)
 - `configurator.py:108` and `:118` and `device_recovery.py:27`: the reasons with which a stage stops for an uncertain
   effect still say "operator reconciliation". They are not the refusal of a dispatch, so the dispatch-outcome Run kept
   their texts. (dispatch-outcome)
-- `device_evidence.py:328`, `stage_preparation.py:135`, `stage_check.py:85` and `device_first.py:48` name
+- `device_evidence.py:328`, `stage_preparation.py:138`, `stage_check.py:85` and `device_first.py:48` name
   things "contract" against the wording rule of `STANDARDS.md`: `model_contract`, `candidate-task-contract/1` and
   `executable_model_contract`. (package-format)
 - `configurator.py:115`: a stage whose differences find no repair left notes "continuing with best revision". The run
@@ -103,22 +104,22 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `configurator.py:407`: when `resume` finds an integrity fault on a cancelled run, it calls
   `RunStore.state(run_id, 'blocked', ...)`, which changes nothing while the run is cancelled. The run stays `cancelled`
   and no event records the fault. (kit-fixes)
-- `start_request.py:52`: `start` checks `budget_seconds` and not `max_revisions`. A value that is no number fails the
+- `start_request.py:53`: `start` checks `budget_seconds` and not `max_revisions`. A value that is no number fails the
   run in its first stage, with the error of `int()` as the reason. (warning-repair)
-- `start_request.py:83`: `_configured_executors` raises on a `config.json` that is not valid JSON or not an object. A
+- `start_request.py:81`: `_configured_executors` raises on a `config.json` that is not valid JSON or not an object. A
   `start` is then refused with the bare `JSONDecodeError` or `AttributeError` text, which does not name the file.
   (kit-fixes)
 - `configurator.py:555`: a run whose budget runs out during a stage has that stage accepted first and is blocked
   before the next, so a resume does not repeat the stage. Not re-checked. (stm32-acquire)
-- `configurator.py:819`: a failed cleanup before the verdict no longer keeps the binding's lease; the event
+- `configurator.py:821`: a failed cleanup before the verdict no longer keeps the binding's lease; the event
   `cleanup.failed` and the log entry are the only trace. (dispatch-outcome)
-- `stage_preparation.py:190` and `supplied/stages.py:385`: an interpret stage is prepared inline, with no deadline, so a
+- `stage_preparation.py:193` and `supplied/stages.py:388`: an interpret stage is prepared inline, with no deadline, so a
   preparation that hangs holds its run. Each makes a `gd-candidate-*` workspace in the system temporary directory, and
   each interpret task a `gd-task-*` one (`interpret_tasks.py:450`); nothing removes them. (kit-fixes)
-- `stage_check.py:181`: the emit part keeps its own success condition for `emit_check`. (dispatch-outcome)
+- `stage_check.py:187`: the emit part keeps its own success condition for `emit_check`. (dispatch-outcome)
 - `worker_gateway.py:129`: the refusal of a `condition_id` says "sampled-sensor", a device family the tool no longer
   knows. The texts a worker gets on a supplied device call it "the provided emulator" and "the emulated device"
-  (`supplied/stages.py:25` and others), and the approval for such a run is the value `emulator` (`mcp.py:83`, `cli.py`,
+  (`supplied/stages.py:26` and others), and the approval for such a run is the value `emulator` (`mcp.py:90`, `cli.py`,
   `docs/setup.md`, `docs/client-interface.md`). The tool's term is "supplied device"; renaming the approval changes the
   client interface. `mcp.py:14` says `driver_doctor` checks "optional analysis and emulator tools", and `doctor`
   reports no emulator. (untangle)
@@ -140,11 +141,11 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   and tables of strings, and no image. Their briefs say that decoding the names a firmware stores encoded is part of
   the analysis, but they can do it only where the encoded bytes are in that code or those tables. The single worker
   has the image. (run-faults)
-- `start_request.py:45`: a start on a supplied device may name `vector_tables` and `interpretation`. Both are
+- `start_request.py:46`: a start on a supplied device may name `vector_tables` and `interpretation`. Both are
   checked and stored, and nothing on that path reads them: `supplied.stages.stage_options` hands on the two analysis
   homes only, and no kit analysis is made there. `docs/client-interface.md` promises `vector_tables` a use.
   (split-configurator)
-- `start_request.py:47`: a start's `vector_tables` are put in one spelling, lower case with eight digits, also in the
+- `start_request.py:48`: a start's `vector_tables` are put in one spelling, lower case with eight digits, also in the
   request that the run keeps, and `configurator.py:463` compares a repeated `request_id` with that request as it comes.
   An identical retry is therefore refused as "already used with different inputs" where an address was written in
   another way, as `0x8010000` for `0x08010000`. CodeRabbit found this in the review of pull request 54.
@@ -160,12 +161,12 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   record's. (dispatch-outcome)
 - `device_access.py:102`: the `reason` of `device.recovered` says "confirm prior execution has stopped before
   reconciliation" also for a session with no uncertain effect, which needs no statement. (dispatch-outcome)
-- `device_access.py:252`: the reply `invocation_pending` takes `uncertain_effect` from the owner's flag, not from that
+- `device_access.py:253`: the reply `invocation_pending` takes `uncertain_effect` from the owner's flag, not from that
   invocation's dispatch. (dispatch-outcome)
-- `device_access.py:411` and `:419`: `worker_tool` checks the effect grant itself, and `_effectful` checks it again.
+- `device_access.py:412` and `:420`: `worker_tool` checks the effect grant itself, and `_effectful` checks it again.
   Without the `reset` grant, a call on a device that resets when opened is refused with `_effectful`'s general
-  sentence (`:145`), which does not name the grant. (dispatch-outcome, package-format)
-- `device_access.py:442` and `:460`: `worker_tool` records the dispatch before `invoke_package` checks the package's
+  sentence (`:146`), which does not name the grant. (dispatch-outcome, package-format)
+- `device_access.py:443` and `:461`: `worker_tool` records the dispatch before `invoke_package` checks the package's
   copy. When the copy is refused or cannot be read back, the call ends as `tool.abandoned`, and a write stays
   uncertain although nothing reached the device. The dispatch-outcome Spec left the clearing out of scope (01-B10).
   (dispatch-outcome, package-format)
@@ -173,7 +174,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   `diagnostic_faults` guards its own call. (dispatch-outcome)
 - `device_recovery.py:174`, `reconcile`: when the device is replaced after the worker of `probe` has ended, the
   journal of device calls that `ground` reads does not say so. It does when the worker asked for the new device
-  (`supplied/stages.py:640`, `record_replacement`). `ground` may take a setting that is gone for a fault. (run-faults)
+  (`supplied/stages.py:664`, `record_replacement`). `ground` may take a setting that is gone for a fault. (run-faults)
 - `dispatch_outcome.py:149`: `_outcome` imports `interface_runtime.faults` inside the function, so each reading of an
   outcome passes the import statement again. (dispatch-outcome)
 - `integrity.py:33`: the hash of a directory lists its files in the order of `sorted(path.rglob('*'))`, and `pathlib`
@@ -215,7 +216,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   file. `STANDARDS.md` names no exception. (untangle)
 - `supplied/capabilities.py:6`, `read_mapping`: the check now says where a mapping file's bytes fail. Why the file of
   the benchmark's report failed is not established: the file was not at hand. Not re-checked. (run-faults)
-- `supplied/stages.py:623`: `package-events.jsonl` is opened to append with no encoding, and `docs/client-interface.md`
+- `supplied/stages.py:647`: `package-events.jsonl` is opened to append with no encoding, and `docs/client-interface.md`
   names this file for clients to read. (untangle)
 - `tool_process.py:24`: the service looks whether a tool call's limit has passed only every 0.05 seconds, so a tool
   that ends just after its limit still returns its result. (kit-fixes)
@@ -322,7 +323,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   a script the file skips them. (untangle)
 - `tests/test_tool_process.py:758`: the test of an `emit_check` that timed out failed once with `KeyError: 'rejected'`
   and passed in every other run. Not re-checked. (untangle)
-- `tests/test_toolkit.py:413`: the test replaces the whole tool `acquire_datasheet`, not its network call, so it would
+- `tests/test_toolkit.py:414`: the test replaces the whole tool `acquire_datasheet`, not its network call, so it would
   not notice a change in that tool's result shape. (package-format)
 - One full parallel run had four `FileNotFoundError` errors for a service's `service.json` in
   `tests/test_device_sessions.py` and `tests/test_mcp.py`, which looks like a race at the start of a service. It did

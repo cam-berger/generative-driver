@@ -23,7 +23,7 @@ from functools import partial
 
 from .setup import SUPPORTED_EXECUTORS
 from .agents import StageRequest, execute, reported_version
-from . import (debug_probe, device_evidence, device_recovery, dispatch_record, handoffs, run_status, service_log,
+from . import (device_evidence, device_recovery, dispatch_record, firmware_sources, handoffs, run_status, service_log,
                stage_check, stage_preparation, start_request, tool_process, unfinished_round, verdict, warning_repair)
 from .service_log import LOG_NAME, ServiceLog
 from .device_access import DeviceAccess, SafetyError, binding_identity
@@ -390,7 +390,7 @@ class Controller:
                     return self.call('status', {'run_id': run_id})
                 progress = self.store.progress(run_id)
                 original_spec=json.loads(row['spec'])
-                spec = dict(original_spec)
+                spec = {**original_spec, **firmware_sources.carried_over(original_spec)}
                 # A run stopped after fresh reuse only finalizes: a run without a supplied device computes its verdict
                 # from the configurator's records and a supplied run records that its driver awaits its client's
                 # verdict. Neither runs a stage or contacts a device, so neither the budget nor the device lease
@@ -429,7 +429,7 @@ class Controller:
                 with self.store.db() as db:
                     if not finalizing:
                         self._claim_binding(spec.get('binding'),run_id,db)
-                        self._claim_probe(spec, run_id, db)
+                        self._claim_sources(spec, run_id, db)
                         # A supplied device is leased again under the binding the run's durable record holds now.
                         self._claim_binding((progress.get('device') or {}).get('binding') if spec.get('device') else None,
                                             run_id, db)
@@ -488,7 +488,7 @@ class Controller:
                     config = spec['executor_config'] = start_request.copy_candidate(config, self.home / 'runs' / run_id)
                     encoded = json_text(spec)
                 self._claim_binding(spec.get('binding'),run_id,db)
-                self._claim_probe(spec, run_id, db)
+                self._claim_sources(spec, run_id, db)
                 if device:
                     self._claim_binding(device['binding'],run_id,db)
                 now = time.time()
@@ -614,6 +614,8 @@ class Controller:
                     assignment['device_mcp'] = prepared['device_mcp']
                 if prepared.get('collection'):
                     assignment['collection'] = prepared['collection']
+                if prepared.get('firmware'):
+                    assignment['firmware'] = prepared['firmware']
                 if prepared.get('device_first'):
                     assignment.update(device_first=prepared['device_first'],
                                       effects=prepared['device_first']['effects'])
@@ -623,7 +625,7 @@ class Controller:
                 began = time.time()
                 with self.store.db() as db:
                     self._claim_binding(assignment.get('binding'),run_id,db)
-                    self._claim_probe(spec, run_id, db)
+                    self._claim_sources(spec, run_id, db)
                     db.execute('INSERT INTO assignments VALUES(?,?,?,?,?,?)',
                                (attempt, run_id, stage, 'active', json_text(assignment), began))
                     self.store.event(run_id, 'stage.assigned', assignment, db)
@@ -956,11 +958,10 @@ class Controller:
     def _claim_binding(self, binding, run_id, db):
         return self.device_access.claim_binding(binding, run_id, db)
 
-    def _claim_probe(self, spec, run_id, db):
-        """Claim the lease of the debug probe for a run whose record `spec` declares one. It is claimed wherever the
-        binding's lease is, and is released with the run's other leases."""
-        if debug_probe.KEY in spec:
-            self.device_access.claim_probe(run_id, db)
+    def _claim_sources(self, spec, run_id, db):
+        """Claim the connections of the firmware sources that the run of record `spec` lists. They are claimed wherever
+        the binding's lease is, and are released with the run's other leases."""
+        self.device_access.claim_sources(spec.get(firmware_sources.KEY) or (), run_id, db)
 
     def _task(self, run_id, assignment, task, workspace, prompt, deadline, config, cancel, asked):
         """The runtime result of one interpret task's fresh worker, recorded under the stage attempt's one assignment:

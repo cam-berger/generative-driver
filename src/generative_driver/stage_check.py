@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import re
 
-from . import device_evidence, dispatch_outcome, tool_process, unfinished_round, verdict
+from . import device_evidence, dispatch_outcome, firmware_reading, tool_process, unfinished_round, verdict
 from .emitted_package import (emit_builds, emit_check_failure, frozen_package, observed_packages, recorded_live_probes,
                               verified_by)
 from .integrity import digest
@@ -125,6 +125,12 @@ def check_stage(store, kit, spec, stage, run_dir, workspace, report, accepted, a
     def check(name, reason, **evidence):
         checks.append({'name':name,'passed':bool(selected),**({'evidence':selected} if selected else {'reason':reason}),**evidence})
     if stage == 'acquire':
+        # The firmware that the configurator read before the worker started (`firmware_reading`).
+        firmware = assignment.get('firmware') or {'files': {}}
+        moved = firmware_reading.changed(firmware)
+        if moved:
+            return changed('The firmware that the configurator read changed: ' + moved[0])
+        selected.extend(firmware['files'])
         calls = [e for e in observed if e['name'].startswith('acquire_') and e.get('result',{}).get('available')]
         for call in calls:
             for raw, expected in call.get('artifacts',{}).items():

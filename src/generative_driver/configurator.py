@@ -1062,6 +1062,7 @@ class Controller:
                 saved = {**json.loads(row['spec']), 'device': device}
                 db.execute('UPDATE runs SET spec=? WHERE id=?', (json_text(saved), run_id))
                 db.execute('INSERT OR REPLACE INTO progress VALUES(?,?)', (run_id, json_text(progress)))
+                self.dispatch_record.forget_refusals(run_id, db)
                 self.store.event(run_id, 'device.attached', {
                     'session_id': device['session_id'], 'binding': device['binding'],
                     'previous': {'session_id': held.get('session_id'), 'binding': held.get('binding')}}, db)

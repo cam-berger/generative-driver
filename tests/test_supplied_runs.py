@@ -1217,8 +1217,13 @@ class DeviceTests(ServiceCase):
         device = self.device()
         run = self.stopped_run(**self.supplied(device))
         other = self.device('other')
+        with self.controller.store.db() as db:
+            db.execute("INSERT INTO refused_requests VALUES(?,'acquire',0,'a write')", (run['run_id'],))
         status = self.attach(run, other.descriptor)
         self.assertEqual((status['ok'], status['status']), (True, 'blocked'))
+        with self.controller.store.db() as db:
+            refused = db.execute('SELECT request FROM refused_requests').fetchall()
+        self.assertEqual(refused, [], 'the other device refused nothing')
         progress = self.controller.call('result', run)['progress']
         self.assertEqual(progress['device'], {'session_id': other.session_id, 'binding': other.binding, 'receipts': []})
         [attached] = [event['data'] for event in self.controller.call('events', run)['events']

@@ -243,15 +243,16 @@ class WriteCheck:
     reads them again when the device refused it. `reason` says why no reading can show it, as soon as that is known, and
     is None until then. `report` is None unless the device refused the request, and then either
 
-    - `{settled: True, readings}`: every state reads as before, and carrying the request out would have changed one
-      of them. Each reading is `{observation, before, after}`; or
+    - `{settled: True, readings}`: every state reads as before. Each reading is `{observation, before, after}`.
+      `already_there` is the accepts row whose changes the device showed before the request, if there is one. The
+      states are known then too, but not whether the device refused the request or carried it out; or
     - `{settled: False, reason, readings}`, with what was read before the reason was known, if anything.
       `carried_out` is the accepts row whose changes the device shows now and did not show before, if there is one:
       it did what it said it refused."""
 
     def __init__(self, model, listed, defects, operation, parameters):
         rows, self.reason = _asked(model, listed, defects, operation, parameters)
-        self.report, self._readings = None, []
+        self.report, self._readings, self._there = None, [], []
         self._changes = {row['id']: _changes(row, parameters) for row in rows}
         self._confirms = lambda effect, seen: _confirms(model, operation, parameters, effect, seen)
         for effect in (effect for row in listed.get(operation, ()) for effect in row['effect']):
@@ -259,12 +260,10 @@ class WriteCheck:
                 self._readings.append({'observation': effect['observation']})
 
     def before(self, read):
-        """Read the states with `read(operation, parameters)`. Returns `reason`."""
+        """Read the states with `read(operation, parameters)`, right before each execution of the request. Returns
+        `reason`."""
         self._read(_once(read), 'before')
-        shown = self._shown('before')
-        if shown is not None:
-            self.reason = (f"the device already shows what row '{shown}' changes, so no reading tells a refusal from "
-                           'a request that was carried out')
+        self._there = self._shown('before')
         return self.reason
 
     def after(self, results, read):
@@ -274,16 +273,18 @@ class WriteCheck:
             return None
         sent = [entry for entry in results[-1]['transcript']
                 if entry['operation'] == results[-1]['operation'] and entry['op'] != 'delay']
-        self.reason = self.reason or (_LATER if len(sent) > 1 else 'an earlier sample of the same request was accepted'
-                                      if len(results) > 1 else None)
+        self.reason = self.reason or (_LATER if len(sent) > 1 else None)
         self._read(_once(read), 'after')
-        carried = self._shown('after')
+        # A change may be the late one of a sample before it, which the device accepted.
+        carried = [] if len(results) > 1 else [row for row in self._shown('after') if row not in self._there]
         changed = [f"{_name(seen['observation'])} was {seen['before']!r} and is {seen['after']!r}"
                    for seen in self._readings if 'after' in seen and seen['after'] != seen['before']]
         self.reason = self.reason or ', '.join(changed) or None
         readings = [seen for seen in self._readings if 'before' in seen]
         self.report = {'settled': self.reason is None, **({'reason': self.reason} if self.reason else {}),
-                       **({'readings': readings} if readings else {}), **({'carried_out': carried} if carried else {})}
+                       **({'already_there': self._there[0]} if self._there and not self.reason else {}),
+                       **({'readings': readings} if readings else {}),
+                       **({'carried_out': carried[0]} if carried else {})}
         return self.report
 
     def _read(self, read, moment):
@@ -296,12 +297,11 @@ class WriteCheck:
             seen[moment] = found['value']
 
     def _shown(self, moment):
-        """The first row whose changes all show in the readings of this `moment`, or None, also when a reason is
-        known."""
+        """The rows whose changes all show in the readings of this `moment`; none once a reason is known."""
         shows = lambda effect: any(seen['observation'] == effect['observation']
                                    and self._confirms(effect, seen[moment]) for seen in self._readings)
-        return next((row for row, changes in self._changes.items()
-                     if all(shows(effect) for effect in changes)), None) if self.reason is None else None
+        return [row for row, changes in self._changes.items()
+                if self.reason is None and all(shows(effect) for effect in changes)]
 
 
 def _name(observation):
@@ -358,8 +358,8 @@ def row_call(model, table, operation, parameters, identifier, read, send):
       result shows no answer or an effect could not be read back. Each reading is `{observation, value}` or
       `{observation, error}`; each effect is `{observation, expected, observed, agreed}` or
       `{observation, expected, error}`. When the device refused a write, `rejection` is the report of its
-      `WriteCheck`, and `mark` counts it: `agreed` only when it is settled, and `differed` when the device carried
-      the request out, which no row explains.
+      `WriteCheck`, and `mark` counts it: `agreed` only when the report shows a refusal, so that it is settled and
+      nothing was there already, and `differed` when the device carried the request out, which no row explains.
 
     A condition that is `not_observed` leaves candidate rows: the rows that may have applied instead, as far as the
     device shows. They are the rows before the named one that were passed over as not observed and, when the named
@@ -461,7 +461,7 @@ def row_call(model, table, operation, parameters, identifier, read, send):
         else:
             report['mark'] = 'differed'
     elif (given == row['answer'] and all(effect.get('agreed') is True for effect in effects)
-          and (rejection is None or rejection['settled'])):
+          and (rejection is None or rejection['settled'] and 'already_there' not in rejection)):
         report['mark'] = 'agreed'
     return result, report
 

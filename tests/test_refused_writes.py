@@ -21,7 +21,7 @@ from generative_driver.dispatch_outcome import read
 from generative_driver.emitted_package import request_digest
 from generative_driver.integrity import digest
 from input_path_fixtures import RunCase, sha256
-from interface_runtime.behaviour import behaviour_check
+from interface_runtime.behaviour import behaviour_check, write_check
 from line_device import line_device
 from supplied_device import SuppliedDevice
 from test_behaviour_table import Firmware, LEVEL, MODE, behaviour, command, dimmer, observe, query, row
@@ -73,6 +73,14 @@ class RefusedCase(unittest.TestCase):
         result = self.call(firmware, operation, name, tool=tool, **more)
         self.assertFalse(result['ok'], result)
         return result, read(tool, result).leaves_uncertain
+
+    def assertSettled(self, told, already_there=None):
+        """The refusal leaves nothing uncertain. `already_there` is the row whose changes the device showed before the
+        request, if there is one."""
+        result, uncertain = told
+        report = result['rejection']
+        self.assertEqual((report['settled'], report.get('already_there'), report.get('carried_out'), uncertain),
+                         (True, already_there, None, False), result)
 
     def assertUnsettled(self, told, *words, seen=CHECKED):
         """The refusal leaves its effect uncertain, for a reason that holds `words`, and the device saw `seen`."""
@@ -133,19 +141,38 @@ class CheckTests(RefusedCase):
 
     def test_11_W1_a_value_that_every_accepts_row_rules_out_is_compared_with_what_it_would_have_set(self):
         table = level_rows(LOW, {**OK, 'when': {'input': [{'parameter': 'level', 'operator': 'ge', 'value': 10}]}})
-        result, uncertain = self.refused(Refusing(), table=table)
-        self.assertEqual((result['rejection']['settled'], uncertain), (True, False), result)
+        self.assertSettled(self.refused(Refusing(), table=table))
         result, uncertain = self.refused(Refusing(lambda level: level), table=table)
         self.assertEqual((result['rejection']['carried_out'], uncertain), ('set_level.ok', True), result)
 
-    def test_11_W1_a_row_with_several_effects_settles_while_one_of_them_is_not_there(self):
+    def test_11_W1_a_refusal_of_what_the_device_shows_already_leaves_nothing_uncertain(self):
+        # Refused or carried out, the device holds level 5: the readings cannot tell which, and the next write does not
+        # need to know.
+        for tool in ('interface_execute', 'probe_run'):
+            with self.subTest(tool=tool):
+                result, uncertain = self.refused(Refusing(level=5), tool=tool)
+                self.assertEqual(result['rejection'], {'settled': True, 'already_there': 'set_level.ok', 'readings': [
+                    {'observation': LEVEL, 'before': 5, 'after': 5}]}, result)
+                self.assertEqual((uncertain, self.seen), (False, CHECKED))
+                self.assertIn('predicted', result)
+
+    def test_11_W3_a_refusal_of_what_the_device_showed_already_stays_uncertain_when_something_changed(self):
+        told = self.refused(Refusing(lambda level: 10, level=5))
+        self.assertUnsettled(told, 'read_level.level was 5.0 and is 10.0')
+        self.assertLessEqual(told[0]['rejection'].keys(), {'settled', 'reason', 'readings'})
+        # One row's change was there before. The other's is there now, so the device carried that one out.
+        idle = {'state': [{'observation': MODE, 'operator': 'eq', 'expected': 2}]}
+        stopped = row('set_level.stopped', 'accepts', [['SET DONE']], when=idle, parameters={'level': 5},
+                      effect=[{'observation': MODE, 'becomes': {'value': 0}}])
+        result, uncertain = self.refused(Refusing(lambda level: level), table=level_rows(LOW, stopped, OK))
+        self.assertEqual((result['rejection']['carried_out'], uncertain), ('set_level.ok', True), result)
+
+    def test_11_W1_a_row_is_there_already_only_when_all_that_it_changes_is(self):
         both = [*STORED, {'observation': MODE, 'becomes': {'value': 1}}]
-        result, uncertain = self.refused(Refusing(mode=1, faults=('locked',)), parameters={'level': 40},
-                                         table=level_rows({**OK, 'effect': both}))
-        self.assertEqual((result['rejection']['settled'], uncertain), (True, False), result)
+        self.assertSettled(self.refused(Refusing(mode=1, faults=('locked',)), parameters={'level': 40},
+                                        table=level_rows({**OK, 'effect': both})))
         # The row states the mode for level 40. Of level 5 it says only that the level becomes 5, which is there.
-        self.assertUnsettled(self.refused(Refusing(level=5), table=level_rows({**OK, 'effect': both})),
-                             "'set_level.ok'", seen=[b'ID', b'LEVEL?', b'ID', b'MODE?', b'ID', b'SET 5'])
+        self.assertSettled(self.refused(Refusing(level=5), table=level_rows({**OK, 'effect': both})), 'set_level.ok')
 
     def test_11_W1_a_row_for_another_argument_says_nothing_of_the_call(self):
         table = level_rows(row('set_level.dark', 'accepts', [['SET DONE']], when=only(20), parameters={'level': 20},
@@ -153,10 +180,8 @@ class CheckTests(RefusedCase):
                            row('set_level.bright', 'accepts', [['SET DONE']], when=only(90), parameters={'level': 90},
                                effect=[{'observation': LEVEL, 'becomes': {'value': 90}}]))
         locked = lambda: Refusing(faults=('locked',))
-        result, uncertain = self.refused(locked(), table=table, parameters={'level': 90})
-        self.assertEqual((result['rejection']['settled'], uncertain), (True, False), result)
-        self.assertUnsettled(self.refused(locked(), table=table, parameters={'level': 20}), "'set_level.dark'",
-                             seen=[b'ID', b'LEVEL?', b'ID', b'SET 20'])
+        self.assertSettled(self.refused(locked(), table=table, parameters={'level': 90}))
+        self.assertSettled(self.refused(locked(), table=table, parameters={'level': 20}), 'set_level.dark')
         self.assertUnsettled(self.refused(locked(), table=table, parameters={'level': 50}), 'no accepts row',
                              seen=[b'ID', b'SET 50'])
 
@@ -201,12 +226,6 @@ class CheckTests(RefusedCase):
         self.assertUnsettled(told, 'read_mode.mode was 0.0 and is 1.0', seen=[*both, b'ID', b'SET 5', *both])
         self.assertNotIn('carried_out', told[0]['rejection'])
 
-    def test_11_W3_a_refused_write_that_would_have_changed_nothing_stays_uncertain(self):
-        told = self.refused(Refusing(level=5))
-        self.assertUnsettled(told, "'set_level.ok'", seen=[b'ID', b'LEVEL?', b'ID', b'SET 5'])
-        self.assertNotIn('carried_out', told[0]['rejection'])
-        self.assertIn('predicted', told[0])
-
     def test_11_W3_a_change_that_cannot_be_read_leaves_the_write_uncertain(self):
         self.assertUnsettled(self.refused(Refusing(faults=('level query fails',))), 'read_level.level', 'be read',
                              seen=[b'ID', b'LEVEL?', b'ID', b'SET 5'])
@@ -245,8 +264,7 @@ class CheckTests(RefusedCase):
                       {'text': '\n'}]
         table = level_rows({**OK, 'replies': {'steps': [['SET DONE']], 'parameters': {'output': 0, 'level': 40}}})
         locked = lambda: Refusing(faults=('locked',))
-        about = self.refused(locked(), model=model, table=table, parameters={'output': 0, 'level': 5})
-        self.assertEqual((about[0]['rejection']['settled'], about[1]), (True, False), about[0])
+        self.assertSettled(self.refused(locked(), model=model, table=table, parameters={'output': 0, 'level': 5}))
         self.assertUnsettled(self.refused(locked(), model=model, table=table, parameters={'output': 1, 'level': 5}),
                              'these arguments', seen=[b'ID', b'SET 51'])
 
@@ -277,16 +295,50 @@ class CheckTests(RefusedCase):
                 self.assertNotIn('rejection', result)
                 self.assertEqual(self.seen, seen)
 
-    def test_11_a_probe_of_several_samples_is_checked_when_its_first_is_refused(self):
-        result, uncertain = self.refused(Refusing(), tool='probe_run', n=3)
-        self.assertEqual((result['rejection']['settled'], uncertain, self.seen), (True, False, CHECKED), result)
+    def test_11_W1_each_sample_of_a_probe_is_read_before_it(self):
+        self.assertSettled(self.refused(Refusing(), tool='probe_run', n=3))
+        self.assertEqual(self.seen, CHECKED)
 
         class Once(Refusing):
+            """It takes level 40 once. `slow` names what it stores late: only when a level is refused."""
+            def __init__(self, slow=False):
+                super().__init__()
+                self.slow, self.asked = slow, 0
+
             def get(self, line):
-                self.faults = ('answers while running', *(('locked',) if self.level == 40 else ()))
-                return super().get(line)
-        self.assertUnsettled(self.refused(Once(), tool='probe_run', n=3, parameters={'level': 40}), 'earlier sample',
-                             seen=[b'ID', b'LEVEL?', b'ID', b'SET 40', b'ID', b'SET 40'])
+                if line != b'SET 40':
+                    return super().get(line)
+                self.asked += 1
+                self.level = 40 if not self.slow or self.asked > 1 else self.level
+                return b'SET DONE\n' if self.asked == 1 else b'SET FAIL\n'
+        sample = [b'ID', b'LEVEL?', b'ID', b'SET 40']
+        told = self.refused(Once(), tool='probe_run', n=3, parameters={'level': 40})
+        self.assertSettled(told, 'set_level.ok')
+        self.assertEqual(self.seen, [*sample, *sample, b'ID', b'LEVEL?'])
+        self.assertEqual([seen['before'] for seen in told[0]['rejection']['readings']], [40])
+        self.assertEqual([result['ok'] for result in told[0]['results']], [True, False])
+        # What the accepted sample did late is not what the refused one did.
+        told = self.refused(Once(slow=True), tool='probe_run', n=3, parameters={'level': 40})
+        self.assertUnsettled(told, 'read_level.level was 20.0 and is 40.0', seen=[*sample, *sample, b'ID', b'LEVEL?'])
+        self.assertNotIn('carried_out', told[0]['rejection'])
+
+    def test_11_the_record_of_a_probe_holds_its_samples_alone(self):
+        from interface_runtime import evidence, transports
+        for channel, grants in ((dimmer()['channel'], ['write']),
+                                ({'type': 'uart', 'baudrate': 115200, 'resets_on_open': True}, ['write', 'reset'])):
+            model, asked, seen = {**dimmer(), 'channel': channel}, ('set_level', {'level': 40}), []
+            opened = lambda channel, binding: transports._Stream(
+                socket.create_connection((binding['host'], binding['port']), timeout=5), 'tcp')
+            with self.subTest(channel=channel['type']), line_device(Refusing(), seen) as binding, \
+                    patch.object(transports, 'open_transport', opened), \
+                    patch.object(evidence, 'open_transport', opened):
+                live = evidence.run_samples(model, *asked, n=2, binding=binding, allow_effects=grants,
+                                            check=write_check(model, behaviour(), *asked))
+                self.assertEqual((live['ok'], seen), (True, [b'ID', b'LEVEL?', b'ID', b'SET 40'] * 2), live)
+                self.assertEqual([bytes.fromhex(sent['tx_hex']) for sent in live['transactions']],
+                                 [b'ID\n', b'SET 40\n'] * 2)
+                replay = {'schema': 'interface-replay/1', 'transactions': live['transactions']}
+                self.assertTrue(evidence.run_samples(model, *asked, n=2, allow_effects=grants, replay=replay)['ok'])
 
 
 class Holding(Firmware):
@@ -355,15 +407,12 @@ class FormTests(RefusedCase):
         for form, model, table, parameters, same, other, shows in self.forms():
             about = {'operation': 'hold', 'model': model, 'table': table, 'parameters': parameters}
             with self.subTest(form=form, device='holds it already'):
-                result, uncertain = self.refused(Holding(same, shows, stores=False), **about)
-                self.assertTrue(uncertain, result)
-                self.assertIn("already shows what row 'hold.ok' changes", result['rejection']['reason'])
+                self.assertSettled(self.refused(Holding(same, shows, stores=False), **about), 'hold.ok')
             with self.subTest(form=form, device='refuses it and sets it'):
                 result, uncertain = self.refused(Holding(other, shows), **about)
                 self.assertEqual((result['rejection'].get('carried_out'), uncertain), ('hold.ok', True), result)
             with self.subTest(form=form, device='refuses it'):
-                result, uncertain = self.refused(Holding(other, shows, stores=False), **about)
-                self.assertEqual((result['rejection']['settled'], uncertain), (True, False), result)
+                self.assertSettled(self.refused(Holding(other, shows, stores=False), **about))
             with self.subTest(form=form, device='accepts it'):
                 result = self.call(Holding(other, shows, says=b'DONE'), 'hold', 'hold.ok', model=model, table=table,
                                    parameters=parameters)
@@ -375,10 +424,9 @@ class FormTests(RefusedCase):
                 ({'type': 'integer', 'minimum': 0, 'maximum': 2 ** 31}, None, b'2000000001', 2000000002),
                 (text, {'kind': 'kv_text', 'key': 'HELD='}, b'ABCD', 'abcd')):
             with self.subTest(requested=requested):
-                result, uncertain = self.refused(Holding(before, stores=False), operation='hold',
-                                                 model=holding(value, output), table=held(value.get('enum', [5])[-1]),
-                                                 parameters={'value': requested})
-                self.assertEqual((result['rejection']['settled'], uncertain), (True, False), result)
+                self.assertSettled(self.refused(
+                    Holding(before, stores=False), operation='hold', model=holding(value, output),
+                    table=held(value.get('enum', [5])[-1]), parameters={'value': requested}))
 
     def test_11_W3_a_number_against_a_text_says_nothing(self):
         text = {'type': 'string', 'enum': ['high', 'low']}
@@ -408,6 +456,18 @@ class NamedRowTests(RefusedCase):
                 self.assertEqual((result['rejection']['settled'], uncertain), (settled, not settled), result)
                 self.assertEqual(self.seen, [b'ID', b'MODE?', *CHECKED])
 
+    def test_11_W1_a_refusal_row_is_not_marked_when_what_the_request_changes_is_there_already(self):
+        # The model reads a refusal. Had it misread an acceptance, the readings would be the same.
+        told = self.refused(Refusing(level=5), 'set_level.low')
+        self.assertSettled(told, 'set_level.ok')
+        self.assertEqual(self.seen, [b'ID', b'MODE?', *CHECKED])
+        report = told[0]['row']
+        self.assertEqual((report['condition'], report['answer'], report['mark']), ('met', 'rejects', None), report)
+        # An accepts row that the device refuses is not what the device does, whatever it showed before.
+        told = self.refused(Refusing(level=40, faults=('locked',)), 'set_level.ok', parameters={'level': 40})
+        self.assertSettled(told, 'set_level.ok')
+        self.assertEqual((told[0]['row']['answer'], told[0]['row']['mark']), ('rejects', 'differed'), told[0])
+
     def test_11_a_refusal_row_of_a_write_that_the_device_accepts_is_marked_differed(self):
         class Lenient(Refusing):
             def get(self, line):
@@ -429,8 +489,6 @@ class NamedRowTests(RefusedCase):
             ('the refusal is of a later exchange', Refusing(), level_rows(later, {
                 **OK, 'replies': {'steps': [['ARM DONE'], ['SET DONE']], 'parameters': {'level': 40}}}), armed, [],
              'later exchange'),
-            ('the level is the requested one already', Refusing(level=5), behaviour(), None, read_first,
-             "'set_level.ok'"),
             ('the level cannot be read', Refusing(faults=('level query fails',)), behaviour(), None, read_first,
              'be read'))
         for why, firmware, table, model, seen, word in cases:
@@ -442,9 +500,9 @@ class NamedRowTests(RefusedCase):
                 self.assertEqual(self.seen, seen)
 
     def test_11_a_refused_accepts_row_is_checked_too(self):
-        result, uncertain = self.refused(Refusing(faults=('locked',)), 'set_level.ok', parameters={'level': 40})
-        self.assertEqual((result['row']['answer'], result['row']['mark']), ('rejects', 'differed'), result)
-        self.assertEqual((result['rejection']['settled'], uncertain), (True, False), result)
+        told = self.refused(Refusing(faults=('locked',)), 'set_level.ok', parameters={'level': 40})
+        self.assertSettled(told)
+        self.assertEqual((told[0]['row']['answer'], told[0]['row']['mark']), ('rejects', 'differed'), told[0])
 
     def test_11_a_refusal_that_was_carried_out_is_explained_by_no_row(self):
         # The row before the named one holds a condition the device cannot show, and it rejects. It says that nothing
@@ -489,10 +547,11 @@ class PackageTests(unittest.TestCase):
         return run_child(package, 'set_level', {'level': 5}, binding, ['write'], **more)['stdout_json']
 
     def test_11_W1_a_generated_call_is_checked_with_the_table_of_its_model(self):
-        for does, settled in ((None, True), (lambda level: level, False)):
-            firmware, seen = Refusing(does), []
-            with self.subTest(settled=settled), line_device(firmware, seen) as binding:
-                package = self.package(str(settled), dimmer(), binding)
+        for number, (does, level, settled) in enumerate(((None, 20, True), (None, 5, True),
+                                                         (lambda level: level, 20, False))):
+            firmware, seen = Refusing(does, level=level), []
+            with self.subTest(level=level, settled=settled), line_device(firmware, seen) as binding:
+                package = self.package(str(number), dimmer(), binding)
                 del seen[:]
                 result = self.ran(package, binding, table=behaviour())
                 self.assertEqual((result['ok'], result['rejection']['settled']), (False, settled), result)
@@ -609,12 +668,41 @@ class RequestTests(unittest.TestCase):
                 self.assertIs(request_digest(*one) == request_digest(*other), same)
 
 
+class Settable(dict):
+    """The replies of a line device with a level, which a line `W` with a number sets and the line `query` shows. It
+    answers `done` to a level that it takes. It answers `ERR` to a level above 50, to the one that it holds already
+    and, unless it holds 10, to level 40."""
+
+    def __init__(self, replies, query, shows, done=b'OK'):
+        super().__init__(replies)
+        self.query, self.shows, self.done, self.level = query, shows, done, 42
+
+    def get(self, line, default=None):
+        if line == self.query:
+            return self.shows % self.level
+        if not line.startswith(b'W'):
+            return super().get(line, default)
+        level = int(line[1:])
+        if level > 50 or level == self.level or (level == 40 and self.level != 10):
+            return b'ERR\n'
+        self.level = level
+        return self.done + b'\n'
+
+
+REFUSED_BEFORE = ('The device refused this request before in this stage and has accepted no other write or actuation '
+                  'since, so it is not sent again; nothing was dispatched')
+
+
 class RefusedInARun:
-    """One scripted run on each path: a write the device refuses in probe, in ground and in fresh reuse."""
+    """One scripted run on each path, on a device with a level: writes that it refuses in probe, in ground and in fresh
+    reuse."""
+    # The levels that each stage asks for, and what comes of each. The last is the first level of the device again.
+    asked = ((99, 'refused'), (42, 'refused'), (40, 'refused'), (40, REFUSED_BEFORE), (10, 'accepted'),
+             (40, 'accepted'), (42, 'accepted'))
 
     def interpret(self, worker, confirms='OK', refusals=('ERR',)):
-        """Write the model and the table of a device whose level `W` sets, up to 50. The model takes the line `confirms`
-        for the acceptance, and a line that starts with one of `refusals` for a refusal."""
+        """Write the model and the table of the device. The model takes the line `confirms` for the acceptance, and a
+        line that starts with one of `refusals` for a refusal."""
         model, table = {**self.model(), 'schema': 'interface-model/9'}, self.table()
         step = supplied._exchange('', 'reply', expect={'prefix_hex': confirms.encode().hex(),
                                                        'reject_line_prefix': list(refusals)})
@@ -625,19 +713,20 @@ class RefusedInARun:
         model['provenance'].append({'item': 'operations.set_level', 'source': 'the supplied firmware'})
         operation, output = self.shown
         table['operations']['set_level'] = {'rows': [
-            row('set_level.high', 'rejects', [['ERR range']], parameters={'level': 99},
+            row('set_level.high', 'rejects', [['ERR']], parameters={'level': 99},
                 when={'input': [{'parameter': 'level', 'operator': 'gt', 'value': 50}]}),
+            row('set_level.held', 'rejects', [['ERR']], parameters={'level': 40},
+                when={'unobservable': 'the level that the device holds'}),
             row('set_level.ok', 'accepts', [[confirms]], parameters={'level': 10},
                 effect=[{'observation': observe(operation, output), 'becomes': {'parameter': 'level'}}])]}
         worker.write('model.json', model)
         worker.write('behaviour.json', table)
 
-    def test_11_W1_W5_and_W6_a_run_goes_on_after_refused_writes_and_sends_none_of_them_again(self):
+    def test_11_W1_W5_and_W6_a_run_goes_on_after_refused_writes(self):
         told = {}
 
         def ask(stage, call):
-            """Send a level the device refuses, one it accepts, and the refused one again."""
-            told[stage] = [call(number, level) for number, level in enumerate((99, 10, 99))]
+            told[stage] = [call(number, level) for number, (level, _) in enumerate(self.asked)]
 
         def model_call(worker):
             folder = self.model_dir(worker)
@@ -660,40 +749,40 @@ class RefusedInARun:
         def probe(worker):
             self.probe(worker)
             ask('probe', model_call(worker))
-        result = self.go({b'W99': b'ERR range\n', b'W10': b'OK\n'}, interpret=self.interpret, probe=probe,
-                         ground=lambda worker: ask('ground', model_call(worker)), reuse=reuse)
+        result = self.go(interpret=self.interpret, probe=probe, ground=lambda worker: ask('ground', model_call(worker)),
+                         reuse=reuse)
+        came = lambda answer: ({True: 'accepted', False: 'refused'}[answer['ok']] if isinstance(answer, dict) else
+                               str(answer))
+        for stage in ('probe', 'ground', 'reuse'):
+            with self.subTest(stage=stage):
+                self.assertEqual([came(answer) for answer in told.get(stage, ())], [comes for _, comes in self.asked])
         self.assertEqual((result['status'], result['uncertain_effect']), ('completed', False), result)
         self.assertEqual([request.stage for request, _ in self.launched],
                          ['acquire', 'interpret', 'probe', 'ground', 'emit', 'reuse'])
-        self.assertEqual([told[stage][0]['rejection']['settled'] for stage in ('probe', 'ground')], [True, True])
-        for stage, (refused, accepted, again) in told.items():
-            with self.subTest(stage=stage):
-                self.assertEqual((refused['ok'], accepted['ok']), (False, True), told[stage])
-                self.assertIn('refused this request', str(again))
-                self.assertIsInstance(again, ValueError)
-        # The device saw the refused request once in each stage, and no stage left it anything to recover.
-        self.assertEqual([line for line in self.lines() if line.startswith(b'W')], [b'W99', b'W10'] * 3)
+        # The device saw every request but the one that it had refused right before, and no stage left it anything to
+        # recover.
+        self.assertEqual([line for line in self.lines() if line.startswith(b'W')],
+                         [b'W99', b'W42', b'W40', b'W10', b'W40', b'W42'] * 3)
         self.assertEqual(self.events('emulator.recovered', 'run.revision'), [])
-        # The fresh worker's tool said that the device refused. How the kit checked it stays in the kit's own record.
-        self.assertNotIn('rejection', told['reuse'][0])
-        [kept] = [event['data']['result']['rejection'] for event in self.events('tool.finished')
-                  if event['data']['stage'] == 'reuse' and event['data']['result'].get('rejection')]
-        self.assertIs(kept['settled'], True)
+        # The kit read that no refusal changed anything, and that the device held level 42 before the request. It told
+        # the fresh worker only that the device refused.
+        checks = [(True, None), (True, 'set_level.ok'), (True, None)]
+        for stage in ('probe', 'ground', 'reuse'):
+            kept = [event['data']['result']['rejection'] for event in self.events('tool.finished')
+                    if event['data']['stage'] == stage and event['data']['result'].get('rejection')]
+            self.assertEqual([(check['settled'], check.get('already_there')) for check in kept], checks, stage)
+        self.assertEqual([answer for answer in told['reuse'] if 'rejection' in str(answer)], [])
 
 
-class StoringGauge(SuppliedDevice):
-    """The gauge with a level that `W` sets. It answers `DONE` when it stored one. A replaced gauge holds its first
-    level again."""
+class SettableGauge(SuppliedDevice):
+    """The gauge, whose level can be set. A replaced gauge holds its first level again."""
 
-    class Replies(dict):
-        def get(self, line, default=None):
-            if not line.startswith(b'W'):
-                return super().get(line, default)
-            self[b'L?'] = b'L:' + line[1:] + b'\n'
-            return b'DONE\n'
+    def __init__(self, directory, done=b'OK', **options):
+        self.done = done
+        super().__init__(directory, **options)
 
     def _new_session(self):
-        self.replies = self.Replies(supplied.GAUGE)
+        self.replies = Settable(supplied.GAUGE, b'L?', b'L:%d\n', self.done)
         super()._new_session()
 
 
@@ -706,9 +795,14 @@ class SuppliedRunTests(RefusedInARun, supplied.ScriptedCase):
     def model_dir(self, worker):
         return worker.task['context']['model_dir']
 
-    def go(self, replies, **workers):
-        self.gauge = self.device(units={'gauge': 'percent'}, values={'gauge': 42}, conditions=supplied.CATALOG,
-                                 replies={**supplied.GAUGE, **replies})
+    def settable(self, done=b'OK'):
+        gauge = SettableGauge(self.root / 'settable', done, units={'gauge': 'percent'}, values={'gauge': 42},
+                              conditions=supplied.CATALOG)
+        self.addCleanup(gauge.close)
+        return gauge
+
+    def go(self, **workers):
+        self.gauge = self.settable()
         return self.run_with({**supplied.WORKERS, **workers},
                              **self.supplied(self.gauge, effects=['read', 'write']))
 
@@ -716,8 +810,7 @@ class SuppliedRunTests(RefusedInARun, supplied.ScriptedCase):
         return self.gauge.lines
 
     def test_11_W3_a_model_that_calls_the_acceptance_a_refusal_goes_back_with_the_readings_that_show_it(self):
-        gauge, defects = StoringGauge(self.root / 'storing', units={}, conditions=supplied.CATALOG), []
-        self.addCleanup(gauge.close)
+        gauge, defects = self.settable(done=b'DONE'), []
 
         def interpret(worker):
             """The first model calls `DONE` a refusal; the repaired one knows it for the confirmation."""
@@ -755,7 +848,7 @@ class OperatorsRunTests(RefusedInARun, RunCase):
     def model_dir(self, worker):
         return str(generic.given_model(worker))
 
-    def go(self, replies, **workers):
+    def go(self, **workers):
         (self.root / 'firmware.bin').write_bytes(generic.FIRMWARE)
         self.seen = []
 
@@ -763,7 +856,7 @@ class OperatorsRunTests(RefusedInARun, RunCase):
             for path in worker.task['inputs']:
                 worker.tool('acquire_firmware_artifact', source_path=path, origin='provided_binary',
                             expected_sha256=sha256(Path(path).read_bytes()))
-        with line_device({b'ID?': b'DEMO-42\n', b'T': b'T:21.5\n', **replies}, self.seen) as binding:
+        with line_device(Settable({b'ID?': b'DEMO-42\n'}, b'T', b'T:%d\n'), self.seen) as binding:
             return self.run_with({'acquire': acquire, 'emit': generic.emit, **workers}, binding=binding,
                                  effects=['read', 'write'], inputs={'firmware.bin': str(self.root / 'firmware.bin')})
 

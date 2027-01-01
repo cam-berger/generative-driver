@@ -160,7 +160,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   (dispatch-outcome, package-format)
 - `device_recovery.py:16` (`_generated`) and `:70` raise on a stored result that is truthy and no object;
   `diagnostic_faults` guards its own call. (dispatch-outcome)
-- `dispatch_outcome.py:148`: `_outcome` imports `interface_runtime.faults` inside the function, so each reading of an
+- `dispatch_outcome.py:149`: `_outcome` imports `interface_runtime.faults` inside the function, so each reading of an
   outcome passes the import statement again. (dispatch-outcome)
 - `integrity.py:33`: the hash of a directory lists its files in the order of `sorted(path.rglob('*'))`, and `pathlib`
   sorts Windows paths with letter case folded. The same files can hash differently on Windows and macOS, for example a
@@ -246,7 +246,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `tests/test_cli.py` (`:51`, `:87`, `:90`, `:107`, `:121`, `:152`, `:167`, `:204`, `:219` and `:228`): ten child
   launches of `python -m generative_driver` get the inherited environment, not that of `tests/package_env.py`.
   (kit-fixes)
-- `tests/test_client_calls.py:250` and `tests/test_supplied_runs.py:1289` wait until `status` leaves `queued` and
+- `tests/test_client_calls.py:250` and `tests/test_supplied_runs.py:1294` wait until `status` leaves `queued` and
   `running` without waiting for `stopping` to be false. A benchmark test once failed on Windows after such a wait.
   Whether the code after each needs the worker stopped was not checked. (untangle)
 - `tests/test_client_surface.py:272`, `tests/test_service_log.py:268` and `tests/test_supplied_runs.py:1091` patch the
@@ -275,7 +275,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   on 2026-12-10, and three `WinError 10054` tracebacks in every hosted Windows run as of 2026-11-19. The tests pass.
   Decide whether the test device or the tests change, then keep the output free of it. (test-noise, untangle,
   dispatch-outcome)
-- `tests/test_dispatch_outcome.py:526`: the tests that a module holds no copy of a rule (01-B1, 01-B3, 01-B4) read
+- `tests/test_dispatch_outcome.py:533`: the tests that a module holds no copy of a rule (01-B1, 01-B3, 01-B4) read
   that module's source, so they check the structure of the code and break when it is rearranged. (dispatch-outcome)
 - `tests/test_distribution.py:3`: `Path` is imported and not used. (untangle)
 - `tests/test_guides.py:33`: `GONE` is a case-sensitive substring check, so `'schema 2'` would match a lowercase

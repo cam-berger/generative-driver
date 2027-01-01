@@ -5,10 +5,11 @@ can be read, a documented part, a device that describes itself, and nothing at a
 walks it and stops at the first rung that yields a description. Every rung it tries is logged with the
 reason it was taken or skipped, so the class is a finding rather than a setting.
 """
-import array, hashlib, json, os, re, shutil, subprocess, tempfile, time, urllib.request, uuid
+import array, hashlib, itertools, json, operator, os, re, shutil, subprocess, tempfile, time, urllib.request, uuid
 from pathlib import Path
 
-from . import core, runner
+from .. import firmware_readout
+from . import core, esp32_flash, firmware_formats, runner
 
 
 def _mkdir(run, *parts):
@@ -29,13 +30,19 @@ def _next_path(folder, stem, suffix="", *, always_number=False):
     return os.path.join(folder, f"{stem}-{n}{suffix}")
 
 
+# The name under which a firmware file that was converted is kept beside its image, by its format.
+_ORIGINALS = {"intel-hex": "original.hex", "s-record": "original.srec", "uf2": "original.uf2"}
+
+
 @core.tool("acquire_firmware_artifact")
 def acquire_firmware_artifact(run_dir, source_path, origin, expected_sha256,
                               source_url=None, reported_version=None, artifact_version=None, **_):
     """Copy a local firmware artifact and record declared provenance without accessing a device.
 
-    Only the neutral image.bin belongs in the blind interpreter's input mapping. Source names, URLs,
-    version reports and the origin declaration remain in the acquisition provenance record.
+    A file in Intel HEX, S-record or UF2 becomes the bytes it places, and the file itself is kept beside them. One
+    that is malformed or cut short is refused, as one with another hash is. Only the neutral image.bin belongs in the
+    blind interpreter's input mapping. Source names, URLs, version reports and the origin declaration remain in the
+    `source` part of the acquisition's record, which the interpreter never gets.
     """
     if origin not in ("public_release", "device_dump", "provided_binary"):
         return {"available": False, "reason": "Declare origin as public_release, device_dump or provided_binary",
@@ -52,6 +59,11 @@ def acquire_firmware_artifact(run_dir, source_path, origin, expected_sha256,
     if not isinstance(expected_sha256, str) or digest != expected_sha256.lower():
         return {"available": False, "reason": "SHA256 mismatch; no artifact was imported",
                 "sha256": digest, "_exit": 1}
+    try:
+        made = (firmware_formats.convert(data, os.path.splitext(source)[1])
+                or {"format": None, "image": data, "regions": [], "record": {}})
+    except firmware_formats.Refused as refused:
+        return {"available": False, "reason": str(refused) + "; no artifact was imported", "sha256": digest, "_exit": 1}
     run = core.resolve_run(run_dir)
     bundle = os.path.join(_mkdir(run, "acquire"), "firmware_artifact")
     try:
@@ -59,50 +71,35 @@ def acquire_firmware_artifact(run_dir, source_path, origin, expected_sha256,
     except FileExistsError:
         return {"available": False, "reason": "A firmware artifact bundle already exists; use a fresh run to preserve its evidence",
                 "_exit": 1}
-    image = os.path.join(bundle, "image.bin")
-    provenance = os.path.join(bundle, "provenance.json")
-    record = {"schema": "firmware-acquisition/1", "origin": origin, "origin_basis": "caller_declaration",
-              "source_path": source, "source_url": source_url, "reported_version": reported_version,
-              "artifact_version": artifact_version, "sha256": digest, "expected_sha256": expected_sha256.lower(),
-              "size": len(data), "flash_performed": False, "bit_identical_to_device": "not_verified"}
-    with open(image, "xb") as file:
-        file.write(data)
-    with open(provenance, "x", encoding="utf-8") as file:
-        json.dump(record, file, indent=2)
-        file.write("\n")
-    artifact = os.path.abspath(image)
-    provenance_path = os.path.abspath(provenance)
+    files = {}
+
+    def keep(name, content):
+        path = os.path.abspath(os.path.join(bundle, name))
+        with open(path, "xb") as file:
+            file.write(content)
+        files[path] = hashlib.sha256(content).hexdigest()
+        return path
+
+    artifact = keep("image.bin", made["image"])
+    if made["format"]:
+        keep(_ORIGINALS[made["format"]], data)
+    provenance = os.path.abspath(os.path.join(bundle, "provenance.json"))
+    files[provenance] = firmware_readout.write(
+        provenance, made["image"], confirmed_by="expected_sha256", regions=made["regions"],
+        source={"reader": "file", "origin": origin, "origin_basis": "caller_declaration", "path": source,
+                "url": source_url, "reported_version": reported_version, "artifact_version": artifact_version,
+                "sha256": digest, "size": len(data), "header": made["record"].get("header")},
+        device={"uf2_family_ids": made["record"].get("family_ids")}, load_address=made.get("load_address"),
+        entry=made.get("entry"), evidence=made.get("evidence"), converted_from=made["format"])
     return {"available": True, "rung": "firmware_artifact", "artifact": artifact,
-            "provenance": provenance_path, "sha256": digest, "size": len(data),
+            "provenance": provenance, "sha256": files[artifact], "size": len(made["image"]),
+            **({"converted_from": made["format"], "load_address": "0x%08x" % made["load_address"],
+                "artifacts": list(files)} if made["format"] else {}),
             "front_end": "interpret-interface", "next_tool": "interpret_run",
-            "inputs_for_interpret": {"image.bin": artifact},
-            "_files": {artifact: digest, provenance_path: core.sha256(provenance)}}
+            "inputs_for_interpret": {"image.bin": artifact}, "_files": files}
 
 
 # ---------------------------------------------------------------- rung 1: a controller we can read
-
-def _carve_app(flash, app):
-    """Write the app partition named by the ESP partition table at 0x8000 of the dump to `app`.
-
-    Only in-range, non-empty type-0 entries count; the factory one (subtype 0) is preferred, else the first. Returns
-    whether an app image was written."""
-    with open(flash, "rb") as fh:
-        data = fh.read()
-    usable = []
-    for i in range(0x8000, len(data) - 31, 32):
-        entry = data[i:i + 32]
-        if entry[:2] != b"\xaa\x50":
-            break
-        offset, size = int.from_bytes(entry[4:8], "little"), int.from_bytes(entry[8:12], "little")
-        if entry[2] == 0 and size > 0 and offset + size <= len(data):
-            usable.append((entry[3], offset, size))
-    if not usable:
-        return False
-    chosen = next((u for u in usable if u[0] == 0), usable[0])
-    with open(app, "wb") as fh:
-        fh.write(data[chosen[1]:chosen[1] + chosen[2]])
-    return True
-
 
 _ESP_MODERN_SUFFIXES = frozenset({
     'S2', 'S2FH2', 'S2FH4', 'S2FNR2', 'S2FN4R2', 'S2R2',
@@ -113,6 +110,14 @@ _ESP_FUSES = {
     'classic': (('FLASH_CRYPT_CNT', 'crypt_cnt'), ('ABS_DONE_0', 'bool'), ('ABS_DONE_1', 'bool')),
     'modern': (('SPI_BOOT_CRYPT_CNT', 'crypt_cnt'), ('SECURE_BOOT_EN', 'bool')),
 }
+
+
+# What esptool 4 and 5 print once their own program, the stub, runs on the chip. It sends a checksum of what it read,
+# and esptool compares it. The loader in the chip's ROM sends none.
+_ESP_STUB_RUNS = re.compile(r'\bstub (?:flasher )?(?:is already )?running', re.IGNORECASE)
+# How long all readings of an ESP32 may take together, in seconds. With the other launches they stay inside the time the
+# configurator gives one tool call.
+ESP32_READ_SECONDS = 480
 
 
 def _esp_chip_name(output):
@@ -210,7 +215,8 @@ def acquire_flash(run_dir, port, chunked=False, strip_app_desc=False, backend=No
 
     Without `allow_reset` the chip is never reset: every call uses no-reset and the dump runs at the
     default baud. With it, calls use default-reset and the chip is returned to its application on every
-    exit after first contact.
+    exit after first contact. A flash that nothing confirmed, neither the chip's checksum nor a second
+    reading, is not kept.
     """
     if backend != "esp32":
         return {"available": False, "reason": "Flash acquisition requires explicit backend='esp32'; "
@@ -262,23 +268,40 @@ def acquire_flash(run_dir, port, chunked=False, strip_app_desc=False, backend=No
         if protection != "unlocked":
             return ({"available": False, "reason": reason, "chip": chip, "mac": mac, "_exit": 1})
         flash = os.path.join(out, "flash.bin")
-        if chunked:
-            rc3, do, de = core.sh([core.VENV_PY, os.path.join(core.BENCH, "tools", "read_flash_chunked.py"),
-                                   port, "8", flash], timeout=1800)
-        else:
-            after = "hard-reset" if allow_reset else "no-reset"
-            rc3, do, de = core.sh([*esptool, "-p", port, "-b", dump_baud, *before, "--after", after,
-                                   "read-flash", "0", "ALL", flash], timeout=1800)
-            if rc3 == 0 and allow_reset:
+        # Without the stub another reading follows. The chip stays in its loader until then, since its application could
+        # write the flash, and `leave` returns it.
+        after = "hard-reset" if allow_reset and _ESP_STUB_RUNS.search(o + e) else "no-reset"
+
+        def read(_, seconds):
+            if chunked:
+                command = [core.VENV_PY, os.path.join(core.BENCH, "tools", "read_flash_chunked.py"), port, "8", flash]
+            else:
+                command = [*esptool, "-p", port, "-b", dump_baud, *before, "--after", after, "read-flash", "0", "ALL",
+                           flash]
+            try:
+                rc, o, e = core.sh(command, timeout=seconds)
+            except subprocess.TimeoutExpired:
+                return {"cause": "the read launch took longer than the %d seconds left" % seconds}, False
+            if rc == 0 and "hard-reset" in command:
                 returned.append(True)
-        if rc3 != 0 or not os.path.exists(flash):
-            return ({"available": False, "reason": "dump failed", "stderr": de[-300:], "_exit": 1})
+            return {"stderr": e[-300:]} if rc != 0 else {}, bool(_ESP_STUB_RUNS.search(o + e))
+
+        dump, confirmed_by, failure = _confirmed(read, flash, ESP32_READ_SECONDS)
+        if failure:
+            if os.path.exists(flash):
+                os.remove(flash)
+            return ({"available": False, **failure, "_exit": 1})
         app = os.path.join(out, "app.bin")
         elf = os.path.join(out, "app.elf")
         retained = {"raw_flash": os.path.abspath(flash), "_files": {os.path.abspath(flash): core.sha256(flash)}}
-        if not _carve_app(flash, app):
-            return ({"available": False, "reason": "Flash dump was retained, but its partition table names no app "
-                          "partition to carve", "_exit": 1, **retained})
+        applications = esp32_flash.applications(dump)
+        started = next((found for found in applications if found["starts"]), None)
+        if started is None or started["sha256"] is None:
+            reason = "it shows no application that the bootloader starts" if started is None else \
+                "%s, the application that starts, lies beyond its end" % started["name"]
+            return ({"available": False, "reason": "Flash dump was retained, but " + reason, "_exit": 1, **retained})
+        with open(app, "wb") as fh:
+            fh.write(dump[started["offset"]:started["offset"] + started["size"]])
         args = [core.VENV_PY, os.path.join(core.BENCH, "tools", "esp_image_to_elf.py"), app, elf]
         if strip_app_desc:
             args.append("--strip-app-desc")
@@ -289,9 +312,20 @@ def acquire_flash(run_dir, port, chunked=False, strip_app_desc=False, backend=No
                           "stderr": ce[-300:], "_exit": 1, **retained})
         handoff = os.path.join(out, "interpret-input" + os.path.splitext(chosen)[1])
         shutil.copyfile(chosen, handoff)
-        paths = [os.path.abspath(p) for p in (flash, app, elf, efuse, handoff) if os.path.exists(p)]
-        made = {"available": True, "rung": "flash", "chip": chip, "mac": mac, **_esp_image_identity(app, elf if chosen is elf else None),
-                "artifact": os.path.abspath(handoff), "artifacts": paths,
+        identity = _esp_image_identity(app, elf if chosen is elf else None)
+        record = os.path.join(out, "provenance.json")
+        with open(handoff, "rb") as fh:
+            firmware_readout.write(
+                record, fh.read(), regions=[(0, dump)], programs=applications,
+                source={"reader": "esptool", "origin": "device_dump", "origin_basis": "serial_loader_read", "mac": mac,
+                        "reset_granted": bool(allow_reset)},
+                confirmed_by=confirmed_by,
+                device={"name": chip.removeprefix("Chip is "), "protection": "off"}, processor=identity["arch"],
+                converted_from="esp32-application" if chosen is elf else None)
+        paths = [os.path.abspath(p) for p in (flash, app, elf, efuse, handoff, record) if os.path.exists(p)]
+        made = {"available": True, "rung": "flash", "chip": chip, "mac": mac, **identity,
+                "artifact": os.path.abspath(handoff), "artifacts": paths, "provenance": os.path.abspath(record),
+                "application": {key: started[key] for key in ("name", "offset", "size", "evidence")},
                 "interpret_input": os.path.abspath(handoff), "_files": {p: core.sha256(p) for p in paths}}
         if chosen is not elf:
             # The carved image is handed on as it is; say so, with the converter's own reason.
@@ -309,13 +343,48 @@ def acquire_flash(run_dir, port, chunked=False, strip_app_desc=False, backend=No
     return result
 
 
+# The readings after which a flash counts as unsettled: two, and three more.
+_READINGS = 5
+
+
+def _confirmed(read, flash, seconds, start=0):
+    """The bytes of a flash, what confirmed them, and None; or None twice, and the entries of a tool's result that say
+    why there are none.
+
+    `read(number, seconds)` makes one reading into the file `flash`, in `seconds` at most. It returns such entries when
+    the reading failed, otherwise {}, and whether the device computed a checksum that the reading was compared with.
+    Without that checksum the flash is read until two readings in a row agree. All readings share `seconds`, and none is
+    begun for which less is left than the last one took. `start` is the address of the first byte."""
+    ends, took, last = time.monotonic() + seconds, 0, [None, None]
+    for number in range(1, _READINGS + 1):
+        if os.path.lexists(flash):
+            os.remove(flash)  # What an earlier call or the last reading left behind is not this reading.
+        began = time.monotonic()
+        if ends - began < took:
+            return None, None, {'reason': 'dump failed', 'cause': 'no time is left for reading %d, and no two in a row '
+                                'agree yet' % number}
+        failure, checked = read(number, ends - began)
+        took = time.monotonic() - began
+        if failure or not os.path.isfile(flash):
+            return None, None, {'reason': 'dump failed', **(failure or {'cause': 'the read launch left no file'})}
+        with open(flash, 'rb') as stream:
+            last = [last[1], stream.read()]
+        if checked or last[0] == last[1]:
+            return last[1], 'device_checksum' if checked else 'second_reading', None
+    # A 1 for each byte that the last two readings differ in, also where one of them is shorter.
+    differ = bytes(itertools.starmap(operator.ne, itertools.zip_longest(*last)))
+    return None, None, {'reason': 'no two readings in a row agree', 'readings': number,
+                        'differing_bytes': differ.count(1), 'first_difference': '0x%08x' % (start + differ.index(1)),
+                        'last_difference': '0x%08x' % (start + differ.rindex(1))}
+
+
 # Where an STM32's main flash begins: the one address this tool reads from.
-_STM32_FLASH_START = '0x08000000'
-# How long each launch of the program may run, in seconds: the one that shows the option bytes, the one that reads,
-# and the one that returns the chip to its application. Together they stay inside the time the configurator gives
+_STM32_FLASH_START = 0x08000000
+# How long the program may run, in seconds: in the launch that shows the option bytes, in all readings together, and
+# in the launch that returns the chip to its application. Together they stay inside the time the configurator gives
 # one tool call.
 STM32_IDENTIFY_SECONDS = 60
-STM32_READ_SECONDS = 300
+STM32_READ_SECONDS = 450
 STM32_RETURN_SECONDS = 30
 _ESCAPE_SEQUENCE = re.compile(r'\x1b(?:\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])')
 
@@ -360,12 +429,13 @@ def acquire_stm32_flash(run_dir, program, probe_serial_number=None, allow_reset=
     `STM32_Programmer_CLI`, and name the image `acquire/interpret-input.bin`. The tool only reads: no launch writes,
     erases or changes an option byte, so a read-protected chip is left as it is and not read.
 
-    Without `allow_reset` both launches connect without a halt or a reset. With it they reset the chip to connect and
-    the read ends with a reset; a call that ends without an image after a launch that started, also one an exception
-    ends, then makes one more launch to let the chip run again, and `returned_to_application` says whether that
-    launch exited 0. Such a call leaves no image, no read file and no provenance record. The size read is `size_kb`,
-    else the one the program reports. Each launch's text is kept under `acquire/stm32/`, also when no image is made
-    (Feature 01 of the stm32-acquire Run).
+    The flash is read until two readings in a row agree, and only what they agree on becomes an image. Without
+    `allow_reset` every launch connects without a halt or a reset. With it every launch resets and halts the chip to
+    connect, and one more launch after the last lets it run again: a chip that ran between two readings could write
+    its flash and make them differ. `returned_to_application` says whether that launch exited 0. It is made after any
+    launch that started, also in a call that an exception ends. A call without an image leaves no read file and no
+    provenance record. The size read is `size_kb`, else the one the program reports. Each launch's text is kept under
+    `acquire/stm32/`, also when no image is made (Feature 01 of the stm32-acquire Run, `firmware-acquisition`).
     """
     def unavailable(reason, code=1, **more):
         return {'available': False, 'reason': reason, '_exit': code, **more}
@@ -412,39 +482,47 @@ def acquire_stm32_flash(run_dir, program, probe_serial_number=None, allow_reset=
             int(reported[1]) * (1024 if reported[2] in 'Kk' else 1048576) if reported else 0
         if not size:
             return unavailable('The program did not report the flash size; pass size_kb')
-        if os.path.lexists(flash):
-            os.remove(flash)  # What an earlier call left behind is not this call's read.
-        code, _ = launch([*connect, '--upload', _STM32_FLASH_START, str(size), flash,
-                          *(['-rst'] if allow_reset else [])], STM32_READ_SECONDS, 'read.txt')
-        cause = ('the read launch exited nonzero' if code != 0 else
-                 'the read launch left no file' if not os.path.isfile(flash) else
-                 'the file is not the size asked for' if os.path.getsize(flash) != size else None)
-        if cause:
-            return unavailable('dump failed', cause=cause)
-        with open(flash, 'rb') as stream:
-            data = stream.read()
+        data, failure = settled(size)
+        if failure:
+            return failure
+        readings = len(launched) - 1  # all launches so far but the one that identified the chip
         if data.count(data[:1]) == len(data):
             return unavailable('the dump is blank')
         image = os.path.join(out, 'interpret-input.bin')
         digest = hashlib.sha256(data).hexdigest()
-        protection = 'level 0' if protection else 'unknown'
-        with open(provenance, 'w', encoding='utf-8') as stream:
-            json.dump({'schema': 'firmware-readout/1', 'origin': 'device_dump', 'origin_basis': 'debug_probe_read',
-                       'program': os.path.basename(program[0]), 'probe': 'stlink',
-                       'probe_serial_number': probe_serial_number, 'connection': connection,
-                       'reset_granted': bool(allow_reset), 'start_address': _STM32_FLASH_START, 'size': size,
-                       'sha256': digest, 'device_name': chip, 'readout_protection': protection,
-                       'flash_performed': False, 'bit_identical_to_device': 'not_verified'}, stream, indent=2)
-            stream.write('\n')
+        recorded = firmware_readout.write(
+            provenance, data, regions=[(_STM32_FLASH_START, data)], confirmed_by='second_reading',
+            source={'reader': 'stm32-programmer', 'origin': 'device_dump', 'origin_basis': 'debug_probe_read',
+                    'program': os.path.basename(program[0]), 'probe': 'stlink',
+                    'probe_serial_number': probe_serial_number, 'connection': connection,
+                    'reset_granted': bool(allow_reset), 'readings': readings},
+            device={'name': chip, 'protection': 'off' if protection else None},
+            load_address=_STM32_FLASH_START, processor='cortex-m')
         made = {'available': True, 'rung': 'flash', 'chip': chip, 'artifact': image, 'interpret_input': image,
                 'artifacts': [image, *texts, provenance], 'provenance': provenance, 'sha256': digest, 'size': size,
-                'connection': connection, 'readout_protection': protection, 'front_end': 'interpret-interface',
+                'readings': readings, 'connection': connection,
+                'readout_protection': 'level 0' if protection else 'unknown', 'front_end': 'interpret-interface',
                 'inputs_for_interpret': {'image.bin': image},
-                **({'returned_to_application': True} if allow_reset else {}),
-                '_files': {image: digest, **texts, provenance: core.sha256(provenance)}}
+                '_files': {image: digest, **texts, provenance: recorded}}
         # The move is the last step that can fail: a call that fails anywhere leaves no image.
         os.replace(flash, image)
         return made
+
+    def settled(size):
+        """The `size` bytes that two readings in a row agree on, and None; or None, and the result of a call that did
+        not get them."""
+        def reading(number, seconds):
+            code, _ = launch([*connect, '--upload', '0x%08x' % _STM32_FLASH_START, str(size), flash], seconds,
+                             'read.txt' if number == 1 else 'read-%d.txt' % number)
+            cause = ('the read launch exited nonzero' if code != 0 else 'the file is not the size asked for'
+                     if os.path.isfile(flash) and os.path.getsize(flash) != size else None)
+            return {'cause': cause} if cause else {}, False
+
+        data, _, failure = _confirmed(reading, flash, STM32_READ_SECONDS, _STM32_FLASH_START)
+        if failure and 'differing_bytes' in failure and not allow_reset:
+            failure['cause'] = ('the application runs while its flash is read and may be writing it; the reset grant '
+                                'halts it, and a smaller size_kb leaves the end of the flash out')
+        return data, unavailable(**failure) if failure else None
 
     def returned():
         """Whether one more launch let the chip run again. A launch that could not be made did not."""
@@ -458,10 +536,10 @@ def acquire_stm32_flash(run_dir, program, probe_serial_number=None, allow_reset=
     except Exception as error:
         # Whatever ends the read, the call ends as a failed one does: the chip is let run again and nothing is left.
         result = unavailable('the read could not be finished', cause=type(error).__name__ + ': ' + str(error))
+    if allow_reset and launched:
+        # Each launch reset and halted the chip to connect: let it run again.
+        result['returned_to_application'] = returned()
     if not result['available']:
-        if allow_reset and launched:
-            # The chip was reset and halted to connect, and no read ended with a reset: let it run again.
-            result['returned_to_application'] = returned()
         for left in (flash, provenance):
             try:
                 os.remove(left)

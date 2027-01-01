@@ -46,6 +46,24 @@ class StagePreparationTests(unittest.TestCase):
             self.assertEqual([(c['name'], c['passed']) for c in accepted['checks']], [('imported_firmware_hash', True)])
             self.assertIn(str(Path(result['artifact']).resolve()), [str(Path(a).resolve()) for a in accepted['artifacts']])
 
+    def test_01_A5_a_supplied_file_that_the_import_converted_counts_as_imported(self):
+        from generative_driver.toolkit import call_tool
+        from test_firmware_formats import hex_line
+        content = (hex_line(0, 0, b'\x01\x02') + '\n' + hex_line(0, 1, b'')).encode()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / 'pump.hex').write_bytes(content)
+            firmware = {'path': str(root / 'pump.hex'), 'sha256': hashlib.sha256(content).hexdigest()}
+            context = stages.prepare_stage('acquire', root / 'run', root / 'worker', firmware=firmware,
+                                           mission=MISSION)['context']
+            result = call_tool('acquire_firmware_artifact', {'run_dir': str(root / 'worker'), **context})
+            self.assertEqual(result['converted_from'], 'intel-hex')
+            accepted = stages.observe_stage('acquire', root / 'run', root / 'worker', {'status': 'completed'},
+                                            firmware=firmware, mission=MISSION)
+            self.assertEqual([(c['name'], c['passed']) for c in accepted['checks']], [('imported_firmware_hash', True)])
+            # What is handed on is the file that was supplied, and the record of its import.
+            self.assertEqual([Path(path).name for path in accepted['artifacts']], ['original.hex', 'provenance.json'])
+
     def test_interpret_receives_neutral_sealed_inputs_without_evaluator_answers(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

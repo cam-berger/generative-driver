@@ -71,9 +71,10 @@ Declare the probe in the run's binding, alone or beside the device's serial, USB
 {"binding": {"debug_probe": {"kind": "stlink", "serial_number": "..."}}}
 ```
 
-Give `serial_number` when more than one probe is attached; otherwise leave it out. The acquire worker then has `acquire_stm32_flash`. It reads from `0x08000000` the flash size the program reports and hands the image to interpretation. It only reads: it never writes or erases.
+Give `serial_number` when more than one probe is attached; otherwise leave it out. The acquire worker then has `acquire_stm32_flash`. It reads from `0x08000000` the flash size the program reports, repeats the read until two in a row agree, five times at most, and hands the image to interpretation with its load address. Without two that agree there is no image. It only reads: it never writes or erases.
 
-- Without the `reset` grant the tool neither resets nor halts the chip. With it the chip is reset to connect and again after the read.
+- Without the `reset` grant the tool neither resets nor halts the chip. With it the chip is reset to connect and stays halted for the whole read. One more launch is to start it again, and `returned_to_application` in the result says whether it did. If that is false, reset the chip.
+- Reads that never agree have a cause to find. Without the `reset` grant the application runs on and may write its flash during the read, so grant `reset`. With the grant, check the wiring.
 - A read that the configurator stops under the `reset` grant (a cancel, a shutdown, a spent budget or the limit of a tool call) can leave the chip halted until it is reset.
 - One run with a declared probe runs at a time. A second is refused until the first has ended.
 - A read-protected chip is not read. The run goes on without an image.

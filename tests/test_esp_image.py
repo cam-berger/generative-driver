@@ -1,6 +1,9 @@
 """An ESP app image is converted for the chip it was built for; synthetic images, no esptool and no Ghidra."""
+import functools
+import hashlib
 import importlib.util
 import json
+import operator
 import struct
 import tempfile
 import unittest
@@ -19,13 +22,18 @@ def converter():
     return module
 
 
-def app_image(chip_id, segments, entry=0x40080000):
-    """A minimal ESP-IDF app image: the 24-byte header naming `chip_id`, then each (load address, bytes)."""
+def app_image(chip_id, segments, entry=0x40080000, digest=True):
+    """A minimal ESP-IDF app image: the 24-byte header naming `chip_id`, each (load address, bytes), and the checksum at
+    the end of a block of 16 bytes. With `digest` its SHA-256 follows, and the header says so."""
     header = bytearray(24)
     struct.pack_into("<BBBBI", header, 0, 0xE9, len(segments), 2, 0x20, entry)
     struct.pack_into("<H", header, 12, chip_id)
+    header[23] = digest
     body = b"".join(struct.pack("<II", load, len(data)) + data for load, data in segments)
-    return bytes(header) + body
+    checksum = functools.reduce(operator.xor, b"".join(data for _, data in segments), 0xEF)
+    image = bytes(header) + body
+    image += bytes(15 - len(image) % 16) + bytes([checksum])
+    return image + hashlib.sha256(image).digest() if digest else image
 
 
 def converted(image):

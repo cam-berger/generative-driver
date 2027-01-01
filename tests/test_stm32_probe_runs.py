@@ -11,6 +11,7 @@ so that the tool runs in a process the configurator can stop. Temporary homes on
 program of ST's. Nothing here is physical evidence.
 """
 import contextlib
+import json
 import os
 import sys
 import unittest
@@ -482,15 +483,16 @@ class GatewayTests(ProbeCase):
             'a named probe and no reset grant': (
                 {**STLINK, 'serial_number': SERIAL_NUMBER}, {}, {},
                 [[*hotplug, 'sn=' + SERIAL_NUMBER, '-ob', 'displ'],
-                 [*hotplug, 'sn=' + SERIAL_NUMBER, '--upload', '0x08000000', '65536', 'flash.bin']],
+                 *[[*hotplug, 'sn=' + SERIAL_NUMBER, '--upload', '0x08000000', '65536', 'flash.bin']] * 2],
                 {'connection': 'hotplug', 'size': 65536, 'returned_to_application': None}),
             'an unnamed probe, the reset grant and a size': (
                 STLINK, {'effects': ['read', 'reset']}, {'size_kb': 16},
-                [[*normal, '-ob', 'displ'], [*normal, '--upload', '0x08000000', '16384', 'flash.bin', '-rst']],
+                [[*normal, '-ob', 'displ'], *[[*normal, '--upload', '0x08000000', '16384', 'flash.bin']] * 2,
+                 [*hotplug, '-rst']],
                 {'connection': 'normal', 'size': 16384, 'returned_to_application': True}),
             'a grant that is not the reset grant': (
                 STLINK, {'effects': ['read', 'write']}, {},
-                [[*hotplug, '-ob', 'displ'], [*hotplug, '--upload', '0x08000000', '65536', 'flash.bin']],
+                [[*hotplug, '-ob', 'displ'], *[[*hotplug, '--upload', '0x08000000', '65536', 'flash.bin']] * 2],
                 {'connection': 'hotplug', 'size': 65536, 'returned_to_application': None}),
         }
         for label, (probe, params, sent, expected, result) in cases.items():
@@ -562,7 +564,8 @@ class ProgramKeptTests(ProbeCase):
         self.configure()
         self.run_with({'acquire': reconfigure_then_read}, binding={'debug_probe': STLINK})
         self.assertIs(seen['first'].get('available'), True, seen['first'])
-        self.assertEqual([launch['kind'] for launch in stand_in.launches(self.state)], ['identify', 'read'])
+        launches = [launch['kind'] for launch in stand_in.launches(self.state)]
+        self.assertEqual(launches, ['identify', 'read', 'read'])
         self.assertFalse(mark.exists())
         # The configuration did change: a run started after it launches the other program.
         self.configure([sys.executable, str(other)])
@@ -570,7 +573,7 @@ class ProgramKeptTests(ProbeCase):
         self.assertEqual((seen['second'].get('available'), seen['second'].get('reason')),
                          (False, 'no controller answered through the debug probe'))
         self.assertTrue(mark.exists())
-        self.assertEqual(len(stand_in.launches(self.state)), 2)
+        self.assertEqual(len(stand_in.launches(self.state)), len(launches))
 
 
 class WholeRunTests(ProbeCase):
@@ -594,11 +597,12 @@ class WholeRunTests(ProbeCase):
         image = stand_in.image(65536)
         sha256 = hashlib.sha256(image).hexdigest()
         self.assertIs(seen['read'].get('available'), True, seen['read'])
-        # The gateway hashed the four files when the tool returned. The handoff carries its own copy of each, named
+        # The gateway hashed the files when the tool returned. The handoff carries its own copy of each, named
         # with its place before the file's name, with that hash.
         [finished] = [event['data'] for event in self.events('tool.finished') if event['data']['name'] == TOOL]
         observed = {Path(path).name: digest for path, digest in finished['artifacts'].items()}
-        self.assertEqual(sorted(observed), ['identify.txt', 'interpret-input.bin', 'provenance.json', 'read.txt'])
+        self.assertEqual(sorted(observed), ['identify.txt', 'interpret-input.bin', 'provenance.json', 'read-2.txt',
+                                            'read.txt'])
         self.assertEqual(observed['interpret-input.bin'], sha256)
         [handoff] = self.handoffs(result, 'acquire')
         self.assertEqual({Path(artifact['path']).name.partition('-')[2]: artifact['sha256']
@@ -616,6 +620,22 @@ class WholeRunTests(ProbeCase):
         self.assertEqual([name for name in seen['files'] if name.endswith(('.bin', '.elf'))], ['image.bin'])
         self.assertEqual(seen['image'], image)
         self.assertFalse([event for event in self.events('stage.skipped') if event['data']['stage'] == 'interpret'])
+
+
+    def test_01_A9_stm32_interpretation_is_told_the_chip_and_the_load_address_and_not_the_probe(self):
+        seen = {}
+
+        def interpret(worker):
+            seen['tasks'] = json.loads((worker.workspace / 'TASKS.json').read_text(encoding='utf-8'))
+        self.configure()
+        self.run_with({'acquire': lambda worker: worker.tool(TOOL), 'interpret': interpret}, max_revisions=0,
+                      binding={'debug_probe': {**STLINK, 'serial_number': SERIAL_NUMBER}})
+        told = seen['tasks']['acquisition']
+        self.assertTrue(told.pop('instructions'))
+        self.assertEqual(told, {'device': {'name': 'STM32F101/F102/F103 Medium-density', 'protection': 'off'},
+                                'image': {'load_address': '0x08000000', 'processor': 'cortex-m'},
+                                'regions': [{'start': '0x08000000', 'size': 65536}]})
+        self.assertNotIn(SERIAL_NUMBER, json.dumps(seen['tasks']))
 
 
 class StoppedCallTests(ProbeCase):

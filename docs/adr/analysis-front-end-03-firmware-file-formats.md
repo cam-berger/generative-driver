@@ -1,9 +1,9 @@
 # Read Intel HEX, S-record and UF2
 
 Status: ready-for-agent
-Done: F1 to F5, the parsers in `_toolchain/firmware_formats.py`, not yet called by acquire. Open: F6 to F8, which
-need acquire to write the conversion record, the run's `architecture` option, the kit analysis reading both, and AVR
-and MSP430 seeding scripts that need a Ghidra installation to write against.
+Done: F1 to F6. The parsers are in `_toolchain/firmware_formats.py`, and since `firmware-acquisition` ticket 01 acquire
+calls them, its record carries the load address and the kit analysis uses it. Open: F7 and F8, which need the run's
+`architecture` option and AVR and MSP430 seeding scripts that need a Ghidra installation to write against.
 
 Seams: toolchain (`acquire_firmware_artifact`), configurator (kit analysis decision takes the conversion's
 `load_address`).
@@ -13,13 +13,13 @@ Workstream `analysis-front-end`; its terms and rules are in
 
 ## Problem
 
-Only raw bytes and ELF are read. Intel HEX, Motorola S-record and UF2, the usual distribution formats for AVR, PIC
-and many vendor tools, are not.
+Only raw bytes and ELF were read. Intel HEX, Motorola S-record and UF2, the usual distribution formats for AVR, PIC
+and many vendor tools, were not. They are now, but the kit analysis still decides no such image but a Cortex-M one.
 
 ## What to build
 
-Acquire converts `.hex`, `.srec`/`.s19`/`.mot` and `.uf2` inputs to `interpret-input.bin` plus `load_address` (the
-lowest address). Parsers are standard library only, in one new module under `_toolchain/`.
+Acquire converts `.hex`, `.srec`/`.s19`/`.mot` and `.uf2` inputs to `image.bin` plus `load_address` (the lowest
+address). Parsers are standard library only, in one new module under `_toolchain/`.
 
 - These formats do not name the processor, so a run may name an `architecture` option (`cortex-m`, `avr`, `msp430`)
   that the conversion record carries and the kit analysis uses for the converted image: `avr` and `msp430` load with
@@ -32,16 +32,25 @@ lowest address). Parsers are standard library only, in one new module under `_to
 - MSP430 is seeded from the 16-bit little-endian word at `0xFFFE`, so the image must cover `0xFFFE` to `0xFFFF`.
 - An image that lacks its architecture's reset vector is `undecided`, and the reason names the missing address.
   Without the option, today's Cortex-M check applies and anything else stays `undecided`.
-- Conversion refuses gaps larger than 1 MiB and overlapping records. The original file is kept as an artifact with
-  its hash; the conversion record names the format.
+- Conversion refuses overlapping records. A gap larger than 1 MiB separates two regions, and the image is the one that
+  holds the start address, or else the largest. Until 2027-01-01 such a gap was refused. That refused every UF2 file
+  that `picotool` makes for an RP2350, whose first block goes to the end of the flash, and files that place the chip's
+  settings far from its program. The original file is kept as an artifact with its hash; the conversion record names
+  the format.
+- Conversion refuses a file that is cut short: an Intel HEX file without its end record, a UF2 file with fewer blocks
+  than its blocks say it has, or an S-record file with fewer data records than a count in it says stand before it. An
+  S-record file without a count or a last record is accepted, since the format demands neither.
 
 ## Behaviours to test first
 
 - F1. An Intel HEX file with extended linear address records becomes the expected bytes and `load_address`.
 - F2. A record with a wrong checksum is refused, naming the line.
+- F2b. A file that is cut short is refused, a UF2 file also where the blocks for one of its chip families are not
+  whole (`test_01_A6_…`).
 - F3. S-record S1/S2/S3 data records; an S0 header is kept in the conversion record.
 - F4. UF2 blocks out of order are assembled; a family id is recorded.
-- F5. A gap larger than 1 MiB is refused, naming both addresses.
+- F5. A gap larger than 1 MiB separates two regions. The record names both, and the image is the region that holds the
+  start address, or else the largest.
 - F6. The kit analysis decides a converted Cortex-M image at the conversion's `load_address`, not at its own guess.
 - F7. A converted image with `architecture: avr` is decided with the AVR language and `BinaryLoader` at its
   `load_address`, seeded from the jump at address 0. An `msp430` image loaded at `0xC000` is seeded from the word at

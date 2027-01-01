@@ -17,10 +17,12 @@ launches; a key that is absent takes the value of `DEFAULTS`:
 - `exit`: the exit code of each kind of launch, `identify`, `read` or `return`.
 - `write`: what a read leaves in its file: `image` (the bytes of `image`), `short` (one byte less), `blank` (every
   byte 0xFF) or `nothing` (no file).
+- `wrong`: for each read in turn, the offsets of the bytes that come out wrong; a read past the list has none.
 - `in_the_way`: whether a read also leaves a folder named `interpret-input.bin` in the folder above its file's,
   which is where the tool is to move the image.
-- `outlast`: for a kind of launch, the seconds it waits before it does anything else. While it waits it listens on a
-  local port, which the record names, so that a test sees whether the launch was stopped.
+- `outlast`: for a kind of launch, the seconds it waits before it does anything else, or a list of them for its
+  launches in turn. While it waits it listens on a local port, which the record names, so that a test sees whether the
+  launch was stopped.
 - `escapes_inside`: whether escape sequences also stand inside the words a reader looks for.
 - `shout`: whether every line is printed in capital letters.
 - `line_end`: the end of each line printed.
@@ -37,8 +39,8 @@ from pathlib import Path
 COMMAND = [sys.executable, str(Path(__file__).resolve())]
 STATE = 'STM32_STAND_IN_STATE'
 DEFAULTS = {'rdp': 'AA', 'rdp_line': True, 'flash_size': '64 KBytes',
-            'device_name': 'STM32F101/F102/F103 Medium-density', 'exit': {}, 'write': 'image', 'outlast': {},
-            'in_the_way': False, 'escapes_inside': False, 'shout': False, 'line_end': '\n'}
+            'device_name': 'STM32F101/F102/F103 Medium-density', 'exit': {}, 'write': 'image', 'wrong': [],
+            'outlast': {}, 'in_the_way': False, 'escapes_inside': False, 'shout': False, 'line_end': '\n'}
 # The colours the program is remembered to wrap its lines in, and the byte of its progress bar, which is not UTF-8.
 INFO, GOOD, BAD, PLAIN = '\x1b[36m\x1b[01m', '\x1b[00;32m', '\x1b[00;31m', '\x1b[39;49m\x1b[0m'
 BAR = b'\xdb' * 20
@@ -166,7 +168,10 @@ def main():
         return 97
     scenario, kind = scenario_of(folder), kind_of(arguments)
     record = {'arguments': arguments, 'cwd': os.getcwd(), 'kind': kind}
+    earlier = sum(launch['kind'] == kind for launch in launches(folder))
     wait = scenario['outlast'].get(kind)
+    if isinstance(wait, list):
+        wait = (wait[earlier:] or [0])[0]
     listener = None
     if wait:
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -190,10 +195,12 @@ def main():
     if kind == 'read' and scenario['write'] != 'nothing':
         at = arguments.index('--upload')
         size = int(arguments[at + 2])
-        data = {'image': image(size), 'short': image(size)[:-1], 'blank': b'\xff' * size}[scenario['write']]
+        data = bytearray({'image': image(size), 'short': image(size)[:-1], 'blank': b'\xff' * size}[scenario['write']])
+        for offset in (scenario['wrong'][earlier:] or [()])[0]:
+            data[offset] ^= 0x10
         Path(arguments[at + 3]).write_bytes(data)
     if kind == 'read' and scenario['in_the_way']:
-        (Path(arguments[arguments.index('--upload') + 3]).parent.parent / 'interpret-input.bin').mkdir()
+        (Path(arguments[arguments.index('--upload') + 3]).parent.parent / 'interpret-input.bin').mkdir(exist_ok=True)
     return code
 
 

@@ -27,6 +27,7 @@ noticed and left open is in [the open notes](../../.scratch/open-notes/noticed.m
 | [0017](0017-a-standard-protocol-is-a-runtime-profile.md) | A published protocol is a runtime profile (`modbus-rtu/1` first); the package carries the register map's dictionary | Proposed |
 | [0018](0018-a-receive-rule-denotes-a-self-delimiting-reply-language.md) | A receive rule denotes a self-delimiting reply language (`interface-model/9`) | Accepted |
 | [0019](0019-a-testers-warning-starts-a-repair.md) | A ground or fresh reuse worker's warning starts a repair, and the finished driver stays until a better one replaces it | Accepted |
+| [0020](0020-one-reader-with-a-table-of-methods.md) | One reader acquires firmware from the sources the operator lists, each way to read is a row of data, and one record says what was read | Accepted |
 
 ## Waiting for the owner
 
@@ -34,7 +35,8 @@ Each Proposed record gives a recommended option and its alternative. Nothing mar
 before the record it names under `Blocked by:` is accepted. ADR 0017 amends ADRs 0013 to 0016 where it says so;
 `interface-model-8` ticket 01 can start when either ADR 0015 or ADR 0017 is accepted.
 
-Two smaller decisions are tickets: how an emulated I2C or SPI bus reaches the runtime
+[Firmware-acquisition 03](firmware-acquisition-03-program-rows.md) waits for a list of about ten devices of the
+owner's. Two smaller decisions are tickets: how an emulated I2C or SPI bus reaches the runtime
 ([supplied-transports 03](supplied-transports-03-decide-how-an-emulated-bus-reaches-the-runtime.md), recommended: a
 TCP bus bridge) and where SVD files come from ([analysis-front-end 05](analysis-front-end-05-svd-peripherals.md),
 recommended: operator-supplied only).
@@ -45,6 +47,7 @@ recommended: operator-supplied only).
 | --- | --- | --- | --- | --- |
 | [analysis-front-end](analysis-front-end-01-seed-every-vector.md) | Correction and extension | 4 | open parts of 01, 03, 04 (02 done) | none |
 | [effect-labels](effect-labels-01-observe-read-state-changes.md) | Measurement integrity | 1 | none | triage |
+| [firmware-acquisition](0020-one-reader-with-a-table-of-methods.md#workstream-firmware-acquisition) | Gap: firmware from more devices and ports | 4 | 02 (01 done) | none |
 | [generality-eval](0013-how-a-generality-claim-is-measured.md#workstream-generality-eval) | Measurement (lives with the benchmark) | 5 | 01, 02 (human), 03 (human); 06 done | none |
 | [honest-ledger](0016-the-verdict-says-what-was-tested.md#workstream-honest-ledger) | Measurement integrity | 1 | none (01 done) | ADR 0016 |
 | [interface-model-8](0015-interface-model-8.md#workstream-interface-model-8) | Gap: protocols the model language cannot express | 8 | none | ADR 0015 |
@@ -66,6 +69,7 @@ flowchart LR
     subgraph P2["Phase 2: widen reach"]
       A16{{ADR 0016}} --> L2[honest-ledger 02]
       ST[supplied-transports]
+      FA[firmware-acquisition 02-05]
       A14{{ADR 0014}} --> T[interface-triage]
     end
     subgraph P3["Phase 3: widen expressiveness"]
@@ -85,7 +89,8 @@ flowchart LR
    records the kit's own verdict. Beside the correction workstream, run the first registered release on devices the
    generator draws, so there is a baseline before any larger change lands. The list of real firmware can start at the
    same time and holds nothing up.
-2. **Phase 2.** Widen what the kit can read and grade: interface triage, the bus bridge, and the stronger verdict.
+2. **Phase 2.** Widen what the kit can read and grade: firmware from more devices and ports, interface triage, the bus
+   bridge, and the stronger verdict.
    Try each change on development material. Before stating its gain, compare the kit with and without it on devices
    drawn for that comparison, as ADR 0013 decision 6 requires, since changes landing in sequence make a comparison with
    the Phase 1 baseline unable to isolate any one of them.

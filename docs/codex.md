@@ -72,7 +72,7 @@ Workers are not read-isolated: a worker running as the same user can read files 
 
 ## Firmware analysis and interpret tasks
 
-Name `ghidra_home` and `java_home` in `driver_start`, and the configurator analyzes the acquired firmware once, before the first interpret worker, with the kit's Ghidra helper. It does so for an ELF of 32-bit ARM, AArch64 or Xtensa, and for a raw Cortex-M image whose vector table is at its first byte. Every interpret worker of the run, repairs included, reads that analysis and its index, `ANALYSIS_INDEX.json`, instead of running Ghidra again. When the analysis cannot be made, interpretation goes on as before, and the interpret stage's notes say why under `configurator.interpretation.kit_analysis`.
+Name `ghidra_home` and `java_home` in `driver_start`, and the configurator analyzes the acquired firmware once, before the first interpret worker, with the kit's Ghidra helper. It does so for an ELF of 32-bit ARM, AArch64 or Xtensa, and for a raw Cortex-M image whose vector table is at its first byte or whose load address the acquisition recorded. Every interpret worker of the run, repairs included, reads that analysis and its index, `ANALYSIS_INDEX.json`, instead of running Ghidra again. When the analysis cannot be made, interpretation goes on as before, and the interpret stage's notes say why under `configurator.interpretation.kit_analysis`.
 
 Interpretation runs as one worker unless the run starts with `interpretation` set to `tasks`:
 
@@ -91,6 +91,8 @@ Pass a manual, protocol notes or a datasheet with a run as a named input of `dri
 ```json
 {"goal": "...", "inputs": {"firmware.bin": "/absolute/path/firmware.bin", "manual.pdf": "/absolute/path/manual.pdf"}}
 ```
+
+Such a firmware file may be a raw binary, an ELF, or a file in Intel HEX, S-record or UF2. One of these three is imported as the bytes it places, with the address they load at. Where a gap above 1 MiB separates them into regions of memory, only the region that holds the file's start address is interpreted, or else the largest. A file that is malformed or cut short is refused.
 
 The acquire worker imports each PDF, `.txt` or `.md` input with `acquire_document`, which splits it into page text. A PDF needs pypdf: install `generative-driver[docs]`. Every interpret worker reads the text of the run's documents, with the datasheet pages and protocol specifications the acquire stage fetched, under `documents/` with `DOCUMENTS.json`, up to 2 MiB in all. Documents are evidence of meanings, units and framing; where one disagrees with the firmware or the device, the worker follows the firmware or the device.
 

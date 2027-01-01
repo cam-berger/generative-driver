@@ -573,10 +573,50 @@ condition stays blocked until the device accepts another write or actuation. The
 call of fresh reuse as failed, as it does a refused read.
 
 Left open: an ignored write stays uncertain, as was recommended to the owner, since the device may still be at work on
-it. So does a refusal of a later exchange, since the device can hold a part of the write back; the owner asked for a
-pull request of its own, in which a worker can have a supplied device replaced within the stage. A managed session and
-`serve` have no table, so a refusal still stops them. Testers are still told never to send a write to provoke a
-refusal, so most `rejects` rows of writes stay `not_tested`.
+it. So does a refusal of a later exchange, since the device can hold a part of the write back. After either, a worker
+can have a supplied device replaced within its stage since ticket 12. A managed session and `serve` have no table, so a
+refusal still stops them. Testers are still told never to send a write to provoke a refusal, so most `rejects` rows of
+writes stay `not_tested`.
+
+### run-faults, ticket 12
+
+[PR 80](https://github.com/cam-berger/generative-driver/pull/80). Ticket 11 rightly leaves a write uncertain when the
+device refuses a later request of the call, or ignores the write. Where a task takes several requests, one such write
+still blocked every later write of its stage, and the configurator replaced a supplied device for it only after the
+worker had ended. On 2027-01-01 the owner asked that a worker can have the device replaced within the stage, with a
+small limit, no wider rule for refusals and no change on an operator's binding. The owner then approved three
+replacements for each stage, fresh reuse included. That is decision 7 of
+[ADR 0011](../docs/adr/0011-what-leaves-an-effect-uncertain.md). Evidence is scripted, on invented devices and scripted
+workers; no model ran. The ticket had no file of its own.
+
+- The worker of `probe`, `ground` or `reuse` calls `replace_device` while a write or an actuation is uncertain
+  (`device_recovery.for_worker`), and its next write goes to the new device (R1). Only a run on a supplied device that
+  may write or actuate has the tool (R3). It is the configurator's own: no package holds it, and both tool servers list
+  it beside the tools they had (R9).
+- One transaction records the new session and binding, the binding of the worker's assignment, the lease, the settled
+  effect and the event `emulator.recovered`, and forgets which requests the old device refused (R2).
+- The run's events hold the count. So an attempt that fails counts, a resumed stage goes on counting, and a repair
+  starts a new count. The replacement after the worker has ended is not counted (R4).
+- The tool refuses while nothing is uncertain, and for an effect that is not the model's fault (R5). The refusal of a
+  write names the tool, and how many replacements are left, only where the tool would work. A provider that refuses, a
+  receipt that is not verified, a commit that fails, and a run or a call that is cancelled or out of time settle
+  nothing (R6).
+- The journal of device calls that `ground` reads and the calls that a repair gets say where the device was replaced
+  (R8). The client interface is version 8, since `replace` can now come while a worker runs (R7).
+
+The build settled two points that the design left open. A generated tool of the same name keeps the name, and fresh
+reuse of that package then has no replacement. A call of the tool replaces nothing when it was cancelled while it
+waited for its turn, or has less than a minute left by then. A cancel of the run that comes before the commit leaves
+nothing of the replacement recorded; one that comes later waits for the commit. The tool takes no request id, since a
+second call after one that worked finds nothing uncertain.
+
+Limits. Three is a judgement that no run has measured. What the earlier calls set is gone with the old device, and the
+worker has to set it again. When the provider has replaced the device but the configurator could not verify or record
+it, the run knows only the old session, so it stops for safety. The kit's own check of fresh reuse counts the write that
+failed as failed, as before.
+
+Left open: an operator's binding, a managed session and `serve` have no device to replace, so an uncertain write still
+waits for the operator there. No client's provider was tried with `replace` during a stage.
 
 ## Removed earlier
 

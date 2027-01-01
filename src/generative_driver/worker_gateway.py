@@ -12,7 +12,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from . import debug_probe, device_evidence, dispatch_record, service_log, tool_process
+from . import debug_probe, device_evidence, device_recovery, dispatch_record, service_log, tool_process
 from .device_access import is_serial_binding
 from .emitted_package import request_digest
 from .integrity import digest
@@ -110,12 +110,18 @@ class WorkerGateway:
                 schema.get('properties', {}).pop(bound, None)
                 if bound in schema.get('required', []):
                     schema['required'].remove(bound)
+        replaceable = device_recovery.TOOL in allowed
+        if replaceable:
+            # The configurator's own tool: no tool of the kit stands behind it.
+            contracts.append(device_recovery.definition())
         if method == 'tools':
             return {'ok': True, 'tools': contracts}
         name = params.get('name')
         if name not in [c['name'] for c in contracts]:
             raise ValueError('Tool is not assigned to this worker')
         arguments = dict(params.get('arguments', {}))
+        if name == device_recovery.TOOL:
+            return self.device_access.replace_device(run, assignment, arguments, marker)
         condition_requested = 'condition_id' in arguments
         condition_id = arguments.pop('condition_id', None)
         if condition_requested and (name not in ('interface_execute', 'probe_run') or arguments.get('replay')
@@ -281,7 +287,8 @@ class WorkerGateway:
         # The facts go on the start too: a dispatch that raises before it finishes is still known to the verdict.
         dispatch_id = self.dispatch_record.begin(run['id'], kind='run', name=name, actor='worker', effects=effects,
             stage=assignment['stage'], assignment_id=assignment['id'], facts=facts, condition=condition_requested,
-            request=request, before_mark=in_time)
+            request=request, before_mark=in_time,
+            resolves=device_recovery.resolves(self.dispatch_record, run['id'], assignment) if replaceable else None)
         marker.update(dispatched=dispatch_id)
         undispatched = False
         if device is not None:

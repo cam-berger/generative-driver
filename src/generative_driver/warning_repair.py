@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 import time
 
-from . import device_evidence, handoffs, verdict
+from . import device_evidence, device_recovery, handoffs, verdict
 from .emitted_package import packages_of
 from .run_store import STAGES, json_text
 from .supplied._files import accepted_artifact
@@ -285,24 +285,29 @@ def _claim(handoff):
 
 def with_calls(store, run_id, feedback):
     """A repair's `feedback` as its workers get it. Beside each claim of a tester stands the configurator's record of
-    that worker's device calls, so that the claim can be checked: the newest that fit, and the number left out. Other
-    feedback is returned as it is."""
+    that worker's device calls, so that the claim can be checked: the newest that fit, and the number left out. An
+    entry between them says where the worker had the device replaced. Other feedback is returned as it is."""
     if not from_testers(feedback):
         return feedback
     entries = []
     for entry in feedback:
         assignment = store.assignment(entry['assignment_id'])
-        calls = [_call(event, assignment) for event in store.finished(run_id, assignment)
-                 if event.get('connected') is True and not event.get('refused_before_open')]
+        calls = []
+        for kind, event in store.recorded(run_id, assignment, ('tool.finished', 'emulator.recovered')):
+            if kind == 'tool.finished' and event.get('connected') is True and not event.get('refused_before_open'):
+                calls.append(_call(event, assignment))
+            elif kind == 'emulator.recovered' and event.get('actor') == 'worker':
+                calls.append({'device_replaced': device_recovery.FIRST_STATE})
         shown, size = [], 0
         for call in reversed(calls):
             size += len(json_text(call))
             if size > CALLS_SIZE:
                 break
             shown.insert(0, call)
+        omitted = sum('tool' in call for call in calls[:len(calls) - len(shown)])
         entries.append(device_evidence.substituted(
             {**{key: value for key, value in entry.items() if key != 'assignment_id'}, 'calls': shown,
-             **({'calls_omitted': len(calls) - len(shown)} if len(shown) < len(calls) else {})},
+             **({'calls_omitted': omitted} if omitted else {})},
             [(assignment['workspace'], '<' + entry['stage'] + ' workspace>')]))
     return entries
 

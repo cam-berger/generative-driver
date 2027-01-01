@@ -512,7 +512,7 @@ def reuse(worker):
     tools = worker.controller.call('mcp_tools', worker.identity)['tools']
     worker.reused = [worker.controller.call('mcp_tool', {**worker.identity, 'name': tool['name'], 'arguments': {},
                                                          'request_id': tool['name']})
-                     for tool in tools if not tool['name'].endswith('identify')]
+                     for tool in tools if not tool['name'].endswith(('identify', 'replace_device'))]
 
 
 WORKERS = {'acquire': acquire, 'interpret': interpret, 'probe': probe, 'ground': ground, 'emit': emit,
@@ -775,8 +775,8 @@ class ReplaceTests(ScriptedCase):
         [probed] = self.workers('probe')
         self.assertFalse(probed.failed['ok'], probed.failed)
         # Selecting a condition would change the device's input, so it is refused like a write; a read goes on.
-        uncertain = ('Outstanding effect is uncertain; nothing that would change the device is sent until the '
-                     'operator resolves it')
+        uncertain = ('Outstanding effect is uncertain; nothing that would change the device is sent until you have '
+                     'the device replaced with replace_device (3 left in this stage)')
         self.assertIsInstance(probed.selecting, ValueError, probed.selecting)
         self.assertEqual(str(probed.selecting), uncertain)
         self.assertIs(probed.reading['ok'], True, probed.reading)

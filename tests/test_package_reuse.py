@@ -1,5 +1,6 @@
-"""Fresh reuse gets the generated tools of the package and nothing else, and what it leaves behind names the model
-and the manifest (the package-format Run, Behaviours 03-B5 and 03-B7, in `.scratch/resolved.md`).
+"""Fresh reuse gets the generated tools of the package and nothing else, except that it can have a supplied device
+replaced (`tests/test_device_replacement.py`), and what it leaves behind names the model and the manifest (the
+package-format Run, Behaviours 03-B5 and 03-B7, in `.scratch/resolved.md`).
 
 The generic runs skip the stages before emit and reuse a package emitted from an invented model, on the smoke's
 stand-in device. The run on a supplied device is the scripted one of `tests/test_supplied_runs.py`, on its
@@ -107,13 +108,14 @@ class SuppliedReuseTests(FullRunCase):
         [package] = [Path(path) for path in assignment['inputs'] if (Path(path) / 'manifest.json').is_file()]
         return assignment, package
 
-    def test_03_B5_fresh_reuse_on_a_supplied_device_is_assigned_the_generated_tools_and_nothing_else(self):
+    def test_03_B5_fresh_reuse_on_a_supplied_device_is_assigned_the_generated_tools_and_the_replacement_alone(self):
         assignment, package = self.package()
         generated = tools_of(package)
         self.assertEqual(len(generated), 3)
-        self.assertEqual(assignment['allowed_tools'], generated)
+        # The run may write, so its worker can have the device replaced (ADR 0011, decision 7).
+        self.assertEqual(assignment['allowed_tools'], [*generated, 'replace_device'])
         [worker] = self.fixture.workers('reuse')
-        self.assertEqual(worker.task['allowed_tools'], generated)
+        self.assertEqual(worker.task['allowed_tools'], [*generated, 'replace_device'])
         # The stage package names no tool of its own for fresh reuse.
         prepared = next(call for call in self.prepared if call['stage'] == 'reuse')['prepared']
         self.assertEqual(prepared['allowed_tools'], [])

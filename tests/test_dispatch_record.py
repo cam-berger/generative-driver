@@ -15,7 +15,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from generative_driver.dispatch_record import DispatchRecord, marks
-from test_dispatch_outcome import OTHER, before_contact, driver_result, executed, host_before_contact, interface_result
+from test_dispatch_outcome import (OTHER, before_contact, driver_result, executed, host_before_contact,
+                                   interface_result, probe)
 
 # What the record reads, the journal the test's writer keeps, and one table of a caller's own for the hooks.
 SCHEMA = '''
@@ -55,6 +56,8 @@ INCOMPLETE_STATEMENT = ('Resolving an uncertain effect requires effect_resolutio
                         'with source, message and prior_execution_stopped true')
 REFUSED_WHILE_UNCERTAIN = ('Outstanding effect is uncertain; nothing that would change the device is sent until the '
                            'operator resolves it')
+REFUSED_BEFORE = ('The device refused this request before in this stage and has accepted no other write or actuation '
+                  'since, so it is not sent again; nothing was dispatched')
 
 
 class MarksTests(unittest.TestCase):
@@ -756,8 +759,8 @@ class RefusedRequestTests(FinishCase):
     """A request that the device refused, when the kit's own reads showed that nothing changed (run-faults ticket 11,
     in `.scratch/resolved.md`)."""
 
-    def write(self, request, result, call=RUN):
-        dispatch = self.record.begin('run', **call, effects=['write'], request=request)
+    def write(self, request, result, call=RUN, effect='write'):
+        dispatch = self.record.begin('run', **call, effects=[effect], request=request)
         self.finish('run', call, dispatch, result, request=request)
         return dispatch
 
@@ -770,25 +773,69 @@ class RefusedRequestTests(FinishCase):
             self.record.begin('run', **call, effects=['write'], request=request)
         return str(refusal.exception)
 
-    def test_11_W5_a_refused_request_is_not_sent_again_in_its_stage_and_another_request_is(self):
+    def test_11_W5_a_refused_request_is_not_sent_again_while_the_device_accepts_no_other(self):
         self.write('high', self.refusal())
         self.assertEqual(self.state('run', 'run'), ([], False))
         journal = self.journal()
-        self.assertEqual(self.refused_again('high'),
-                         'The device refused this request before in this stage, and a refused request is not sent '
-                         'again; nothing was dispatched')
+        self.assertEqual(self.refused_again('high'), REFUSED_BEFORE)
         self.assertEqual((self.journal(), self.state('run', 'run')), (journal, ([], False)))
-        self.write('low', SUCCEEDED)
+        # Neither a read, nor a write that was never sent, nor another refusal changes the device.
+        self.write('level', SUCCEEDED, effect='read')
+        self.write('low', NEVER_OPENED)
+        self.write('higher', self.refusal())
         self.assertEqual(self.state('run', 'run'), ([], False))
-        self.assertIn('refused this request', self.refused_again('high'))
+        for request in ('high', 'higher'):
+            self.assertEqual(self.refused_again(request), REFUSED_BEFORE)
+
+    def test_11_W5_a_refused_request_may_be_sent_again_once_the_device_accepted_another(self):
+        for effect in ('write', 'actuate'):
+            with self.subTest(accepted=effect):
+                self.fresh()
+                self.write('high', self.refusal())
+                self.write('higher', self.refusal())
+                self.write('low', SUCCEEDED, effect=effect)
+                self.write('higher', SUCCEEDED)
+                # Refused once more, it is not sent again until the device accepts another one.
+                self.write('high', self.refusal())
+                self.assertEqual(self.refused_again('high'), REFUSED_BEFORE)
+
+    def test_11_W5_a_probe_that_the_device_accepted_before_it_refused_it_counts_as_both(self):
+        self.write('high', self.refusal())
+        taken_once = {**probe(interface_result(), interface_result(ok=False), fault='model'),
+                      'rejection': {'settled': True}}
+        call = {**RUN, 'name': 'probe_run'}
+        self.write('low', taken_once, call)
+        self.assertEqual(self.state('run', 'run'), ([], False))
+        self.assertEqual(self.refused_again('low', call), REFUSED_BEFORE)
+        self.write('high', SUCCEEDED)
+
+    def test_11_W5_what_the_device_refused_is_forgotten_when_an_uncertain_effect_is_resolved(self):
+        # Nobody knows what the uncertain write did. The operator may have reset the device, and a replaced one is
+        # another device.
+        resolve = {'operator': lambda: self.record.resolve_by_operator(
+                       'run', kind='run', effect_resolution='confirmed_safe', observation=STATEMENT),
+                   'replacement': self.replaced}
+        for by, resolved in resolve.items():
+            with self.subTest(by=by):
+                self.fresh()
+                self.write('high', self.refusal())
+                self.write('low', FAILED_AFTER_SENDING)
+                self.assertEqual(self.refused_again('high'), REFUSED_WHILE_UNCERTAIN)
+                resolved()
+                self.write('high', SUCCEEDED)
+
+    def replaced(self):
+        with self.connect() as db:
+            self.record.resolve_by_replacement('run', db)
 
     def test_11_W5_a_stage_that_is_resumed_does_not_send_it_either(self):
         # A resume ends the assignment and gives the unfinished stage another one, at the same revision.
         self.write('high', self.refusal())
         self.change("UPDATE assignments SET id='probe-2'")
         resumed = {**RUN, 'assignment_id': 'probe-2'}
-        self.assertIn('refused this request', self.refused_again('high', resumed))
+        self.assertEqual(self.refused_again('high', resumed), REFUSED_BEFORE)
         self.write('low', SUCCEEDED, resumed)
+        self.write('high', SUCCEEDED, resumed)
 
     def test_11_W5_the_same_stage_after_a_repair_another_stage_and_another_run_may_send_it(self):
         self.write('high', self.refusal())
@@ -800,11 +847,18 @@ class RefusedRequestTests(FinishCase):
         self.change("UPDATE runs SET stage='ground'")
         self.write('high', SUCCEEDED, {**RUN, 'stage': 'ground', 'assignment_id': 'ground-1'})
         self.assertEqual(self.state('run', 'run'), ([], False))
-        for sql in ("INSERT INTO runs(id,status,stage) VALUES('other','running','probe')",
-                    "INSERT INTO assignments VALUES('other-1','other','active','{\"revision\": 2}')",
-                    "INSERT INTO progress VALUES('other','{\"revision\": 2}')"):
+        # Another run, at the same stage and revision.
+        for sql in ("INSERT INTO runs(id,status,stage) VALUES('other','running','ground')",
+                    "INSERT INTO assignments VALUES('other-1','other','active','{\"revision\": 3}')",
+                    "INSERT INTO progress VALUES('other','{\"revision\": 3}')"):
             self.change(sql)
-        self.record.begin('other', **{**RUN, 'assignment_id': 'other-1'}, effects=['write'], request='high')
+        ground = {**RUN, 'stage': 'ground', 'assignment_id': 'ground-1'}
+        self.write('high', self.refusal(), ground)
+        other = {**ground, 'assignment_id': 'other-1'}
+        accepted = self.record.begin('other', **other, effects=['write'], request='high')
+        self.finish('other', other, accepted, SUCCEEDED, request='high')
+        # What another run's device accepts says nothing of this one's.
+        self.assertEqual(self.refused_again('high', ground), REFUSED_BEFORE)
 
     def test_11_W5_a_request_that_was_accepted_or_never_sent_may_be_sent_again(self):
         for result in (SUCCEEDED, NEVER_OPENED):

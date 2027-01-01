@@ -52,7 +52,8 @@ class DispatchRecord:
         neither cancelled. A run's dispatch names its assignment, which must be the run's current one. While the owner
         is uncertain a read still starts; a marked call and one that selects a condition of a supplied device
         (`condition`) are refused. So is a marked call whose `request`, the hash of what it sends, the device refused
-        before in this stage (`finish`), also when the stage was resumed since: a refusal is no reason to retry."""
+        before in this stage, also when the stage was resumed since: a refusal is no reason to retry. It is refused
+        until the device may hold another state (`forget_refusals`)."""
         table, active, inactive = _OWNERS[kind]
         marked = marks(effects)
         with self._lock, self._connect() as db:
@@ -68,8 +69,8 @@ class DispatchRecord:
             if marked and request is not None and db.execute(
                     'SELECT 1 FROM refused_requests WHERE run_id=? AND stage=? AND revision=? AND request=?',
                     (owner_id, stage, _assigned_revision(db, owner_id, assignment_id), request)).fetchone():
-                raise ValueError('The device refused this request before in this stage, and a refused request is not '
-                                 'sent again; nothing was dispatched')
+                raise ValueError('The device refused this request before in this stage and has accepted no other write '
+                                 'or actuation since, so it is not sent again; nothing was dispatched')
             # The flag is stored with the start, before the tool runs: neither a crash nor a cancellation can turn
             # an outstanding effect into a retry.
             if marked:
@@ -93,8 +94,9 @@ class DispatchRecord:
         the call never started. A marked dispatch the reading clears loses its pending effect, and its owner stays
         uncertain only while it has another one; this holds also when the owner was cancelled while the call ran. Any
         other dispatch leaves the pending effects and the flag as they are. When the reading clears it because the
-        device refused the `request` and changed nothing, `begin` refuses that request for the rest of the stage. The
-        same stage after a repair is another one: its assignment has the next revision.
+        device refused the `request` and changed nothing, `begin` refuses that request from then on, until the device
+        accepts a marked dispatch or the stage ends. The same stage after a repair is another one: its assignment has
+        the next revision.
 
         `after_finish(db, event_id)` writes what the caller keeps with the finish, inside the record's lock and
         transaction; if it raises, the finish is not recorded either."""
@@ -102,6 +104,8 @@ class DispatchRecord:
         with self._lock, self._connect() as db:
             marked = _marked(db, dispatch_id)
             cleared = marked and not reading.leaves_uncertain
+            if marked and any(execution.ok for execution in reading.executions):
+                self.forget_refusals(owner_id, db)
             if cleared:
                 db.execute('DELETE FROM pending_effects WHERE dispatch_id=?', (dispatch_id,))
                 db.execute(f'UPDATE {_OWNERS[kind][0]} SET uncertain=EXISTS(SELECT 1 FROM pending_effects '
@@ -117,6 +121,11 @@ class DispatchRecord:
             if after_finish is not None:
                 after_finish(db, event_id)
             return event_id
+
+    def forget_refusals(self, run_id, db):
+        """Forget, in the caller's transaction, which requests the run's device refused: it may take them now. It
+        accepted a write or an actuation, an uncertain effect was resolved, or it is another device."""
+        db.execute('DELETE FROM refused_requests WHERE run_id=?', (run_id,))
 
     def abandon(self, owner_id, dispatch_id, *, name, actor, reason, stage=None, assignment_id=None, error=None):
         """Whether the dispatch has a pending effect, once it is recorded as `tool.abandoned`: it ended without a
@@ -166,6 +175,7 @@ class DispatchRecord:
         resolved = [str(effect['dispatch_id']) for effect in self.pending(owner_id, db)]
         db.execute('DELETE FROM pending_effects WHERE run_id=?', (owner_id,))
         db.execute(f'UPDATE {_OWNERS[kind][0]} SET uncertain=0 WHERE id=?', (owner_id,))
+        self.forget_refusals(owner_id, db)
         return resolved
 
     @contextmanager

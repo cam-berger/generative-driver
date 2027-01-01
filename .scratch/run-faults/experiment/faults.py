@@ -116,8 +116,8 @@ class RefusedWrite:
 
         def probe(worker):
             folder = self.model_dir(worker)
-            for operation, parameters in (('set_level', {'level': 99}), (self.read, {}), ('set_level', {'level': 10}),
-                                          ('set_level', {'level': 99})):
+            for operation, parameters in (('set_level', {'level': 99}), (self.read, {}), ('set_level', {'level': 99}),
+                                          ('set_level', {'level': 10}), ('set_level', {'level': 99})):
                 got = worker.tool('interface_execute', model_dir=folder, operation=operation, parameters=parameters)
                 last = {} if isinstance(got, Exception) else got['transcript'][-1]
                 calls.append(f'{operation} {parameters}: ' + (
@@ -125,7 +125,8 @@ class RefusedWrite:
                     f"answered {bytes.fromhex(last['rx_hex'])}, device_rejected {last.get('device_rejected')}, "
                     f"predicted by {got.get('predicted')}, settled {got.get('rejection', {}).get('settled')}"))
         result = self.go(replies={b'W99': reply, b'W10': b'OK\n'}, interpret=interpret, probe=probe)
-        say(f'11 {self.where}: a write the device {title}, a read, another write, the first write again', *calls,
+        say(f'11 {self.where}: a write the device {title}, a read, the write again, another write, the first again',
+            *calls,
             ' '.join(request.stage for request, _ in self.launched)
             + f"; {result['status']}, {result['outcome_category']}: {result['reason']}",
             f"device replaced: {sum(event['kind'] == 'emulator.recovered' for event in self.events())}")

@@ -39,8 +39,9 @@ class Reading:
     `succeeded` is the one success test. `trusted` says the result is a trusted result, and `executions` holds one
     `Execution` per execution record of a trusted result, empty when it holds none or is not trusted.
     `leaves_uncertain` says a marked dispatch with this result stays uncertain, and `refused_before_open` is the value
-    stored in `tool.finished`. `refused_by_device` says the device refused the one request of a trusted result, and
-    the kit's own reads showed that nothing changed (`interface_runtime.behaviour.WriteCheck`).
+    stored in `tool.finished`. `refused_by_device` says the device refused the last request of a trusted result after
+    it accepted those before it, if any, and the kit's own reads showed that this changed nothing
+    (`interface_runtime.behaviour.WriteCheck`).
     `outcome` is `succeeded`, `refused`, `failed` or `inconclusive`, and `detail` names the
     fault of an inconclusive one. `answered` says the call left a record of what the device did, and `host_fault` that
     the host, not the tool's input, failed. `pending_faults` are the faults of the result's records as a pending
@@ -275,7 +276,8 @@ def read(name, result, *, generated=False, undispatched=False):
     refused_before_open = trusted and (all(not execution.opened for execution in executions) if executions else
                                        _before_contact(whole) and whole.get('fault') != 'host')
     checked = whole.get('rejection') if isinstance(whole.get('rejection'), dict) else {}
-    refused_by_device = (len(executions) == 1 and not executions[0].ok and checked.get('settled') is True)
+    refused_by_device = (bool(executions) and not executions[-1].ok
+                         and all(execution.ok for execution in executions[:-1]) and checked.get('settled') is True)
     if executions:
         # Each record on its own: one stays when it failed after the requested command may have been sent, unless the
         # device refused it and changed nothing. Records that all passed in a call that did not succeed stay too:

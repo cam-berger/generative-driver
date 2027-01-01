@@ -26,7 +26,7 @@ one procedure that reads by them. A `program` row holds:
 | `identify` | Arguments, and the patterns that find the device's name, its size and its protection |
 | `protected` | The values of the protection that close the source |
 | `read` | Arguments with `{file}`, `{start}`, `{stop}` and `{size}`, and the size of a block |
-| `confirmed` | A pattern that shows that the program compared a checksum which the device computed. Without a match the block is read a second time |
+| `confirmed` | A pattern that shows that the program compared a checksum which the device computed. Without a match the block is read until two readings in a row agree |
 | `refused` | Patterns that show that the device refused |
 | `leave` | Arguments that return the device to its application |
 
@@ -34,8 +34,6 @@ one procedure that reads by them. A `program` row holds:
 - `esptool` with `espefuse` and `STM32_Programmer_CLI` become rows. Once these pass the tests of today's tools,
   `acquire_flash`, `acquire_stm32_flash`, `acquire_firmware_artifact` and the ladder of `acquire_classify` go.
 - New rows: `gdb`, `avrdude` and `flashrom`.
-- An ESP32's image is tested as its bootloader tests it: the segments, the checksum and the appended SHA-256. Until
-  then it counts by its first byte, since a byte that was read wrong looks like a damaged image.
 - The operator adds a row with `generative-driver configure-reader ROW.json`. It is checked as the kit's are and kept in
   the home folder. No tool of a worker writes one.
 
@@ -58,7 +56,5 @@ What the trials showed, for the rows:
 - R5. `gdb` reads a Cortex-M and a RISC-V image from QEMU, `avrdude` reads 32 KB through Optiboot in simavr, and
   `flashrom` reads the chip it emulates itself. Each test is skipped where its program is not installed; the output of
   a run with all of them is kept in `.scratch/firmware-acquisition/experiment/`.
-- R6. A reading without the stub of `esptool` is made twice.
+- R6. A block whose launch does not show the pattern of `confirmed` is read until two readings in a row agree.
 - R7. A row of the operator is used as the kit's are.
-- R8. In a confirmed reading of an ESP32, an application that fails one of the bootloader's tests is passed over for the
-  next one that the bootloader tries, and the record says why.

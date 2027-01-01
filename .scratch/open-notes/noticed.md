@@ -48,10 +48,10 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `_toolchain/acquire.py:50`: `acquire_firmware_artifact` tests `os.path.isabs`, which on Windows before Python 3.13
   takes a path without its drive as absolute. `acquire_stm32_flash` uses `Path.is_absolute`, which does not.
   (stm32-acquire)
-- `_toolchain/acquire.py:268`: with `chunked`, `acquire_flash` reads 8 MB whatever the size of the flash. An
+- `_toolchain/acquire.py:277`: with `chunked`, `acquire_flash` reads 8 MB whatever the size of the flash. An
   application behind them is not handed on, and what the chip sends for addresses behind a smaller flash is kept as if
   it were flash. Ticket 03 of `firmware-acquisition` takes the size from the chip. (firmware-acquisition)
-- `_toolchain/acquire.py:509`: `acquire_stm32_flash` catches an exception inside the read and returns it as a failed
+- `_toolchain/acquire.py:536`: `acquire_stm32_flash` catches an exception inside the read and returns it as a failed
   read, so no traceback reaches `daemon.log`. A `service_log.caught` in that catch would keep it. (stm32-acquire)
 - `_toolchain/core.py:122`: the event log of the tool folder records every argument of a call; for
   `acquire_stm32_flash` that is the program's path and the probe's serial number, in a place a worker can read.

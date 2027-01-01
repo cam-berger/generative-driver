@@ -5,7 +5,7 @@ can be read, a documented part, a device that describes itself, and nothing at a
 walks it and stops at the first rung that yields a description. Every rung it tries is logged with the
 reason it was taken or skipped, so the class is a finding rather than a setting.
 """
-import array, hashlib, json, operator, os, re, shutil, subprocess, tempfile, time, urllib.request, uuid
+import array, hashlib, itertools, json, operator, os, re, shutil, subprocess, tempfile, time, urllib.request, uuid
 from pathlib import Path
 
 from .. import firmware_readout
@@ -112,8 +112,12 @@ _ESP_FUSES = {
 }
 
 
-# What esptool 4 and 5 print once their own program, the stub, runs on the chip.
+# What esptool 4 and 5 print once their own program, the stub, runs on the chip. It sends a checksum of what it read,
+# and esptool compares it. The loader in the chip's ROM sends none.
 _ESP_STUB_RUNS = re.compile(r'\bstub (?:flasher )?(?:is already )?running', re.IGNORECASE)
+# How long all readings of an ESP32 may take together, in seconds. With the other launches they stay inside the time the
+# configurator gives one tool call.
+ESP32_READ_SECONDS = 480
 
 
 def _esp_chip_name(output):
@@ -211,7 +215,8 @@ def acquire_flash(run_dir, port, chunked=False, strip_app_desc=False, backend=No
 
     Without `allow_reset` the chip is never reset: every call uses no-reset and the dump runs at the
     default baud. With it, calls use default-reset and the chip is returned to its application on every
-    exit after first contact.
+    exit after first contact. A flash that nothing confirmed, neither the chip's checksum nor a second
+    reading, is not kept.
     """
     if backend != "esp32":
         return {"available": False, "reason": "Flash acquisition requires explicit backend='esp32'; "
@@ -263,26 +268,36 @@ def acquire_flash(run_dir, port, chunked=False, strip_app_desc=False, backend=No
         if protection != "unlocked":
             return ({"available": False, "reason": reason, "chip": chip, "mac": mac, "_exit": 1})
         flash = os.path.join(out, "flash.bin")
-        if chunked:
-            rc3, do, de = core.sh([core.VENV_PY, os.path.join(core.BENCH, "tools", "read_flash_chunked.py"),
-                                   port, "8", flash], timeout=1800)
-        else:
-            after = "hard-reset" if allow_reset else "no-reset"
-            rc3, do, de = core.sh([*esptool, "-p", port, "-b", dump_baud, *before, "--after", after,
-                                   "read-flash", "0", "ALL", flash], timeout=1800)
-            if rc3 == 0 and allow_reset:
+        # Without the stub another reading follows. The chip stays in its loader until then, since its application could
+        # write the flash, and `leave` returns it.
+        after = "hard-reset" if allow_reset and _ESP_STUB_RUNS.search(o + e) else "no-reset"
+
+        def read(_, seconds):
+            if chunked:
+                command = [core.VENV_PY, os.path.join(core.BENCH, "tools", "read_flash_chunked.py"), port, "8", flash]
+            else:
+                command = [*esptool, "-p", port, "-b", dump_baud, *before, "--after", after, "read-flash", "0", "ALL",
+                           flash]
+            try:
+                rc, o, e = core.sh(command, timeout=seconds)
+            except subprocess.TimeoutExpired:
+                return {"cause": "the read launch took longer than the %d seconds left" % seconds}, False
+            if rc == 0 and "hard-reset" in command:
                 returned.append(True)
-        if rc3 != 0 or not os.path.exists(flash):
-            return ({"available": False, "reason": "dump failed", "stderr": de[-300:], "_exit": 1})
+            return {"stderr": e[-300:]} if rc != 0 else {}, bool(_ESP_STUB_RUNS.search(o + e))
+
+        dump, confirmed_by, failure = _confirmed(read, flash, ESP32_READ_SECONDS)
+        if failure:
+            if os.path.exists(flash):
+                os.remove(flash)
+            return ({"available": False, **failure, "_exit": 1})
         app = os.path.join(out, "app.bin")
         elf = os.path.join(out, "app.elf")
         retained = {"raw_flash": os.path.abspath(flash), "_files": {os.path.abspath(flash): core.sha256(flash)}}
-        with open(flash, "rb") as fh:
-            dump = fh.read()
         applications = esp32_flash.applications(dump)
         started = next((found for found in applications if found["starts"]), None)
         if started is None or started["sha256"] is None:
-            reason = "its partition table does not show which application starts" if started is None else \
+            reason = "it shows no application that the bootloader starts" if started is None else \
                 "%s, the application that starts, lies beyond its end" % started["name"]
             return ({"available": False, "reason": "Flash dump was retained, but " + reason, "_exit": 1, **retained})
         with open(app, "wb") as fh:
@@ -304,8 +319,7 @@ def acquire_flash(run_dir, port, chunked=False, strip_app_desc=False, backend=No
                 record, fh.read(), regions=[(0, dump)], programs=applications,
                 source={"reader": "esptool", "origin": "device_dump", "origin_basis": "serial_loader_read", "mac": mac,
                         "reset_granted": bool(allow_reset)},
-                # The program running on the chip sends a checksum of what it read; the loader in its ROM sends none.
-                confirmed_by="device_checksum" if _ESP_STUB_RUNS.search(do + de) else None,
+                confirmed_by=confirmed_by,
                 device={"name": chip.removeprefix("Chip is "), "protection": "off"}, processor=identity["arch"],
                 converted_from="esp32-application" if chosen is elf else None)
         paths = [os.path.abspath(p) for p in (flash, app, elf, efuse, handoff, record) if os.path.exists(p)]
@@ -329,6 +343,41 @@ def acquire_flash(run_dir, port, chunked=False, strip_app_desc=False, backend=No
     return result
 
 
+# The readings after which a flash counts as unsettled: two, and three more.
+_READINGS = 5
+
+
+def _confirmed(read, flash, seconds, start=0):
+    """The bytes of a flash, what confirmed them, and None; or None twice, and the entries of a tool's result that say
+    why there are none.
+
+    `read(number, seconds)` makes one reading into the file `flash`, in `seconds` at most. It returns such entries when
+    the reading failed, otherwise {}, and whether the device computed a checksum that the reading was compared with.
+    Without that checksum the flash is read until two readings in a row agree. All readings share `seconds`, and none is
+    begun for which less is left than the last one took. `start` is the address of the first byte."""
+    ends, took, last = time.monotonic() + seconds, 0, [None, None]
+    for number in range(1, _READINGS + 1):
+        if os.path.lexists(flash):
+            os.remove(flash)  # What an earlier call or the last reading left behind is not this reading.
+        began = time.monotonic()
+        if ends - began < took:
+            return None, None, {'reason': 'dump failed', 'cause': 'no time is left for reading %d, and no two in a row '
+                                'agree yet' % number}
+        failure, checked = read(number, ends - began)
+        took = time.monotonic() - began
+        if failure or not os.path.isfile(flash):
+            return None, None, {'reason': 'dump failed', **(failure or {'cause': 'the read launch left no file'})}
+        with open(flash, 'rb') as stream:
+            last = [last[1], stream.read()]
+        if checked or last[0] == last[1]:
+            return last[1], 'device_checksum' if checked else 'second_reading', None
+    # A 1 for each byte that the last two readings differ in, also where one of them is shorter.
+    differ = bytes(itertools.starmap(operator.ne, itertools.zip_longest(*last)))
+    return None, None, {'reason': 'no two readings in a row agree', 'readings': number,
+                        'differing_bytes': differ.count(1), 'first_difference': '0x%08x' % (start + differ.index(1)),
+                        'last_difference': '0x%08x' % (start + differ.rindex(1))}
+
+
 # Where an STM32's main flash begins: the one address this tool reads from.
 _STM32_FLASH_START = 0x08000000
 # How long the program may run, in seconds: in the launch that shows the option bytes, in all readings together, and
@@ -337,8 +386,6 @@ _STM32_FLASH_START = 0x08000000
 STM32_IDENTIFY_SECONDS = 60
 STM32_READ_SECONDS = 450
 STM32_RETURN_SECONDS = 30
-# The readings after which the flash counts as unsettled: two, and three more.
-_STM32_READINGS = 5
 _ESCAPE_SEQUENCE = re.compile(r'\x1b(?:\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])')
 
 
@@ -366,11 +413,6 @@ def _stm32_launch(command, folder, seconds, started):
 def _stm32_line(text, pattern):
     """The first match of `pattern` in the program's `text`, without regard to letter case, or None."""
     return re.search(pattern, text, re.IGNORECASE | re.MULTILINE)
-
-
-def _stm32_address(offset):
-    """The address of the flash byte at `offset`, as the program takes it."""
-    return '0x%08x' % (_STM32_FLASH_START + offset)
 
 
 def _stm32_program(program):
@@ -469,33 +511,18 @@ def acquire_stm32_flash(run_dir, program, probe_serial_number=None, allow_reset=
     def settled(size):
         """The `size` bytes that two readings in a row agree on, and None; or None, and the result of a call that did
         not get them."""
-        ends, took, last = time.monotonic() + STM32_READ_SECONDS, 0, [None, None]
-        for number in range(1, _STM32_READINGS + 1):
-            if os.path.lexists(flash):
-                os.remove(flash)  # What an earlier call or the last reading left behind is not this reading.
-            began = time.monotonic()
-            if ends - began < took:
-                return None, unavailable('dump failed', cause='no time is left for reading %d, and no two in a row '
-                                         'agree yet; read less with size_kb' % number)
-            code, _ = launch([*connect, '--upload', _stm32_address(0), str(size), flash], ends - began,
+        def reading(number, seconds):
+            code, _ = launch([*connect, '--upload', '0x%08x' % _STM32_FLASH_START, str(size), flash], seconds,
                              'read.txt' if number == 1 else 'read-%d.txt' % number)
-            took = time.monotonic() - began
-            cause = ('the read launch exited nonzero' if code != 0 else
-                     'the read launch left no file' if not os.path.isfile(flash) else
-                     'the file is not the size asked for' if os.path.getsize(flash) != size else None)
-            if cause:
-                return None, unavailable('dump failed', cause=cause)
-            with open(flash, 'rb') as stream:
-                last = [last[1], stream.read()]
-            if last[0] == last[1]:
-                return last[1], None
-        differ = bytes(map(operator.ne, *last))  # a 1 for each byte the last two readings differ in
-        running = {} if allow_reset else {
-            'cause': 'the application runs while its flash is read and may be writing it; the reset grant halts it, '
-                     'and a smaller size_kb leaves the end of the flash out'}
-        return None, unavailable('no two readings in a row agree', readings=number, differing_bytes=differ.count(1),
-                                 first_difference=_stm32_address(differ.index(1)),
-                                 last_difference=_stm32_address(differ.rindex(1)), **running)
+            cause = ('the read launch exited nonzero' if code != 0 else 'the file is not the size asked for'
+                     if os.path.isfile(flash) and os.path.getsize(flash) != size else None)
+            return {'cause': cause} if cause else {}, False
+
+        data, _, failure = _confirmed(reading, flash, STM32_READ_SECONDS, _STM32_FLASH_START)
+        if failure and 'differing_bytes' in failure and not allow_reset:
+            failure['cause'] = ('the application runs while its flash is read and may be writing it; the reset grant '
+                                'halts it, and a smaller size_kb leaves the end of the flash out')
+        return data, unavailable(**failure) if failure else None
 
     def returned():
         """Whether one more launch let the chip run again. A launch that could not be made did not."""

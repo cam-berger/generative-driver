@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 
 SCHEMA = 'firmware-readout/2'
+# What can show that the bytes of a reading are right. A reading without any of it is not complete.
+CONFIRMATIONS = ('second_reading', 'device_checksum', 'expected_sha256')
 _INSTRUCTIONS = ('What the acquisition recorded beside the bytes of image.bin. Where image names a load_address, the '
                  'first byte of image.bin stands at that address of the device: use it instead of searching for one. '
                  'regions are the stretches of memory that were read. programs are the applications found in the first '
@@ -23,8 +25,11 @@ def write(path, image, *, source, confirmed_by, regions=(), programs=(), device=
     `image` is the bytes handed on. `load_address` is where their first byte loads and `entry` where the program
     starts; `facts` are what else is known of the image, such as its `processor`. `regions` are the stretches of
     memory that were read, each as its address and its bytes, and `programs` the applications found in the first of
-    them, with `offset` counted from its start. `confirmed_by` says what showed that the bytes are right:
-    `second_reading`, `device_checksum`, `expected_sha256`, or None. What is not known is left out."""
+    them, with `offset` counted from its start. `confirmed_by` is the one of `CONFIRMATIONS` that showed that the bytes
+    are right. What is not known is left out."""
+    if confirmed_by not in CONFIRMATIONS:
+        raise ValueError('The record of a complete reading says what confirmed it: ' + ', '.join(CONFIRMATIONS))
+
     def described(data):
         return {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
 

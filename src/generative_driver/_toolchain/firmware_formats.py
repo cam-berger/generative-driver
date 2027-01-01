@@ -10,8 +10,8 @@ FILL = 0xFF
 _UF2_MAGIC = (0x0A324655, 0x9E5D5157, 0x0AB16F30)
 # Flags of a UF2 block: what it holds is no flash but a comment or a part of a file; and it names a family.
 _UF2_NOT_MAIN_FLASH, _UF2_FILE_CONTAINER, _UF2_FAMILY = 0x00000001, 0x00001000, 0x00002000
-# The family, number and total of a block that `picotool` puts before an RP2350's program. There is no number 1 of it.
-_UF2_MARKER = ('0xe48bff57', 0, 2)
+# The family, number, total and bytes of a block that `picotool` puts before an RP2350's program. It has no number 1.
+_UF2_MARKER = ('0xe48bff57', 0, 2, b'\xef' * 256)
 
 
 class Refused(ValueError):
@@ -153,24 +153,24 @@ def _uf2(data):
         first, second, flags, address, size, number, total, family = struct.unpack_from('<8I', block)
         if (first, second, struct.unpack_from('<I', block, 508)[0]) != _UF2_MAGIC or size > 476:
             raise Refused('block %d is not a UF2 block' % index)
-        family = '0x%08x' % family if flags & _UF2_FAMILY else None
-        counted.append((family, number, total))
+        family, payload = '0x%08x' % family if flags & _UF2_FAMILY else None, block[32:32 + size]
+        counted.append((family, number, total, payload))
         if flags & (_UF2_NOT_MAIN_FLASH | _UF2_FILE_CONTAINER):
             skipped += 1
             continue
         if family and family not in families:
             families.append(family)
-        chunks.append((address, block[32:32 + size]))
+        chunks.append((address, payload))
     return chunks, None, {'family_ids': families, 'blocks_not_main_flash': skipped}, _missing_blocks(counted)
 
 
 def _missing_blocks(counted):
-    """What shows that a UF2 file is cut short, or None. `counted` is the family, or None, the number and the total of
-    each of its blocks. A device passes over the blocks of other families, their numbers and totals too, so those that
-    it takes have to be whole for each family."""
+    """What shows that a UF2 file is cut short, or None. `counted` is the family, or None, the number, the total and
+    the bytes of each of its blocks. A device passes over the blocks of other families, their numbers and totals too,
+    so those that it takes have to be whole for each family."""
     counted = [block for block in counted if block != _UF2_MARKER] or counted
     for family in dict.fromkeys(block[0] for block in counted if block[0]) or [None]:
-        taken = [(number, total) for named, number, total in counted if named in (family, None)]
+        taken = [(number, total) for named, number, total, _ in counted if named in (family, None)]
         held, whole = len({number for number, _ in taken}), max(total for _, total in taken)
         if held < whole:
             return 'it holds %d of %d blocks, so it is cut short' % (held, whole)

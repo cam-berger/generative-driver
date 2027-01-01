@@ -577,17 +577,21 @@ scripted: no physical device was read and no model ran. Behaviours 01-A1 to 01-A
 `tests/test_kit_analysis.py`.
 
 - **ESP32** (A1). `esp32_flash.applications` marks the application that the bootloader starts, by the rule of ESP-IDF
-  v5.5: the newest valid entry of the OTA data, then the factory application, and past a slot that holds no image.
-  `acquire_flash` took the factory application or the first of the table, also on a device that had been updated. Of
-  20,000 random layouts 15,575 start an application, and there the rule agreed each time with a port of Espressif's
-  code, which was written for the comparison only. Where the application that starts was not read whole, no other one is
-  handed on in its place, and the result says so. `chunked` reads the first 8 MB only, so this happens on a larger
-  flash. `test_toolkit.py` expected the next application there and was corrected.
-- **STM32** (A3, A4). The flash is read until two readings in a row agree, five at most, and nothing is handed on
-  otherwise. All readings share 450 seconds, where one had 300. Under the `reset` grant the chip stays halted from the
-  first reading to the last. One more launch is to start it again, and `returned_to_application` says whether it did. A
-  reset between two readings would let the application run, and one that counts its starts in flash would make them
-  differ.
+  v5.5: the newest valid entry of the OTA data, then the factory application, and past a slot whose image is missing or
+  damaged. `acquire_flash` took the factory application or the first of the table, also on a device that had been
+  updated. Of 20,000 random layouts 13,894 start an application, and there the rule agreed each time with a port of
+  Espressif's code, which was written for the comparison only. In 7,259 of them the first choice holds no intact image.
+  Where the application that starts was not read whole, no other one is handed on in its place, and the result says so.
+  `chunked` reads the first 8 MB only, so this happens on a larger flash. `test_toolkit.py` expected the next
+  application there and was corrected.
+- **Every reading is confirmed** (A3, A4). The owner decided on 2027-01-01 that a reading which nothing confirmed is not
+  `complete`. A flash is read until two readings in a row agree, five at most, and nothing is handed on otherwise. One
+  reading of an ESP32 is enough while the stub of `esptool` runs on the chip, since the chip then sends a checksum. In
+  the comparison above, one byte that was read wrong and not noticed gave another application 1,036 times.
+- **STM32** (A3). All readings share 450 seconds, where one had 300. Under the `reset` grant the chip stays halted from
+  the first reading to the last. One more launch is to start it again, and `returned_to_application` says whether it
+  did. A reset between two readings would let the application run, and one that counts its starts in flash would make
+  them differ.
 - **Files** (A5, A6). `acquire_firmware_artifact` hands on the bytes that an Intel HEX, S-record or UF2 file places, and
   keeps the file beside them. A file that is malformed or cut short is refused and nothing is written. The parsers had
   never been called, and three faults in them came to light. The start address of a type 3 record is a segment and an
@@ -602,12 +606,12 @@ scripted: no physical device was read and no model ran. Behaviours 01-A1 to 01-A
   that was recorded, also one whose vector table stands behind a loader, as on an RP2040. Where no Cortex-M vector table
   fits that address the map check decides as before, and the reason names the address.
 
-Limits. Two things that the flash does not show can change what an ESP32 starts: a pin that selects the factory or the
-test application, and the fuses of a bootloader with anti-rollback. An image counts by its first byte, while the
-bootloader also passes over a damaged one. In that case the wrong application is handed on until ticket 03, which
-confirms every reading, tests the checksums as well. An ESP32 read without the stub of `esptool` is read once, and its
-record says that nothing confirmed it. Of several applications in a flash only the one that starts is handed on; the
-record names the others. An ESP32's flash given as a file is not unpacked.
+Limits. Three things that the flash does not show can change what an ESP32 starts: a pin that selects the factory or the
+test application, the fuses of a bootloader with anti-rollback, and the kind and revision of the chip, which the
+bootloader compares with the image. In an image without a SHA-256 a wrong byte outside the data of its segments can go
+unnoticed, as it does in the bootloader. Of several applications in a flash only the one that starts is handed on; the
+record names the others. An ESP32's flash given as a file is not unpacked. Interpretation of a supplied device still
+gets its client's file unconverted, which ticket 02 changes.
 
 Left open: tickets 02 to 05, and F7 and F8 of analysis-front-end ticket 03 for AVR and MSP430 files.
 

@@ -308,7 +308,7 @@
     },
     {
       "name": "acquire_flash",
-      "description": "Use the explicitly selected ESP32 acquisition backend; never guess it from a serial port.\nRequires a known compatible controller. This is not a generic printer firmware-dump tool.\nOf the applications in the flash it hands on the one that the bootloader starts.\nchunked reads the first 8 MB only, in pieces that are tried again after a failure.\n",
+      "description": "Use the explicitly selected ESP32 acquisition backend; never guess it from a serial port.\nRequires a known compatible controller. This is not a generic printer firmware-dump tool.\nOf the applications in the flash it hands on the one that the bootloader starts.\nA read that the chip's own checksum does not confirm is repeated until two in a row agree, five at most; if none do, nothing is handed on.\nchunked reads the first 8 MB only, in pieces that are tried again after a failure.\n",
       "inputSchema": {
         "properties": {
           "run_dir": {
@@ -1210,7 +1210,7 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 16384,
-            "description": "Kilobytes to read from 0x08000000. Omit to read the flash size the program reports."
+            "description": "Kilobytes to read from 0x08000000. Omit to read the flash size the program reports. To read less takes less time and leaves the end of the flash out."
           }
         }
       }

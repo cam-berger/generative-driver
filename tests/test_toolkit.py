@@ -99,27 +99,29 @@ print(json.dumps({'_exit': 0}))
                 ["-p", "fixture-port", "--before", "no-reset", "--after", "no-reset", "chip-id"])
             self.assertFalse(json.loads(result.stdout)["available"])
 
-    @staticmethod
-    def _esp_flash_image(entries):
+    # The smallest application image whose checksum is right: a header without segments, and the checksum as the last
+    # byte of the second block of 16.
+    _ESP_APPLICATION = b"\xe9" + bytes(30) + b"\xef"
+
+    def _esp_flash_image(self, entries):
         import struct
         image = bytearray(b"\xff" * 0x30000)
         for i, (kind, sub, offset, size, label) in enumerate(entries):
             image[0x8000 + 32 * i:0x8000 + 32 * (i + 1)] = (
                 b"\xaa\x50" + struct.pack("<BBII", kind, sub, offset, size) + label.ljust(16, b"\0") + b"\0" * 4)
-            image[offset] = 0xE9
-            image[offset + 1:offset + size] = bytes([i + 1]) * (size - 1)
+            image[offset:offset + size] = self._ESP_APPLICATION.ljust(size, bytes([i + 1]))
         return bytes(image)
 
     def _esp_fake_sh(self, commands, image, app_seen=None, fuses=(0, "SPI_BOOT_CRYPT_CNT = Disable\nSECURE_BOOT_EN = False\n"), convert_ok=True):
         def fake_sh(cmd, cwd=None, env=None, timeout=900):
             commands.append(cmd)
             if "chip-id" in cmd:
-                return 0, "Chip is ESP32-S3 (QFN56)\nMAC: 80:45:6b:2d:2f:6c\n", ""
+                return 0, "Stub flasher running.\nChip is ESP32-S3 (QFN56)\nMAC: 80:45:6b:2d:2f:6c\n", ""
             if "summary" in cmd:
                 return fuses[0], fuses[1], "fuse stderr"
             if "read-flash" in cmd:
                 Path(cmd[-1]).write_bytes(image)
-                return 0, "", ""
+                return 0, "Stub flasher running.\n", ""
             if any(str(c).endswith("esp_image_to_elf.py") for c in cmd):
                 if app_seen is not None:
                     app_seen.append(Path(cmd[-2]).read_bytes())
@@ -218,8 +220,7 @@ print(json.dumps({'_exit': 0}))
                 self.assertIn("Fuse read failed", result["reason"], result)
                 self.assertIs(result["returned_to_application"], False)
 
-    @staticmethod
-    def _raw_table_image(entries, size=0x30000):
+    def _raw_table_image(self, entries, size=0x30000):
         """Dump with a partition table at 0x8000; entries are (type, subtype, offset, size), taken as given."""
         import struct
         image = bytearray(b"\xff" * size)
@@ -227,9 +228,9 @@ print(json.dumps({'_exit': 0}))
             at = 0x8000 + 32 * i
             image[at:at + 32] = b"\xaa\x50" + struct.pack("<BBII", kind, sub, offset, length) + b"x".ljust(16, b"\0") + b"\0" * 4
         for kind, sub, offset, length in entries:
-            if kind == 0 and 0 < length and offset + length <= size:
-                image[offset:offset + length] = bytes([sub + 1]) * length
-        return bytes(image)
+            if kind == 0 and length:
+                image[offset:offset + length] = self._ESP_APPLICATION.ljust(length, bytes([sub + 1]))
+        return bytes(image[:size])
 
     def test_esp_flash_carving_bounds_and_selection(self):
         from unittest.mock import patch

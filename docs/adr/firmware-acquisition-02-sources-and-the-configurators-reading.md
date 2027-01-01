@@ -15,7 +15,8 @@ Workstream [`firmware-acquisition`](0020-one-reader-with-a-table-of-methods.md#w
   nothing after a restart.
 - Interpretation gets one image or none. Of an ESP32 with several applications it learns of the others by name only,
   and with two binary files among the acquired ones it is skipped.
-- A run on a supplied device interprets its client's file as it is, also one in Intel HEX, S-record or UF2.
+- On a supplied device interpretation gets its client's file as it is and no load address. The acquire stage's import
+  converts a file in Intel HEX, S-record or UF2, and that image is not the one interpreted.
 
 ## What to build
 
@@ -37,7 +38,8 @@ Workstream [`firmware-acquisition`](0020-one-reader-with-a-table-of-methods.md#w
   one. The others lie beside it, and `TASKS.json` names each by its offset.
 - **The record** gains `returned_to_application`, which is false when a stopped device could not be started again.
 - A binding's `debug_probe` becomes a source, tried after the listed ones.
-- The firmware file of a supplied device is converted as an imported one is.
+- Interpretation of a supplied device gets the converted image and its load address, as it does for an imported file.
+  The owner decided on 2027-01-01 that such a file is converted and not refused.
 
 ## Behaviours to test first
 

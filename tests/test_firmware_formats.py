@@ -160,6 +160,8 @@ class FormatTests(unittest.TestCase):
                 ('from picotool', marker + program([0], 1), None),
                 ('from picotool, the last block missing', marker + program([0, 1], 3), '2 of 3'),
                 ('from picotool, only its own block', marker, '1 of 2'),
+                ('a program of two blocks in the family of that block', program([0, 1], 2, 0xE48BFF57), None),
+                ('a program in the family of that block, the last one missing', program([0], 2, 0xE48BFF57), '1 of 2'),
                 ('two files in one', program([0, 1, 2], 3) + program([0], 1, 0xADA52840, 0x26000), None),
                 ('two files in one, the second cut short',
                  program([0, 1, 2], 3) + program([0, 1], 4, 0xADA52840, 0x26000), '2 of 4')):

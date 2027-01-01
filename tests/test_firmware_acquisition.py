@@ -4,18 +4,23 @@
 documents. So these tests show which bytes the tools hand on. They are no evidence of a physical device."""
 import hashlib
 import json
+import os
 import struct
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 import zlib
 from pathlib import Path
 from unittest.mock import patch
 
-from generative_driver import firmware_readout
-from generative_driver._toolchain import core
+from generative_driver import firmware_readout, tool_process
+from generative_driver._toolchain import acquire, core
 from generative_driver.toolkit import call_tool
 from interpret_task_fixtures import cortex_m_image, stand_in_ghidra
 from test_acquisition_pipeline import acquisition, eventually
+from test_esp_image import app_image
 from test_firmware_formats import hex_line, srec_line, uf2_block
 
 FACTORY, TEST = 0x00, 0x20
@@ -34,16 +39,13 @@ def ota_entry(sequence, state=0xFFFFFFFF, crc=None):
     return number + b'\xff' * 20 + struct.pack('<II', state, zlib.crc32(number, 0xFFFFFFFF) if crc is None else crc)
 
 
-def application(name, chip_id=9):
-    """An application image for the ESP32-S3: one segment of flash-mapped data that holds `name`."""
-    header = bytearray(24)
-    struct.pack_into('<BBBBI', header, 0, 0xE9, 1, 2, 0x20, 0x42000020)
-    struct.pack_into('<H', header, 12, chip_id)
-    text = name.encode().ljust(64, b'.')
-    return bytes(header) + struct.pack('<II', 0x3C000020, len(text)) + text
+def application(name, digest=True):
+    """An application image for the ESP32-S3: one segment of flash-mapped data that holds `name` from byte 32 on. Its
+    checksum is byte 111, and with `digest` its SHA-256 follows."""
+    return app_image(9, [(0x3C000020, name.encode().ljust(64, b'.'))], 0x42000020, digest)
 
 
-def flash_image(applications, ota=None, blank=()):
+def flash_image(applications, ota=None, blank=(), digest=True):
     """A 1 MB flash with a partition for each of `applications`, pairs of a subtype and a name in the table's order.
     Each partition holds the image of its name, but the `blank` ones hold none. `ota` gives the two entries of the
     OTA data; with None the table has no such partition."""
@@ -58,7 +60,7 @@ def flash_image(applications, ota=None, blank=()):
         offset = 0x10000 * (number + 1)
         table.append((0, subtype, offset, 0x10000, name))
         if name not in blank:
-            image = application(name)
+            image = application(name, digest)
             flash[offset:offset + len(image)] = image
     for number, (kind, subtype, offset, size, name) in enumerate(table):
         at = 0x8000 + 32 * number
@@ -67,21 +69,38 @@ def flash_image(applications, ota=None, blank=()):
     return bytes(flash)
 
 
-def esptool(flash, says='Running stub flasher...\nStub flasher running.\n'):
-    """Stands in for the launches of `esptool` and `espefuse` on an unprotected ESP32-S3 that holds `flash`. A reading
-    prints `says`. The converter is the kit's own program and runs."""
-    launch = core.sh
+def esptool(*flashes, says='Running stub flasher...\nStub flasher running.\n', launches=None, takes=0):
+    """Stands in for the launches of `esptool` and `espefuse` on an unprotected ESP32-S3, and keeps them in `launches`.
+    Each reading finds the next of `flashes`, where None is one that leaves no file and a number the exit code of one
+    that fails. It takes `takes` seconds and is stopped where its launch gives it less. Every launch of `esptool` prints
+    `says`. The converter is the kit's own program and runs."""
+    launch, flashes = core.sh, iter(flashes)
 
     def run(command, cwd=None, env=None, timeout=900):
+        if '-p' not in command and not command[1].endswith('read_flash_chunked.py'):
+            return launch(command, cwd=cwd, env=env, timeout=timeout)
+        if launches is not None:
+            launches.append(command)
         if 'chip-id' in command:
-            return 0, 'Chip is ESP32-S3 (QFN56)\nMAC: 80:45:6b:2d:2f:6c\n', ''
+            return 0, says + 'Chip is ESP32-S3 (QFN56)\nMAC: 80:45:6b:2d:2f:6c\n', ''
         if 'summary' in command:
             return 0, 'SPI_BOOT_CRYPT_CNT = Disable\nSECURE_BOOT_EN = False\n', ''
-        if 'read-flash' in command:
+        if takes > timeout:
+            raise subprocess.TimeoutExpired(command, timeout)
+        time.sleep(takes)
+        flash = next(flashes)
+        if isinstance(flash, int):
+            return flash, says, 'A fatal error occurred: Failed to read flash block.'
+        if flash is not None:
             Path(command[-1]).write_bytes(flash)
-            return 0, says, ''
-        return launch(command, cwd=cwd, env=env, timeout=timeout)
+        return 0, says, ''
     return patch.object(core, 'sh', run)
+
+
+def changed(flash, name, at):
+    """The flash with another byte at `at` in the image of that name."""
+    at += flash.index(name.encode().ljust(64, b'.')) - 32
+    return flash[:at] + bytes([flash[at] ^ 0x40]) + flash[at + 1:]
 
 
 def with_size(flash, name, size):
@@ -103,9 +122,12 @@ class AcquireCase(unittest.TestCase):
         self.run_dir = self.root / ('run-%d' % self.runs)
         return str(self.run_dir)
 
-    def read_esp32(self, flash, **printed):
-        with esptool(flash, **printed):
-            return call_tool('acquire_flash', {'run_dir': self.fresh(), 'port': '/dev/cu.fake', 'backend': 'esp32'})
+    def read_esp32(self, *flashes, asked=(), **launched):
+        """The result of reading an ESP32 whose readings find `flashes`, one after the other. `asked` holds more
+        arguments of the call."""
+        with esptool(*flashes, **launched):
+            return call_tool('acquire_flash', {'run_dir': self.fresh(), 'port': '/dev/cu.fake', 'backend': 'esp32',
+                                               **dict(asked)})
 
     def import_file(self, name, data, **declared):
         """The result of importing a file of these bytes into the run folder in use."""
@@ -130,6 +152,14 @@ class StartedApplicationTests(AcquireCase):
         self.assertIs(result.get('available'), True, result)
         carved = (self.run_dir / 'acquire' / 'app.bin').read_bytes()
         return carved[32:96].rstrip(b'.').decode('ascii', 'replace')
+
+    def nothing_is_handed_on(self, flash, reason):
+        """A reading of `flash` is kept, gives no image, and says `reason`."""
+        result = self.read_esp32(flash)
+        self.assertEqual((result.get('available'), result.get('_exit')), (False, 1), result)
+        self.assertIn(reason, result['reason'])
+        self.assertEqual(Path(result['raw_flash']).read_bytes(), flash)
+        self.assertEqual(list(self.run_dir.glob('acquire/interpret-input*')), [])
 
     def test_01_A1_the_application_that_the_ota_data_selects_is_handed_on(self):
         cases = (
@@ -187,6 +217,23 @@ class StartedApplicationTests(AcquireCase):
             with self.subTest(label):
                 self.assertEqual(self.started(flash_image(applications, ota, blank)), name)
 
+    def test_01_A1_a_damaged_image_is_passed_over_as_one_that_is_not_there(self):
+        # The bootloader tests the checksum of an image, and the SHA-256 behind it where the header announces one.
+        for digest, places in ((True, {'the number of segments': 1, 'the length of a segment': 30, 'its data': 60,
+                                       'the checksum': 111, 'the SHA-256': 120, 'the field for the chip': 13}),
+                               (False, {'the number of segments': 1, 'the length of a segment': 30, 'its data': 60,
+                                        'the checksum': 111})):
+            flash = flash_image(ALL, (ota_entry(1), ota_entry(2)), digest=digest)
+            self.assertEqual(self.started(flash), 'ota_1')
+            for label, at in places.items():
+                with self.subTest(label, digest=digest):
+                    self.assertEqual(self.started(changed(flash, 'ota_1', at)), 'ota_0')
+        for size in 1, 16, 96:
+            with self.subTest('the table gives it less room than it takes', size=size):
+                self.assertEqual(self.started(with_size(flash, 'ota_1', size)), 'ota_0')
+        with self.subTest('no image is left'):
+            flash = changed(changed(flash_image(SLOTS, (ota_entry(1), EMPTY)), 'ota_0', 60), 'ota_1', 60)
+            self.nothing_is_handed_on(flash, 'shows no application that the bootloader starts')
 
     def test_01_A1_a_slot_counts_also_where_the_table_gives_it_no_room(self):
         # The fifth update of three slots goes to the second one, and that of two slots would go to the first.
@@ -198,19 +245,17 @@ class StartedApplicationTests(AcquireCase):
         flash = flash_image(ALL, (ota_entry(1), ota_entry(2)))
         for label, end in (('it begins behind the end', 0x30000), ('it goes on behind the end', 0x38000)):
             with self.subTest(label):
-                result = self.read_esp32(flash[:end])
-                self.assertEqual((result.get('available'), result.get('_exit')), (False, 1), result)
-                self.assertIn('ota_1, the application that starts, lies beyond its end', result['reason'])
-                self.assertEqual(Path(result['raw_flash']).read_bytes(), flash[:end])
-                self.assertEqual(list(self.run_dir.glob('acquire/interpret-input*')), [])
+                self.nothing_is_handed_on(flash[:end], 'ota_1, the application that starts, lies beyond its end')
         with self.subTest('another one starts'):
             self.assertEqual(self.started(flash_image(ALL, (ota_entry(1), EMPTY))[:0x30000]), 'ota_0')
+        with self.subTest('its first byte shows that no image is there'):
+            blank = flash_image(ALL, (ota_entry(1), ota_entry(2)), blank=['ota_1'])
+            self.assertEqual(self.started(blank[:0x38000]), 'ota_0')
 
     def test_01_A1_without_both_entries_of_the_ota_data_nothing_is_handed_on(self):
         # The bootloader stops too where the partition has no room for them.
-        result = self.read_esp32(with_size(flash_image(ALL, (ota_entry(1), EMPTY)), 'otadata', 0x1000))
-        self.assertEqual((result.get('available'), result.get('_exit')), (False, 1), result)
-        self.assertIn('does not show which application starts', result['reason'])
+        self.nothing_is_handed_on(with_size(flash_image(ALL, (ota_entry(1), EMPTY)), 'otadata', 0x1000),
+                                  'shows no application that the bootloader starts')
 
 
 class RecordCase(AcquireCase):
@@ -265,25 +310,129 @@ class RecordTests(RecordCase):
         self.assertEqual([(program['name'], 'sha256' in program) for program in record['programs']],
                          [('factory', True), ('ota_0', True), ('ota_1', False)])
 
-    def test_01_A2_a_reading_without_esptools_own_program_on_the_chip_is_not_said_to_be_confirmed(self):
-        # That program sends a checksum of what it read and esptool compares it; the chip's ROM loader sends none.
-        flash = flash_image([(FACTORY, 'factory')])
-        for says, confirmed_by in (('Stub running...\n', 'device_checksum'),
-                                   ('Stub flasher is already running. No upload is necessary.\n', 'device_checksum'),
-                                   ('Stub flasher is not yet supported on ESP32-X, it has been disabled.\n', None)):
-            with self.subTest(says=says):
-                self.assertEqual(self.record(self.read_esp32(flash, says=says))['confirmed_by'], confirmed_by)
-
     def test_01_A2_the_evidence_says_what_the_bootloader_passed_over(self):
         for label, ota, blank, name, said in (
                 ('an update that was given up', (ota_entry(1), ota_entry(2, state=4)), (), 'ota_0',
                  'Number 2 does not count'),
-                ('a slot without an image', (ota_entry(1), ota_entry(2)), ['ota_1'], 'ota_0', 'no application image')):
+                ('a slot without an image', (ota_entry(1), ota_entry(2)), ['ota_1'], 'ota_0',
+                 'no intact image in ota_1')):
             with self.subTest(label):
                 record = self.record(self.read_esp32(flash_image(ALL, ota, blank)))
                 started, = [program for program in record['programs'] if program['starts']]
                 self.assertEqual(started['name'], name)
                 self.assertIn(said, started['evidence'])
+
+
+class ConfirmedReadingTests(RecordCase):
+    """A reading of an ESP32 counts once something confirmed it. While esptool's own program, the stub, runs on the
+    chip, it sends a checksum of what it read, and esptool compares it. The loader in the chip's ROM sends none, and
+    then the flash is read until two readings in a row agree."""
+    FLASH = flash_image([(FACTORY, 'factory')])
+    NO_STUB = 'Stub flasher is not yet supported on ESP32-X, it has been disabled.\n'
+
+    def misread(self, *places):
+        """Readings of the flash with a wrong byte at each of `places` in its image."""
+        return [changed(self.FLASH, 'factory', at) for at in places]
+
+    def read_again(self, *flashes, **launched):
+        """The result of reading a chip on which the stub does not run, and how many readings were made."""
+        launches = []
+        result = self.read_esp32(*flashes, says=self.NO_STUB, launches=launches, **launched)
+        return result, sum('chip-id' not in launch and 'summary' not in launch for launch in launches)
+
+    def refused(self, result, *said):
+        """The call gave nothing, says why, and left nothing of the readings."""
+        self.assertEqual((result.get('available'), result.get('_exit')), (False, 1), result)
+        self.assertEqual((result['reason'], *([result['cause']] if 'cause' in result else [])), said)
+        self.assertEqual([path.name for path in (self.run_dir / 'acquire').iterdir()], ['efuse.txt'])
+
+    def test_01_A3_one_reading_of_an_esp32_is_enough_when_the_chip_confirms_it(self):
+        for says in 'Stub running...\n', 'Stub flasher is already running. No upload is necessary.\n':
+            with self.subTest(says=says):
+                self.assertEqual(self.record(self.read_esp32(self.FLASH, says=says))['confirmed_by'], 'device_checksum')
+
+    def test_01_A3_an_esp32_that_sends_no_checksum_is_read_until_two_readings_in_a_row_agree(self):
+        for label, wrong, readings in (('the second confirms the first', [], 2), ('the first is wrong', [60], 3),
+                                       ('the first three are wrong', [60, 61, 62], 5)):
+            with self.subTest(label):
+                result, made = self.read_again(*self.misread(*wrong), self.FLASH, self.FLASH)
+                self.assertEqual((self.record(result)['confirmed_by'], made), ('second_reading', readings))
+                self.assertEqual(Path(result['artifacts'][0]).read_bytes(), self.FLASH)
+
+    def test_01_A4_an_esp32_whose_readings_never_agree_hands_on_nothing(self):
+        result, made = self.read_again(*self.misread(60, 61, 62, 63), self.FLASH)
+        self.refused(result, 'no two readings in a row agree')
+        self.assertEqual((made, result['readings']), (5, 5))
+        # The last two differ in the one byte that the fourth got wrong.
+        place = '0x%08x' % (0x10000 + 63)
+        self.assertEqual((result['differing_bytes'], result['first_difference'], result['last_difference']),
+                         (1, place, place))
+        with self.subTest('a reading that ends early'):
+            short = self.FLASH[:-4096]
+            result, _ = self.read_again(*[short, self.FLASH] * 2, short)
+            self.refused(result, 'no two readings in a row agree')
+            self.assertEqual((result['differing_bytes'], result['first_difference']), (4096, '0x%08x' % len(short)))
+        with self.subTest('a launch that leaves no file'):
+            result, _ = self.read_again(self.FLASH, None)
+            self.refused(result, 'dump failed', 'the read launch left no file')
+
+    def test_01_A3_a_reading_of_an_esp32_that_does_not_fit_into_the_call_is_not_begun(self):
+        self.assertLessEqual(acquire.ESP32_READ_SECONDS + 60, tool_process.LIMIT_SECONDS)
+        with patch.object(acquire, 'ESP32_READ_SECONDS', 1):
+            result, made = self.read_again(self.FLASH, self.FLASH, takes=.6)
+            self.refused(result, 'dump failed', 'no time is left for reading 2, and no two in a row agree yet')
+            self.assertEqual(made, 1)
+            with self.subTest('one that the chip confirmed needs no other'):
+                self.assertIs(self.read_esp32(self.FLASH, takes=.6).get('available'), True)
+
+    def test_01_A3_an_esp32_whose_reading_fails_is_returned_to_its_application(self):
+        # The launch that fails would have restarted the chip at its end, so one more has to.
+        for label, flash, limit, takes, said in (
+                ('the launch fails', 2, 480, 0, []),
+                ('the launch takes too long', self.FLASH, .1, .2,
+                 ['the read launch took longer than the 0 seconds left'])):
+            with self.subTest(label), patch.object(acquire, 'ESP32_READ_SECONDS', limit):
+                launches = []
+                result = self.read_esp32(flash, takes=takes, launches=launches, asked={'allow_reset': True})
+                self.refused(result, 'dump failed', *said)
+                self.assertIs(result['returned_to_application'], True)
+                self.assertEqual([('chip-id' in launch, 'hard-reset' in launch) for launch in launches[-2:]],
+                                 [(False, True), (True, True)])
+
+    def test_01_A3_an_esp32s_application_does_not_run_between_two_readings(self):
+        # It could write the flash, so the one launch that restarts the chip is the last.
+        for says in 'Stub flasher running.\n', self.NO_STUB:
+            for asked in {}, {'allow_reset': True}, {'allow_reset': True, 'chunked': True}:
+                with self.subTest(says=says, asked=asked):
+                    launches = []
+                    result = self.read_esp32(self.FLASH, self.FLASH, says=says, launches=launches, asked=asked)
+                    self.assertIs(result.get('available'), True, result)
+                    self.assertEqual([number for number, launch in enumerate(launches, 1) if 'hard-reset' in launch],
+                                     [len(launches)] if asked else [])
+                    self.assertIs(result.get('returned_to_application'), True if asked else None)
+
+    def test_01_A3_a_reading_in_pieces_is_confirmed_by_the_chip_only_when_every_piece_is(self):
+        # A stand-in for the module `esptool`, which reads the piece that its arguments name.
+        (self.root / 'esptool.py').write_text(
+            'import os, sys\n'
+            'offset, size, path = sys.argv[-3:]\n'
+            'open(path, "wb").write(bytes([int(offset) >> 20]) * int(size, 16))\n'
+            'print("Stub flasher running." if offset not in os.environ["WITHOUT_STUB"].split() else "No stub.")\n',
+            encoding='utf-8')
+        script, whole = Path(core.BENCH) / 'tools' / 'read_flash_chunked.py', self.root / 'flash.bin'
+        for without, confirmed in (('', True), ('0', False), ('1048576', False)):
+            with self.subTest(without=without), \
+                    patch.dict(os.environ, {'PYTHONPATH': str(self.root), 'WITHOUT_STUB': without}):
+                code, said, _ = core.sh([sys.executable, str(script), 'port', '2', str(whole)])
+                self.assertEqual((code, whole.read_bytes()), (0, b'\0' * 0x100000 + b'\1' * 0x100000))
+                self.assertEqual(bool(acquire._ESP_STUB_RUNS.search(said)), confirmed, said)
+
+    def test_01_A3_no_record_is_written_of_a_reading_that_nothing_confirmed(self):
+        path = self.root / 'provenance.json'
+        for confirmed_by in (None, 'a guess'):
+            with self.subTest(confirmed_by=confirmed_by), self.assertRaisesRegex(ValueError, 'what confirmed'):
+                firmware_readout.write(path, b'image', source={}, confirmed_by=confirmed_by)
+        self.assertFalse(path.exists())
 
 
 PROGRAM = b'\x00\x40\x00\x20\x11\x00\x00\x08' + bytes(range(56))

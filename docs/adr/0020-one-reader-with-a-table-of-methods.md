@@ -146,8 +146,8 @@ Seams: client interface (start request), configurator (leases, reading, restart)
     "image": {"size": 912384, "sha256": "...", "processor": "xtensa", "converted_from": "esp32-application"}}
    ```
 
-   `confirmed_by` is `second_reading`, `device_checksum`, `expected_sha256` or null. `image` may also hold
-   `load_address`, `entry` and `evidence`.
+   `confirmed_by` is `second_reading`, `device_checksum` or `expected_sha256`. A reading that nothing confirmed is not
+   `complete`, and it leaves no record. `image` may also hold `load_address`, `entry` and `evidence`.
 
 ### Tickets
 

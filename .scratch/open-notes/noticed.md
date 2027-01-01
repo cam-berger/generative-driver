@@ -85,7 +85,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   shows it as `descriptor_errors`, a name the interface does not offer. (untangle)
 - `start_request.py:143`: the form of `evaluation_token_sha256` is checked only for a run on a supplied device. A run
   without one keeps any value given under that key, unchecked. (untangle)
-- `configurator.py:108` and `:118` and `device_recovery.py:24`: the reasons with which a stage stops for an uncertain
+- `configurator.py:108` and `:118` and `device_recovery.py:27`: the reasons with which a stage stops for an uncertain
   effect still say "operator reconciliation". They are not the refusal of a dispatch, so the dispatch-outcome Run kept
   their texts. (dispatch-outcome)
 - `device_evidence.py:328`, `stage_preparation.py:131`, `stage_check.py:85` and `device_first.py:48` name
@@ -158,9 +158,9 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   copy. When the copy is refused or cannot be read back, the call ends as `tool.abandoned`, and a write stays
   uncertain although nothing reached the device. The dispatch-outcome Spec left the clearing out of scope (01-B10).
   (dispatch-outcome, package-format)
-- `device_recovery.py:31` (`_generated`) and `:85` raise on a stored result that is truthy and no object;
+- `device_recovery.py:34` (`_generated`) and `:88` raise on a stored result that is truthy and no object;
   `diagnostic_faults` guards its own call. (dispatch-outcome)
-- `device_recovery.py:168`, `reconcile`: when the device is replaced after the worker of `probe` has ended, the
+- `device_recovery.py:174`, `reconcile`: when the device is replaced after the worker of `probe` has ended, the
   journal of device calls that `ground` reads does not say so. It does when the worker asked for the new device
   (`supplied/stages.py:639`, `record_replacement`). `ground` may take a setting that is gone for a fault. (run-faults)
 - `dispatch_outcome.py:149`: `_outcome` imports `interface_runtime.faults` inside the function, so each reading of an

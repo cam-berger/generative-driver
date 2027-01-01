@@ -605,8 +605,10 @@ workers; no model ran. The ticket had no file of its own.
   (R8). The client interface is version 8, since `replace` can now come while a worker runs (R7).
 
 The build settled two points that the design left open. A generated tool of the same name keeps the name, and fresh
-reuse of that package then has no replacement. A call of the tool that was cancelled, or ran out of time, while it
-waited for its turn replaces nothing.
+reuse of that package then has no replacement. A call of the tool replaces nothing when it was cancelled while it
+waited for its turn, or has less than a minute left by then. A cancel of the run that comes before the commit leaves
+nothing of the replacement recorded; one that comes later waits for the commit. The tool takes no request id, since a
+second call after one that worked finds nothing uncertain.
 
 Limits. Three is a judgement that no run has measured. What the earlier calls set is gone with the old device, and the
 worker has to set it again. When the provider has replaced the device but the configurator could not verify or record

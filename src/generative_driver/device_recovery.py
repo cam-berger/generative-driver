@@ -18,6 +18,9 @@ LIVE_TOOLS = ('interface_execute', 'probe_run', 'emit_test_live')
 # works: a worker may send the write that fails again each time.
 TOOL = 'replace_device'
 LIMIT = 3
+# A replacement that a worker asks for starts only while its call has this much time left, so that the worker learns of
+# it: 30 seconds for the provider, and the 30 that the client waits longer for the provider's answer.
+LEAST_SECONDS = 60
 FIRST_STATE = ('A new device runs in place of the old one, in its first state: what earlier calls set or selected is '
                'gone. The uncertain call was not repeated.')
 _CANCELLED = 'Recovery cancelled before durable reconciliation'
@@ -113,7 +116,8 @@ def _effects(record, db, run_id, assignment):
 def _replace(controller, run_id, spec, assignment, progress, *, expires=None, store=None, **facts):
     """Have the provider replace the run's supplied device for the uncertain effects of `assignment`. The result is the
     `recovery` to commit: the assignment, the effects, `facts` and the verified receipt. `store(recovery)` commits it
-    before this returns; without one the caller does. `expires` is when the caller must have its answer.
+    before this returns; without one the caller does. `expires` is when the caller must have its answer, more than
+    30 seconds from now.
 
     None when no replacement settles the effects (`_effects`) or no client supplies the device, and nothing was started.
     Once one was started, anything that goes wrong raises `_Unreplaced`."""
@@ -130,7 +134,7 @@ def _replace(controller, run_id, spec, assignment, progress, *, expires=None, st
         seconds = ends - time.time()
         if expires is not None:
             # The client waits for the answer 30 seconds longer than the deadline it gives the provider.
-            seconds = min(seconds, max(1.0, expires - time.monotonic() - 30))
+            seconds = min(seconds, expires - time.monotonic() - 30)
         receipt = open_device(spec['device']).replace(held.get('session_id'), effects['unresolved_evidence_ids'],
                                                       effects['unresolved_dispatch_ids'],
                                                       deadline_seconds=max(0.0, seconds))
@@ -151,16 +155,18 @@ def _replace(controller, run_id, spec, assignment, progress, *, expires=None, st
 
 def commit(controller, run_id, recovery, progress, db):
     """The run's `progress` with the replacement as its device, which the caller stores in the transaction `db`. There
-    the lease moves from the stopped device's binding to the new one's, and the effects it replaced are settled."""
+    the lease moves from the stopped device's binding to the new one's, and the effects it replaced are settled. A run
+    that was cancelled by then takes no replacement."""
     held, receipt = progress.get('device'), recovery['receipt']
     if not held:
         raise SafetyError('An emulator recovery commits only on a device the client provides')
-    if controller._closing:
-        raise RuntimeError(_CANCELLED)
     if held.get('binding'):
         db.execute('DELETE FROM bindings WHERE identity=? AND run_id=?', (lease_key(held['binding']), run_id))
     controller._claim_binding(receipt['binding'], run_id, db)
     controller.dispatch_record.resolve_by_replacement(run_id, db)
+    # The transaction has written, so a cancel that is not seen here waits until it has ended.
+    if controller._closing or db.execute('SELECT cancelled FROM runs WHERE id=?', (run_id,)).fetchone()['cancelled']:
+        raise RuntimeError(_CANCELLED)
     return {**progress, 'device': {'session_id': receipt['new_session_id'], 'binding': receipt['binding'],
                                    'receipts': [*held.get('receipts', []), receipt]}}
 
@@ -234,14 +240,15 @@ def for_worker(controller, run, assignment, arguments, expires=None):
     run_id, stage = run['id'], assignment['stage']
     if arguments:
         raise ValueError(TOOL + ' takes no arguments')
-    if not run['uncertain']:
-        raise ValueError('No effect is uncertain, so the device is not replaced')
-    if expires is not None and time.monotonic() >= expires:
-        raise ValueError("The call's deadline passed before its turn, so the device is not replaced")
     with controller.store.db() as db:
         left, progress = _left(db, run_id, assignment), controller.store.progress(run_id, db)
+    if not run['uncertain']:
+        # The number tells a worker that did not get the answer to an earlier call that the call worked.
+        raise ValueError(f'No effect is uncertain, so the device is not replaced ({left} left in this stage)')
     if left <= 0:
         raise ValueError(f'The {LIMIT} replacements of this stage are used up')
+    if expires is not None and expires - time.monotonic() < LEAST_SECONDS:
+        raise ValueError('This call waited too long for its turn, so the device is not replaced. Call it again')
 
     def at_once(recovery):
         from .supplied.stages import record_replacement

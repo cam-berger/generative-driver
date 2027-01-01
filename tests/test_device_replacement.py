@@ -453,15 +453,18 @@ class RefusedTests(GaugeCase):
             with self.subTest(stage=stage):
                 gauge, told = self.gauge(), []
                 result = self.go(gauge, {stage: lambda hands: told.extend(
-                    [hands.replace(), hands.write(99), hands.replace(reason='stuck'), hands.replace()])})
-                self.assertEqual([str(told[0]), str(told[2])], [
-                    'No effect is uncertain, so the device is not replaced', TOOL + ' takes no arguments'])
-                # Neither counts, and both are among what the stage's tools refused.
+                    [hands.replace(), hands.write(99), hands.replace(reason='stuck'), hands.replace(),
+                     hands.replace()])})
+                # A worker that did not get the answer to its call learns from the number that the call worked.
+                settled = 'No effect is uncertain, so the device is not replaced ({} left in this stage)'
+                refused = [str(told[place]) for place in (0, 2, 4)]
+                self.assertEqual(refused, [settled.format(3), TOOL + ' takes no arguments', settled.format(2)])
+                # None of them counts, and all are among what the stage's tools refused.
                 self.assertEqual((told[3]['outputs']['replacements_left'], len(gauge.sent('replace'))), (2, 1))
                 [handoff] = self.handoffs(result, stage)
                 refusals = [refusal for refusal in handoff['notes']['inline']['configurator']['tool_refusals']
                             if refusal['name'] == TOOL]
-                self.assertEqual([refusal['reason'] for refusal in refusals], [str(told[0]), str(told[2])])
+                self.assertEqual([refusal['reason'] for refusal in refusals], refused)
 
     def test_12_R5_an_effect_that_is_not_the_models_is_left_to_the_operator(self):
         gauge, told = self.gauge(), []
@@ -574,6 +577,27 @@ class RefusedTests(GaugeCase):
         self.assertEqual((result['status'], result['uncertain_effect'], result['emulator_recoveries']),
                          ('cancelled', True, []), result['reason'])
 
+    def test_12_R6_a_cancel_in_the_last_moment_before_the_commit_comes_first(self):
+        gauge, told, commit = self.gauge(), [], device_recovery.commit
+
+        def overtaken(controller, run_id, *recorded):
+            controller.call('cancel', {'run_id': run_id})
+            return commit(controller, run_id, *recorded)
+
+        def work(hands):
+            hands.write(99)
+            with patch.object(device_recovery, 'commit', overtaken):
+                told.append(hands.replace())
+            told.append(hands.recorded())
+        first = {'session_id': gauge.session_id, 'binding': gauge.binding}
+        result = self.go(gauge, {'probe': work})
+        refused, recorded = told
+        self.assertEqual(str(refused), UNCHANGED + 'Recovery cancelled before durable reconciliation')
+        self.assertEqual(recorded, {**first, 'receipts': [], 'assigned': first['binding'], 'uncertain': True,
+                                    'pending': 1, 'leases': [lease_key(first['binding'])]})
+        self.assertEqual((result['status'], result['uncertain_effect'], result['emulator_recoveries']),
+                         ('cancelled', True, []), result['reason'])
+
     def test_12_R6_a_request_that_was_cancelled_before_its_turn_replaces_nothing(self):
         gauge, told = self.gauge(), []
 
@@ -587,21 +611,24 @@ class RefusedTests(GaugeCase):
         self.assertEqual([reply['error']['code'] for reply in told[:2]], ['cancelled'] * 2)
         self.assertEqual((told[2]['outputs']['replacements_left'], len(gauge.sent('replace'))), (2, 1))
 
-    def test_12_R6_a_request_whose_time_ended_before_its_turn_replaces_nothing(self):
+    def test_12_R6_a_request_that_waited_too_long_for_its_turn_replaces_nothing(self):
         for stage in ('probe', 'reuse'):
             with self.subTest(stage=stage):
                 gauge, told = self.gauge(), []
 
                 def work(hands):
                     hands.write(99)
-                    # Its caller waits no longer, so it would not learn that the device is a new one.
-                    with patch.object(tool_process, 'LIMIT_SECONDS', 0):
-                        told.append(hands.replace())
-                    told.append(hands.replace())
+                    # How long the service still has for the call when it is its turn. The provider's answer may take 30
+                    # seconds longer than the deadline it gets, and the worker has to learn that the device is new.
+                    for seconds in (0, 59, 90):
+                        with patch.object(tool_process, 'LIMIT_SECONDS', seconds):
+                            told.append(hands.replace())
                 self.go(gauge, {stage: work})
-                self.assertEqual(str(told[0]),
-                                 "The call's deadline passed before its turn, so the device is not replaced")
-                self.assertEqual((told[1]['outputs']['replacements_left'], len(gauge.sent('replace'))), (2, 1))
+                self.assertEqual([str(reply) for reply in told[:2]], [
+                    'This call waited too long for its turn, so the device is not replaced. Call it again'] * 2)
+                [request] = gauge.sent('replace')
+                self.assertTrue(30 < request['deadline_seconds'] <= 60, request)
+                self.assertEqual(told[2]['outputs']['replacements_left'], 2)
 
 
 class OperatorsBindingTests(RunCase):

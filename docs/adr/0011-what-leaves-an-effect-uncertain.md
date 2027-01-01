@@ -19,6 +19,12 @@ The configurator must never repeat a write or an actuation whose outcome it does
    The device may have shown what an `accepts` row lists before the request already, as a device that runs does when it refuses to start. The effect is settled all the same. But the readings would be no different had the device carried the request out, so a `rejects` row that the call named gets no mark.
 
    A refused request is not sent again in its stage while nothing has changed, since a refusal is no reason to retry. It may be sent again once the device accepted a write or an actuation, once an uncertain effect was resolved, and to another device.
+7. A worker may have a supplied device replaced (added 2027-01-01, by the owner's decision). While an effect is uncertain, the worker of probe, ground or fresh reuse can ask for a new device with the tool `replace_device`, on a run that may write or actuate. All of this must hold:
+   - Each uncertain effect belongs to a finished call of that worker that failed for the model, and none of its calls on the device failed for another reason, such as a fault of the host. Otherwise the effect waits for the operator, as before.
+   - The provider of the device confirms that the old device has stopped and that a new one runs in its first state, and the configurator verifies that receipt.
+   - The stage has a replacement left. It has three, whether or not each one works. A resumed stage goes on counting, and the same stage after a repair has three of its own.
+
+   The new session and binding, the binding of the worker's assignment and the settled effect are recorded in one transaction. When anything fails, none of it is recorded and the effect stays uncertain. The worker is told that the new device is in its first state, that the uncertain call was not repeated and how many replacements are left. Whoever reads the calls of that stage later sees where the device was replaced. On an operator's binding, in a managed session and under `serve` there is no such tool, and nothing changes.
 
 The rule is written once: one function reads a tool's result, one class checks a refusal, and one module records every dispatch and owns the uncertain effects. A failed cleanup is recorded as an event and marks nothing.
 
@@ -29,5 +35,9 @@ Why decision 6: a refusal is an answer, yet one plain refusal stopped a run on a
 A refused actuation stays uncertain as before, since it may have moved something that no read shows. So does a write that the device ignores or answers with what the model does not declare: the device may still be at work on the request, so an unchanged reading settles nothing.
 
 The cost of decision 6: a reading of each of these states before every write, also before one that the device accepts. The check is as good as the table. It misses a change that no row lists, that no read reports or that comes only later, as decision 2 does for a write that the device accepts. A package holds no table, so a managed session and `serve` still stop at a refusal.
+
+Why decision 7: some devices take several requests for one task, and a refusal of a later one rightly stays uncertain, since the device may hold a part of the write back and no reading shows it. So does a write that the device ignores. One such write blocked every later write of its stage, although the configurator replaces a supplied device for it as soon as the worker has ended. A new device settles what no reading can, because nothing of the uncertain write is left in it. The worker asks for it. The configurator does not replace the device by itself, because the readings after a failed write are evidence and are gone with the device.
+
+The cost of decision 7: what the earlier calls set is gone, and the worker has to set it again. The provider must take `replace` while a worker runs ([client interface](../client-interface.md#the-control-endpoint), version 8). Fresh reuse gets one tool that its package does not hold. The limit ends the loop of a worker that sends a failing write again after each replacement. Three is a judgement: no run has measured it.
 
 The cost: a write the configurator could not start, because the checked copy of the package was refused or could not be read back, still stays uncertain, although nothing reached the device.

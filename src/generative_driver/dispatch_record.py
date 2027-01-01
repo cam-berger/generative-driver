@@ -39,14 +39,15 @@ class DispatchRecord:
                        'PRIMARY KEY(run_id, stage, revision, request))')
 
     def begin(self, owner_id, *, kind, name, actor, effects, stage=None, assignment_id=None, facts=None,
-              condition=False, request=None, before_mark=None, after_start=None):
+              condition=False, request=None, before_mark=None, after_start=None, resolves=None):
         """The id of the dispatch, recorded as `tool.started` before its tool runs, or None when the caller gave it
         up. `facts` are the caller's own fields of the event; a field of the record wins over a fact of the same name.
 
         The caller's own steps run inside the record's lock and transaction. `before_mark(db)` may raise to refuse
         the dispatch or return `False` to give it up without an error; either way nothing is recorded.
         `after_start(db, dispatch_id)` writes what the caller keeps with the start; if it raises, the start is not
-        recorded either.
+        recorded either. `resolves(db)` ends the sentence that refuses a call while the owner is uncertain, with what
+        settles that; without it the operator does.
 
         A dispatch starts only for an owner that is active: a run that is `running`, a session that is `open`, and
         neither cancelled. A run's dispatch names its assignment, which must be the run's current one. While the owner
@@ -65,7 +66,7 @@ class DispatchRecord:
                 return None
             if (marked or condition) and uncertain:
                 raise ValueError('Outstanding effect is uncertain; nothing that would change the device is sent until '
-                                 'the operator resolves it')
+                                 + ('the operator resolves it' if resolves is None else resolves(db)))
             if marked and request is not None and db.execute(
                     'SELECT 1 FROM refused_requests WHERE run_id=? AND stage=? AND revision=? AND request=?',
                     (owner_id, stage, _assigned_revision(db, owner_id, assignment_id), request)).fetchone():

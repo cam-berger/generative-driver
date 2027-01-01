@@ -181,6 +181,14 @@ class RunStore:
         events = [json.loads(row['payload']) for row in rows]
         return [event for event in events if assignment is None or event.get('assignment_id') == assignment['id']]
 
+    def recorded(self, run_id, assignment, kinds):
+        """The events of one assignment that are of these `kinds`, in order, each as its kind and its data."""
+        with self.db() as db:
+            rows = db.execute('SELECT kind, payload FROM events WHERE run_id=? AND kind IN ('
+                              + ','.join('?' * len(kinds)) + ') ORDER BY seq', (run_id, *kinds)).fetchall()
+        return [(row['kind'], event) for row in rows for event in [json.loads(row['payload'])]
+                if event.get('assignment_id') == assignment['id']]
+
     def started(self, run_id, assignment):
         """The configurator's tool.started records of one assignment, in order, each with its dispatch id."""
         with self.db() as db:

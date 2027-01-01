@@ -16,7 +16,7 @@ and `.scratch/test-noise/`.
   `autostart` and `read_timeout` of `call` (`src/generative_driver/client.py:339`) nor `GENERATIVE_DRIVER_HOME`, which
   `default_home()` reads (`client.py:205`). Its list of replies without `error` leaves out the one `call` gives with
   `autostart=False` when the service is not reachable (`client.py:373`). (untangle, kit-fixes)
-- `docs/client-interface.md:194`: "saved candidates" of the replay executor are named but never defined. (untangle)
+- `docs/client-interface.md:196`: "saved candidates" of the replay executor are named but never defined. (untangle)
 - `docs/codex.md:8`: the guide tells the user to run `codex --version`, though another program of that name may come
   first on `PATH`. The guide warns of this; `doctor` never runs a `codex` it finds on `PATH`. (kit-fixes)
 - `docs/codex.md:75` and other guides say "the kit" where the code says "the tool". (package-format)
@@ -85,7 +85,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   shows it as `descriptor_errors`, a name the interface does not offer. (untangle)
 - `start_request.py:143`: the form of `evaluation_token_sha256` is checked only for a run on a supplied device. A run
   without one keeps any value given under that key, unchecked. (untangle)
-- `configurator.py:108` and `:118` and `device_recovery.py:109`: the reasons with which a stage stops for an uncertain
+- `configurator.py:108` and `:118` and `device_recovery.py:24`: the reasons with which a stage stops for an uncertain
   effect still say "operator reconciliation". They are not the refusal of a dispatch, so the dispatch-outcome Run kept
   their texts. (dispatch-outcome)
 - `device_evidence.py:328`, `stage_preparation.py:131`, `stage_check.py:85` and `device_first.py:48` name
@@ -104,13 +104,13 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   (kit-fixes)
 - `configurator.py:555`: a run whose budget runs out during a stage has that stage accepted first and is blocked
   before the next, so a resume does not repeat the stage. Not re-checked. (stm32-acquire)
-- `configurator.py:816`: a failed cleanup before the verdict no longer keeps the binding's lease; the event
+- `configurator.py:819`: a failed cleanup before the verdict no longer keeps the binding's lease; the event
   `cleanup.failed` and the log entry are the only trace. (dispatch-outcome)
 - `stage_preparation.py:185` and `supplied/stages.py:385`: an interpret stage is prepared inline, with no deadline, so a
   preparation that hangs holds its run. Each makes a `gd-candidate-*` workspace in the system temporary directory, and
   each interpret task a `gd-task-*` one (`interpret_tasks.py:450`); nothing removes them. (kit-fixes)
 - `stage_check.py:181`: the emit part keeps its own success condition for `emit_check`. (dispatch-outcome)
-- `worker_gateway.py:123`: the refusal of a `condition_id` says "sampled-sensor", a device family the tool no longer
+- `worker_gateway.py:129`: the refusal of a `condition_id` says "sampled-sensor", a device family the tool no longer
   knows. The texts a worker gets on a supplied device call it "the provided emulator" and "the emulated device"
   (`supplied/stages.py:25` and others), and the approval for such a run is the value `emulator` (`mcp.py:83`, `cli.py`,
   `docs/setup.md`, `docs/client-interface.md`). The tool's term is "supplied device"; renaming the approval changes the
@@ -151,15 +151,18 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   reconciliation" also for a session with no uncertain effect, which needs no statement. (dispatch-outcome)
 - `device_access.py:252`: the reply `invocation_pending` takes `uncertain_effect` from the owner's flag, not from that
   invocation's dispatch. (dispatch-outcome)
-- `device_access.py:395` and `:403`: `worker_tool` checks the effect grant itself, and `_effectful` checks it again.
+- `device_access.py:411` and `:419`: `worker_tool` checks the effect grant itself, and `_effectful` checks it again.
   Without the `reset` grant, a call on a device that resets when opened is refused with `_effectful`'s general
   sentence (`:145`), which does not name the grant. (dispatch-outcome, package-format)
-- `device_access.py:426` and `:442`: `worker_tool` records the dispatch before `invoke_package` checks the package's
+- `device_access.py:442` and `:460`: `worker_tool` records the dispatch before `invoke_package` checks the package's
   copy. When the copy is refused or cannot be read back, the call ends as `tool.abandoned`, and a write stays
   uncertain although nothing reached the device. The dispatch-outcome Spec left the clearing out of scope (01-B10).
   (dispatch-outcome, package-format)
-- `device_recovery.py:16` (`_generated`) and `:70` raise on a stored result that is truthy and no object;
+- `device_recovery.py:31` (`_generated`) and `:85` raise on a stored result that is truthy and no object;
   `diagnostic_faults` guards its own call. (dispatch-outcome)
+- `device_recovery.py:168`, `reconcile`: when the device is replaced after the worker of `probe` has ended, the
+  journal of device calls that `ground` reads does not say so. It does when the worker asked for the new device
+  (`supplied/stages.py:639`, `record_replacement`). `ground` may take a setting that is gone for a fault. (run-faults)
 - `dispatch_outcome.py:149`: `_outcome` imports `interface_runtime.faults` inside the function, so each reading of an
   outcome passes the import statement again. (dispatch-outcome)
 - `integrity.py:33`: the hash of a directory lists its files in the order of `sorted(path.rglob('*'))`, and `pathlib`

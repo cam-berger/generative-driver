@@ -12,8 +12,8 @@ import shutil
 import tempfile
 import time
 
-from . import (debug_probe, device_answers, device_evidence, firmware_readout, handoffs, start_request, tool_process,
-               unfinished_round, warning_repair)
+from . import (debug_probe, device_answers, device_evidence, device_recovery, dispatch_record, firmware_readout,
+               handoffs, start_request, tool_process, unfinished_round, warning_repair)
 from .device_access import SafetyError
 from .emitted_package import packaged_record, packages_of
 from .integrity import IntegrityError, digest
@@ -69,7 +69,7 @@ def prepare(store, kit, spec, stage, run_dir, workspace, accepted):
         if prior and not prepared.get('skip') and 'prompt' not in prepared:
             prepared = {**prepared, 'context': {**(prepared.get('context') or {}), 'prior_notes': prior,
                                                 **({'changed_operations': changed} if changed else {})}}
-        return _generated_reuse(prepared) if stage == 'reuse' else prepared
+        return _replaceable(spec, stage, _generated_reuse(prepared) if stage == 'reuse' else prepared)
     if stage == 'interpret':
         # Interpretation that cannot start hands off empty with the reason; it never stops the run.
         from .toolkit import call_tool
@@ -389,6 +389,20 @@ def _generated_reuse(prepared):
                              + ', '.join(tools) + '. README.md in the package says what each operation means, '
                              'what it takes and gives, and what was tested.'}
     return prepared
+
+
+def _replaceable(spec, stage, prepared):
+    """The preparation of a stage of a run on a supplied device. A worker that uses the device also gets the tool that
+    has it replaced (`device_recovery`), when the run grants an effect that can become uncertain. A generated tool of
+    the same name keeps the name. Fresh reuse is told to use the generated tools alone, so its objective names this one
+    too."""
+    tools = prepared.get('allowed_tools')
+    if (not tools or stage not in ('probe', 'ground', 'reuse') or not dispatch_record.marks(spec['effects'])
+            or device_recovery.TOOL in tools):
+        return prepared
+    told = (' When a write or an actuation leaves an uncertain effect, ' + device_recovery.TOOL + ' has the device '
+            'replaced with a new one.') if stage == 'reuse' else ''
+    return {**prepared, 'allowed_tools': [*tools, device_recovery.TOOL], 'objective': prepared['objective'] + told}
 
 
 def _unwired_model(kit, run_dir, attempt, unwired):

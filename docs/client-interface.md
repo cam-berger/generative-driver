@@ -1,4 +1,4 @@
-# Client interface, version 7
+# Client interface, version 8
 
 A client that brings its own device, firmware and mission asks five things of the tool: start a run on a device it supplies, replace that device, post one final verdict, read the run's records and its frozen driver, and stop or seal a run. This page says what the client sends, what it gets back and when the tool refuses. The module `generative_driver.client_interface` holds the same in code, and its `VERSION` is the number in the title.
 
@@ -77,8 +77,10 @@ The tool sends six requests and no other:
 | `observe` | None. | `session_id`, `values` and `units`, and `condition` when the answer has one. | Before and after each live call on the device. |
 | `select_condition` | `condition_id` and `expected_session_id`. | None. | Before a live probe or ground call for which the worker chose a development condition. |
 | `set_running` | `running`, true or false. | None. | True before each live call and false after it: the device runs only during a call. |
-| `replace` | `expected_session_id`, `evidence_ids`, `dispatch_ids` and `deadline_seconds`. | A record with `schema` `emulator-recovery/2`, `old_session_id`, `new_session_id`, `binding`, and `old_owner_stopped` and `initial_state_verified`, both true. | After a stage in which a write reached the device and failed for the model. The run goes on with the new session and binding. |
+| `replace` | `expected_session_id`, `evidence_ids`, `dispatch_ids` and `deadline_seconds`. | A record with `schema` `emulator-recovery/2`, `old_session_id`, `new_session_id`, `binding`, and `old_owner_stopped` and `initial_state_verified`, both true. | After a write or an actuation reached the device and failed for the model: once the worker of the stage has ended, or while that worker still runs, when it asks. The run goes on with the new session and binding. |
 | `release` | `session_id`. | None. | Whenever the run stops. |
+
+The worker of `probe`, `ground` or `reuse` can ask for a replacement, at most three times in a stage. The tool then sends `replace` between two calls of that worker, while the device does not run, and the next call goes to the new device. Each replacement is an `emulator.recovered` event whose `receipt` is the answer to `replace`. One that a worker asked for also has `actor`, which is `worker`, and `stage`. A call went to the old device when its `dispatch_id` is lower than the `id` of that event. In `supplied/package-events.jsonl`, `mcp` holds the `dispatch_id` of each call, as text.
 
 ## Replace a device
 

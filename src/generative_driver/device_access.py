@@ -364,10 +364,16 @@ class DeviceAccess:
             return result, False
         return {**result, 'before_observation': before, **({'observation': after} if after else {})}, False
 
+    def replace_device(self, run, assignment, arguments, marker=None):
+        """What the worker of `assignment` gets when it asks for another device (`device_recovery.for_worker`)."""
+        from .device_recovery import for_worker
+        return for_worker(self.owner, run, assignment, arguments, (marker or {}).get('expires'))
+
     def worker_tool(self, method, params, run, assignment, marker=None):
         """Generated tool Adapter joins the run's existing lease and independent observer."""
         from interface_runtime.catalog import render_mcp
         from interface_runtime.package import verify_package, the_driver
+        from . import device_recovery
         from .dispatch_record import marks
         from .device_evidence import accepted_table
         from .emitted_package import request_digest
@@ -378,18 +384,28 @@ class DeviceAccess:
         if not checked['ok']:
             raise ValueError('Assigned generated MCP package has changed')
         catalog = render_mcp(checked['drivers'])
+        # The one tool beside the generated ones. A generated tool of its name is not it.
+        replaceable = (device_recovery.TOOL in assignment['allowed_tools']
+                       and device_recovery.TOOL not in catalog['operations'])
         if method in ('tools', 'mcp_tools'):
             if method == 'mcp_tools':
                 self.owner.store.event(run['id'], 'mcp.catalog_served', {
                     'assignment_id': assignment['id'], **configured})
-            return {'ok': True, 'tools': catalog['tools'], 'server': catalog['server']}
+            own = [device_recovery.definition(output=True)] if replaceable else []
+            return {'ok': True, 'tools': [*catalog['tools'], *own], 'server': catalog['server']}
         if method != 'mcp_tool':
             raise ValueError('Generated package operations require the assigned MCP gateway')
         name = params.get('name')
+        arguments = params.get('arguments', {})
+        if replaceable and name == device_recovery.TOOL:
+            # A request that was cancelled while it waited for its turn replaces nothing.
+            _, cancelled = self._invocation(self._caller(run['id'], assignment), params.get('request_id'), name,
+                                            arguments, run['uncertain'])
+            return ({**cancelled, 'session_id': run['id']} if cancelled is not None
+                    else self.replace_device(run, assignment, arguments, marker))
         if name not in catalog['operations']:
             raise ValueError('Tool is not assigned to this worker')
         operation = catalog['operations'][name]['operation']
-        arguments = params.get('arguments', {})
         entry, model = the_driver(checked)
         effect = model['operations'][operation]['effect']
         if effect != 'read' and effect not in assignment['effects']:
@@ -427,7 +443,9 @@ class DeviceAccess:
             run['id'], kind='run', name=name, actor='worker', effects=[effect], stage=assignment['stage'],
             assignment_id=assignment['id'], facts=facts, request=request,
             before_mark=self._unstopped(caller, request_id),
-            after_start=self._invocation_row(caller, request_id, request_payload))
+            after_start=self._invocation_row(caller, request_id, request_payload),
+            resolves=(device_recovery.resolves(self.owner.dispatch_record, run['id'], assignment) if replaceable
+                      else None))
         if dispatch is None:
             return {**self._invocation(caller, request_id, operation, arguments, run['uncertain'])[1],
                     'session_id': run['id']}

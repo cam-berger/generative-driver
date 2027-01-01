@@ -127,8 +127,8 @@ class OtherDocumentTests(unittest.TestCase):
 
 
 class DecisionRecordTests(unittest.TestCase):
-    """ADR 0011 records the decisions with their context and their reason: five of 01-B18, and the check of a refused
-    write, which the owner added (run-faults ticket 11)."""
+    """ADR 0011 records the decisions with their context and their reason: five of 01-B18, and two that the owner added,
+    the check of a refused write and the new device that a worker can ask for (run-faults tickets 11 and 12)."""
 
     def test_01_B18_record_states_its_decisions_with_context_and_reason(self):
         self.assertTrue((REPO / RECORD).is_file(), RECORD + ' exists')
@@ -136,10 +136,10 @@ class DecisionRecordTests(unittest.TestCase):
         self.assertTrue(text.startswith('# 11. '))
         self.assertRegex(text, r'\nStatus: Accepted, \d{4}-\d{2}-\d{2}\.\n')
         decisions = re.findall(r'^(\d)\. ', text, re.MULTILINE)
-        self.assertEqual(decisions, ['1', '2', '3', '4', '5', '6'])
+        self.assertEqual(decisions, ['1', '2', '3', '4', '5', '6', '7'])
         body = flat(text)
         for told in ('twice', 'could not have happened', 'may really have gone out', 'silently', '`confirmed_safe`',
-                     'then check it'):
+                     'then check it', '`replace_device`'):
             with self.subTest(told=told):
                 self.assertIn(told, body)
 

@@ -512,7 +512,7 @@ def reuse(worker):
     tools = worker.controller.call('mcp_tools', worker.identity)['tools']
     worker.reused = [worker.controller.call('mcp_tool', {**worker.identity, 'name': tool['name'], 'arguments': {},
                                                          'request_id': tool['name']})
-                     for tool in tools if not tool['name'].endswith('identify')]
+                     for tool in tools if not tool['name'].endswith(('identify', 'replace_device'))]
 
 
 WORKERS = {'acquire': acquire, 'interpret': interpret, 'probe': probe, 'ground': ground, 'emit': emit,
@@ -775,8 +775,8 @@ class ReplaceTests(ScriptedCase):
         [probed] = self.workers('probe')
         self.assertFalse(probed.failed['ok'], probed.failed)
         # Selecting a condition would change the device's input, so it is refused like a write; a read goes on.
-        uncertain = ('Outstanding effect is uncertain; nothing that would change the device is sent until the '
-                     'operator resolves it')
+        uncertain = ('Outstanding effect is uncertain; nothing that would change the device is sent until you have '
+                     'the device replaced with replace_device (3 left in this stage)')
         self.assertIsInstance(probed.selecting, ValueError, probed.selecting)
         self.assertEqual(str(probed.selecting), uncertain)
         self.assertIs(probed.reading['ok'], True, probed.reading)
@@ -1217,8 +1217,13 @@ class DeviceTests(ServiceCase):
         device = self.device()
         run = self.stopped_run(**self.supplied(device))
         other = self.device('other')
+        with self.controller.store.db() as db:
+            db.execute("INSERT INTO refused_requests VALUES(?,'acquire',0,'a write')", (run['run_id'],))
         status = self.attach(run, other.descriptor)
         self.assertEqual((status['ok'], status['status']), (True, 'blocked'))
+        with self.controller.store.db() as db:
+            refused = db.execute('SELECT request FROM refused_requests').fetchall()
+        self.assertEqual(refused, [], 'the other device refused nothing')
         progress = self.controller.call('result', run)['progress']
         self.assertEqual(progress['device'], {'session_id': other.session_id, 'binding': other.binding, 'receipts': []})
         [attached] = [event['data'] for event in self.controller.call('events', run)['events']

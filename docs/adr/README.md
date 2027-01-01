@@ -18,7 +18,7 @@ noticed and left open is in [the open notes](../../.scratch/open-notes/noticed.m
 | [0008](0008-run-the-installed-runtime-over-package-data.md) | The installed runtime runs over a package's data | Accepted |
 | [0009](0009-device-first-interpretation.md) | Interpretation talks to the device when there is no firmware | no status line |
 | [0010](0010-a-package-is-data-in-one-format.md) | A package is data in one format | Accepted |
-| [0011](0011-what-leaves-an-effect-uncertain.md) | What leaves an effect uncertain, and when a refused write does not | Accepted |
+| [0011](0011-what-leaves-an-effect-uncertain.md) | What leaves an effect uncertain, when a refused write does not, and when a worker may have the device replaced | Accepted |
 | [0012](0012-firmware-alone-yields-an-untested-driver.md) | Firmware alone yields a driver marked untested | Proposed |
 | [0013](0013-how-a-generality-claim-is-measured.md) | How any generality claim is measured: a named population, one registered run per device, a draw after the kit is frozen, every run counted, the kit's own verdict checked against the grader's | Accepted |
 | [0014](0014-interpretation-classifies-the-host-interface.md) | Interpretation records a host-interface kind before the inventory, with a strategy per kind | Proposed |

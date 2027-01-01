@@ -530,20 +530,25 @@ the open notes.
 
 ### run-faults, ticket 11
 
-[PR 77](https://github.com/cam-berger/generative-driver/pull/77). One write that the device refused left an uncertain
+[PR 77](https://github.com/cam-berger/generative-driver/pull/77), corrected by
+[PR 78](https://github.com/cam-berger/generative-driver/pull/78). One write that the device refused left an uncertain
 effect. Every later write of its stage was refused, and on the operator's binding the run stopped until the operator's
 statement. The owner was shown three options on 2026-12-31 and answered "trust then check it": a declared rejection
 settles the effect when the configurator's own readings show that nothing changed. That is decision 6 of
-[ADR 0011](../docs/adr/0011-what-leaves-an-effect-uncertain.md). Evidence is scripted, on invented devices and scripted
-workers; no model ran. Removed 2027-01-01, from `docs/adr/`.
+[ADR 0011](../docs/adr/0011-what-leaves-an-effect-uncertain.md). On 2027-01-01 the owner named two gaps of PR 77, and
+PR 78 closes both. A refusal settles also when the device held the requested state already, and a refused request may
+be sent again once the device accepted another write. Evidence is scripted, on invented devices and scripted workers;
+no model ran. Removed 2027-01-01, from `docs/adr/`.
 
 - `behaviour.WriteCheck` reads every state that the operation's rows list as an effect, before a write and again after a
   refusal. `probe_run`, `interface_execute` and the generated tools of a run use it, and the result holds its report as
   `rejection` (W1 to W4). A package holds no table, so the configurator takes the one it accepted with the package's
   model (`device_evidence.accepted_table`). The fresh worker is told neither the table nor the report.
 - `dispatch_outcome` clears a settled refusal, and `dispatch_record` keeps its request by run, stage and revision: the
-  same one is not sent again in that stage, also when the stage is resumed, and may be sent after a repair (W5). On the
-  operator's binding a run now reaches its verdict after refused writes in probe, ground and fresh reuse (W6).
+  same one is not sent again in that stage, also when the stage is resumed, and may be sent after a repair (W5). The
+  record forgets the refused requests when the device accepts a write or an actuation, when an uncertain effect is
+  resolved and when the client attaches another device. On the operator's binding a run now reaches its verdict after
+  refused writes in probe, ground and fresh reuse (W6).
 - A write that the device refused and carried out all the same is a difference from the model, which holds the
   readings. A model that calls the acceptance a refusal goes back to interpretation once, and the corrected one
   completes the run (W3).
@@ -552,20 +557,66 @@ workers; no model ran. Removed 2027-01-01, from `docs/adr/`.
 
 The build added a reading before the request, which the ticket did not ask for. With the reading after it alone, a right
 model is sent back when the device already held the requested state, and a device that stores the nearest value it
-allows and answers with an error passes for unchanged. A `rejects` row that lists an effect leaves the write uncertain.
+allows and answers with an error passes for unchanged. Where the requested state was there already, the readings settle
+the effect but do not tell a refusal from an acceptance: the report says `already_there`, and a `rejects` row that the
+call named gets no mark. A probe of several samples reads before each, so a later sample that the device refuses can
+be settled too. A `rejects` row that lists an effect leaves the write uncertain.
 A connection whose opening resets the device stays open after a refusal, since opening it again puts the states back.
 A reading shows a requested value also in another form: hex digits in the other case, and a fraction to the digits of a
 32-bit float. A row that gives a number to a text output, or the reverse, leaves the write uncertain.
 
 Limits. The check is as good as the table: it misses a change that no row lists, that no read reports or that comes
-only later. The effect still stays uncertain when the device already shows the requested state, when a state cannot be
-read, for example while the device runs, and when no row is stated for the argument that selects where the value goes.
-A refused request stays blocked for the rest of its stage, also when the state it was refused in has changed. The
-kit's own verdict counts a refused call of fresh reuse as failed, as it does a refused read.
+only later. The effect still stays uncertain when a state cannot be read, for example while the device runs, and when
+no row is stated for the argument that selects where the value goes. A refused actuation stays uncertain whatever the
+readings say. A request that was refused for a moment only, as a busy device does, or under another development
+condition stays blocked until the device accepts another write or actuation. The kit's own verdict counts a refused
+call of fresh reuse as failed, as it does a refused read.
 
-Left open: an ignored write stays uncertain, as was recommended to the owner, since an unchanged reading does not show
-a refusal. A managed session and `serve` have no table, so a refusal still stops them. Testers are still told never to
-send a write to provoke a refusal, so most `rejects` rows of writes stay `not_tested`.
+Left open: an ignored write stays uncertain, as was recommended to the owner, since the device may still be at work on
+it. So does a refusal of a later exchange, since the device can hold a part of the write back. After either, a worker
+can have a supplied device replaced within its stage since ticket 12. A managed session and `serve` have no table, so a
+refusal still stops them. Testers are still told never to send a write to provoke a refusal, so most `rejects` rows of
+writes stay `not_tested`.
+
+### run-faults, ticket 12
+
+[PR 80](https://github.com/cam-berger/generative-driver/pull/80). Ticket 11 rightly leaves a write uncertain when the
+device refuses a later request of the call, or ignores the write. Where a task takes several requests, one such write
+still blocked every later write of its stage, and the configurator replaced a supplied device for it only after the
+worker had ended. On 2027-01-01 the owner asked that a worker can have the device replaced within the stage, with a
+small limit, no wider rule for refusals and no change on an operator's binding. The owner then approved three
+replacements for each stage, fresh reuse included. That is decision 7 of
+[ADR 0011](../docs/adr/0011-what-leaves-an-effect-uncertain.md). Evidence is scripted, on invented devices and scripted
+workers; no model ran. The ticket had no file of its own.
+
+- The worker of `probe`, `ground` or `reuse` calls `replace_device` while a write or an actuation is uncertain
+  (`device_recovery.for_worker`), and its next write goes to the new device (R1). Only a run on a supplied device that
+  may write or actuate has the tool (R3). It is the configurator's own: no package holds it, and both tool servers list
+  it beside the tools they had (R9).
+- One transaction records the new session and binding, the binding of the worker's assignment, the lease, the settled
+  effect and the event `emulator.recovered`, and forgets which requests the old device refused (R2).
+- The run's events hold the count. So an attempt that fails counts, a resumed stage goes on counting, and a repair
+  starts a new count. The replacement after the worker has ended is not counted (R4).
+- The tool refuses while nothing is uncertain, and for an effect that is not the model's fault (R5). The refusal of a
+  write names the tool, and how many replacements are left, only where the tool would work. A provider that refuses, a
+  receipt that is not verified, a commit that fails, and a run or a call that is cancelled or out of time settle
+  nothing (R6).
+- The journal of device calls that `ground` reads and the calls that a repair gets say where the device was replaced
+  (R8). The client interface is version 8, since `replace` can now come while a worker runs (R7).
+
+The build settled two points that the design left open. A generated tool of the same name keeps the name, and fresh
+reuse of that package then has no replacement. A call of the tool replaces nothing when it was cancelled while it
+waited for its turn, or has less than a minute left by then. A cancel of the run that comes before the commit leaves
+nothing of the replacement recorded; one that comes later waits for the commit. The tool takes no request id, since a
+second call after one that worked finds nothing uncertain.
+
+Limits. Three is a judgement that no run has measured. What the earlier calls set is gone with the old device, and the
+worker has to set it again. When the provider has replaced the device but the configurator could not verify or record
+it, the run knows only the old session, so it stops for safety. The kit's own check of fresh reuse counts the write that
+failed as failed, as before.
+
+Left open: an operator's binding, a managed session and `serve` have no device to replace, so an uncertain write still
+waits for the operator there. No client's provider was tried with `replace` during a stage.
 
 ### firmware-acquisition, ticket 01
 

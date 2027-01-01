@@ -23,10 +23,10 @@ from functools import partial
 
 from .setup import SUPPORTED_EXECUTORS
 from .agents import StageRequest, execute, reported_version
-from . import (debug_probe, device_evidence, dispatch_record, handoffs, run_status, service_log, stage_check,
-               stage_preparation, start_request, tool_process, unfinished_round, verdict, warning_repair)
+from . import (debug_probe, device_evidence, device_recovery, dispatch_record, handoffs, run_status, service_log,
+               stage_check, stage_preparation, start_request, tool_process, unfinished_round, verdict, warning_repair)
 from .service_log import LOG_NAME, ServiceLog
-from .device_access import DeviceAccess, SafetyError, binding_identity, lease_key
+from .device_access import DeviceAccess, SafetyError, binding_identity
 from .integrity import IntegrityError, digest
 from .verdict_labels import verdict_reason as _verdict_reason
 # The client interface defines the protocol's label, the rules of a posted verdict and the driver it must name.
@@ -702,14 +702,17 @@ class Controller:
                         self.store.event(run_id, 'emulator.recovery_failed',
                                          {'assignment_id': attempt, 'reason': reason})
                 try:
+                    if spec.get('device'):
+                        # The worker may have had the device replaced. The run goes on with the one it ended with.
+                        progress['device'] = self.store.progress(run_id)['device']
                     if _runtime_stop(result) is None:
                         handoffs.verify_inputs(input_hashes)
                         if spec['executor'] == 'replay':
                             start_request.verify_candidate(spec['executor_config'])
                         with _integrity_checked():
                             if self.store.row(run_id)['uncertain']:
-                                from .device_recovery import reconcile
-                                checked = reconcile(self, run_id, current_spec, assignment, run_dir, progress)
+                                checked = device_recovery.reconcile(self, run_id, current_spec, assignment, run_dir,
+                                                                    progress)
                                 recovery = checked.get('recovery')
                                 if recovery:
                                     # The verified replacement commits with this stage's handoff; until then the effect
@@ -1062,6 +1065,7 @@ class Controller:
                 saved = {**json.loads(row['spec']), 'device': device}
                 db.execute('UPDATE runs SET spec=? WHERE id=?', (json_text(saved), run_id))
                 db.execute('INSERT OR REPLACE INTO progress VALUES(?,?)', (run_id, json_text(progress)))
+                self.dispatch_record.forget_refusals(run_id, db)
                 self.store.event(run_id, 'device.attached', {
                     'session_id': device['session_id'], 'binding': device['binding'],
                     'previous': {'session_id': held.get('session_id'), 'binding': held.get('binding')}}, db)
@@ -1151,17 +1155,8 @@ class Controller:
                 raise IntegrityError('Notes changed while recording accepted evidence')
             handoff['notes'] = {'path': str(path), 'sha256': recorded, 'inline': notes}
         saved = progress
-        if recovery:
-            if not progress.get('device'):
-                raise SafetyError('An emulator recovery commits only on a device the client provides')
-            # The replacement is the run's device from this commit on: its session, its binding and the receipt.
-            receipt = recovery['receipt']
-            saved = {**progress, 'device': {'session_id': receipt['new_session_id'], 'binding': receipt['binding'],
-                                            'receipts': [*progress['device'].get('receipts', []), receipt]}}
         step = (warning_repair.Step(revise, {}) if revise else
                 warning_repair.next_step(self.store, run_id, [*self.store.accepted(run_id), handoff], progress))
-        if step:
-            saved = {**saved, **step.progress}
         with self.store.db() as db:
             active = db.execute('SELECT state FROM assignments WHERE id=? AND run_id=?', (assignment['id'],run_id)).fetchone()
             prior = db.execute('SELECT payload FROM handoffs WHERE run_id=? AND stage=?', (run_id,assignment['stage'])).fetchall()
@@ -1171,13 +1166,10 @@ class Controller:
             if db.execute('SELECT cancelled FROM runs WHERE id=?',(run_id,)).fetchone()['cancelled']:
                 raise ValueError('Cancelled assignment cannot produce an accepted handoff')
             if recovery:
-                if self._closing:
-                    raise RuntimeError('Recovery cancelled before durable reconciliation')
-                if progress['device'].get('binding'):
-                    db.execute('DELETE FROM bindings WHERE identity=? AND run_id=?',
-                               (lease_key(progress['device']['binding']), run_id))
-                self._claim_binding(recovery['receipt']['binding'], run_id, db)
-                self.dispatch_record.resolve_by_replacement(run_id, db)
+                # The replacement is the run's device from this commit on: its session, its binding and the receipt.
+                saved = device_recovery.commit(self, run_id, recovery, progress, db)
+            if step:
+                saved = {**saved, **step.progress}
             db.execute('INSERT INTO handoffs VALUES(?,?,?,?,?)',
                        (assignment['id'],run_id,assignment['stage'],json_text(handoff),time.time()))
             db.execute('UPDATE assignments SET state=? WHERE id=?', ('accepted', assignment['id']))

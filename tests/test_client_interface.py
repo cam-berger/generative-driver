@@ -15,7 +15,7 @@ import time
 import unittest
 from pathlib import Path
 
-from generative_driver import client, client_interface
+from generative_driver import client, client_interface, device_recovery
 
 FIELDS = ('basis', 'checks', 'diff', 'equivalent', 'evidence_sha256', 'frozen_artifact_sha256', 'mission', 'passed',
           'protocol', 'schema', 'status', 'total')
@@ -48,8 +48,9 @@ class InterfaceModuleTests(unittest.TestCase):
     def test_03_B1_the_version_the_protocol_the_calls_and_the_verdict_fields_have_their_values(self):
         self.assertIs(type(client_interface.VERSION), int)
         # Version 3 added `cancel` and `seal` to the calls (07-B6). Version 4 added no call (08-B9), and neither did
-        # version 5 (Spec 03 of the package-format Run, 03-B17), 6 (generality-eval ticket 06) or 7 (ADR 0019).
-        self.assertEqual(client_interface.VERSION, 7)
+        # version 5 (Spec 03 of the package-format Run, 03-B17), 6 (generality-eval ticket 06), 7 (ADR 0019) or 8
+        # (run-faults ticket 12).
+        self.assertEqual(client_interface.VERSION, 8)
         self.assertEqual(client_interface.PROTOCOL, 'assistive/1')
         self.assertEqual(client_interface.CALLS, ('ping', 'start', 'resume', 'status', 'events', 'result',
                                                   'attach_device', 'record_evaluation', 'cancel', 'seal'))
@@ -261,11 +262,18 @@ def backticked(text):
 class FrozenDriverPageTests(unittest.TestCase):
     """The client interface says what a client now reads (Spec 03 of the package-format Run, 03-B17)."""
 
-    def test_warn_W43_the_page_and_the_module_are_version_7_and_the_page_says_a_run_can_finish_several_drivers(self):
-        self.assertEqual(page()[0], '# Client interface, version 7')
-        self.assertEqual(client_interface.VERSION, 7)
-        self.assertTrue(client_interface.__doc__.startswith('The client interface, version 7:'),
+    def test_12_R7_the_page_and_the_module_are_version_8_and_a_device_is_replaced_while_a_worker_runs_too(self):
+        self.assertEqual(page()[0], '# Client interface, version 8')
+        self.assertEqual(client_interface.VERSION, 8)
+        self.assertTrue(client_interface.__doc__.startswith('The client interface, version 8:'),
                         client_interface.__doc__.splitlines()[0])
+        told = said('The control endpoint')
+        for name in ('while that worker still runs', '`emulator.recovered`', '`actor`', '`stage`', '`dispatch_id`'):
+            self.assertIn(name, told)
+        self.assertEqual(device_recovery.LIMIT, 3)
+        self.assertIn('at most three times in a stage', told)
+
+    def test_warn_W43_the_page_says_a_run_can_finish_several_drivers(self):
         read = said('Read the records and the frozen driver')
         for name in ('`run.revision`', '`run.restored`', '`restored_at`', '`max_revisions`'):
             self.assertIn(name, read)

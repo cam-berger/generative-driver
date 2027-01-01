@@ -474,8 +474,12 @@ class OutcomeReadingTest(unittest.TestCase):
             ('settled in a word of its own', 'interface_execute', executed(rejected, rejection={'settled': 'yes'}), {},
              False, True),
             ('no report', 'interface_execute', executed(rejected, rejection='settled'), {}, False, True),
-            ('an earlier sample was accepted', 'probe_run',
-             {**probe(interface_result(), rejected, fault='model'), 'rejection': settled}, {}, False, True),
+            ('settled, after a sample that the device accepted', 'probe_run',
+             {**probe(interface_result(), rejected, fault='model'), 'rejection': settled}, {}, True, False),
+            ('settled, after a sample that failed', 'probe_run',
+             {**probe(interface_result(ok=False), rejected, fault='model'), 'rejection': settled}, {}, False, True),
+            ('settled, before a sample that the device accepted', 'probe_run',
+             {**probe(rejected, interface_result(), fault='model'), 'rejection': settled}, {}, False, True),
             ('of a tool the kit does not trust', OTHER, executed(rejected, rejection=settled), {}, False, True),
         )
         for label, name, result, keywords, refused, uncertain in rows:
@@ -484,6 +488,9 @@ class OutcomeReadingTest(unittest.TestCase):
                 self.assertEqual((reading.refused_by_device, reading.leaves_uncertain), (refused, uncertain))
                 # A refused request is no success: the verdict reads the call as before.
                 self.assertIs(reading.succeeded, False)
+        accepted = read('interface_execute', executed(interface_result(), rejection=settled))
+        self.assertEqual((accepted.refused_by_device, accepted.leaves_uncertain, accepted.succeeded),
+                         (False, False, True))
 
     def test_01_B8_a_result_without_execution_records_is_read_as_a_whole(self):
         summary = {'operation': 'set_level', 'returncode': 0, 'error_code': None, 'error_message': None,

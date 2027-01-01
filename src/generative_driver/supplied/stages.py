@@ -635,3 +635,14 @@ def record_call(run_dir, stage, name, arguments, result, before, after, options=
         stream.write(json.dumps({'operation': arguments.get('operation'), 'parameters': arguments.get('parameters', {}),
             'result': measured(result), **({'before_observation': before, 'observation': after} if readings else {})},
             allow_nan=False)+'\n')
+
+
+def record_replacement(run_dir, stage, what):
+    """Say in the live journal of probe and ground, by `what`, that the calls after this line went to another device.
+    The record of fresh reuse's calls holds calls alone: a client finds the replacement among the run's events."""
+    if stage == 'reuse':
+        return
+    _, state = _state(run_dir)
+    with (Path(run_dir)/'supplied'/f'live-observations-{state.get("revision", 0)}.jsonl').open(
+            'a', encoding='utf-8') as stream:
+        stream.write(json.dumps({'device_replaced': what})+'\n')

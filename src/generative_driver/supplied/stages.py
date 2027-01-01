@@ -366,8 +366,8 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
         from ..analysis import firmware_analysis_inputs
         state_path, state = _state(run_dir)
         state['revision'] = int(options.get('revision', state.get('revision', 0)))
-        image, acquired = _image(Path(firmware['path']), ws)
-        sources = {'image.bin': str(image), **firmware_analysis_inputs(ws, options)}
+        images, acquired = _images(Path(firmware['path']), ws)
+        sources = {**images, **firmware_analysis_inputs(ws, options)}
         wiring = ws/'BINDING_CONTEXT.json'
         _write(wiring, {'schema': 'interpret-binding-context/1',
             'runtime_channel': {'type': 'tcp'}, 'physical_channel': {'type': 'uart'},
@@ -399,21 +399,25 @@ def prepare_stage(stage, run_dir, workspace, accepted=None, options=None, *, fir
     raise ValueError('Native stage is not implemented: ' + stage)
 
 
-def _image(path, ws):
-    """The file that interpretation gets as `image.bin` of the supplied firmware at `path`, and what TASKS.json says of
-    it, or None. A file in Intel HEX, S-record or UF2 is converted into `ws` to the bytes it places, as an imported one
-    is, and TASKS.json names the address they load at. Any other file is given as it is."""
+def _images(path, ws):
+    """The files that interpretation gets of the supplied firmware at `path`, each as its path under its name there, and
+    what TASKS.json says of them, or None. A file in Intel HEX, S-record or UF2 is converted into `ws` to the bytes it
+    places, as an imported one is: `image.bin`, and each other region of memory that it fills. TASKS.json names the
+    addresses they load at. Any other file is `image.bin` as it is."""
     data = path.read_bytes()
     made = firmware_formats.convert(data, path.suffix)
     if made is None:
-        return path, None
-    image = ws/'converted-image.bin'
-    image.write_bytes(made['image'])
+        return {'image.bin': str(path)}, None
+    images = {}
+    for name, region in {'image.bin': made['image'],
+                         **firmware_readout.beside(made['image'], made['regions'])}.items():
+        images[name] = str(ws/('converted-' + name))
+        Path(images[name]).write_bytes(region)
     record = firmware_readout.described(
         made['image'], source={'reader': 'client'}, confirmed_by='expected_sha256', regions=made['regions'],
         device={'uf2_family_ids': made['record'].get('family_ids')}, load_address=made['load_address'],
         entry=made['entry'], evidence=made['evidence'], converted_from=made['format'])
-    return image, firmware_readout.task_entry(record)
+    return images, firmware_readout.task_entry(record, images)
 
 
 def _mapping_errors(mission, mapping, model):

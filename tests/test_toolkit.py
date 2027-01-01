@@ -237,12 +237,13 @@ print(json.dumps({'_exit': 0}))
         from generative_driver.toolkit import call_tool
         from generative_driver._toolchain import core
         cases = {
-            "entry beyond the dump": (self._raw_table_image([(0, 0x00, 0x2FF00, 0x1000)]), None),
+            # The image has 32 bytes, and the dump ends behind the first 16 of them.
+            "entry beyond the dump": (self._raw_table_image([(0, 0x00, 0x2FFF0, 0x1000)]), None),
             "dump shorter than the table": (b"\xff" * 0x8010, None),
             "zero-size entry skipped": (self._raw_table_image([(0, 0x00, 0x10000, 0), (0, 0x10, 0x20000, 0x40)]), (0x20000, 0x40)),
             "only an ota entry": (self._raw_table_image([(1, 0x02, 0x9000, 0x100), (0, 0x10, 0x20000, 0x80)]), (0x20000, 0x80)),
             "the factory one starts and goes on beyond the dump": (
-                self._raw_table_image([(0, 0x00, 0x2FF00, 0x1000), (0, 0x10, 0x20000, 0x80)]), None),
+                self._raw_table_image([(0, 0x00, 0x2FFF0, 0x1000), (0, 0x10, 0x20000, 0x80)]), None),
         }
         for name, (image, want) in cases.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as temp:

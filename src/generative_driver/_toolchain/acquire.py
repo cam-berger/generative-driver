@@ -82,6 +82,8 @@ def acquire_firmware_artifact(run_dir, source_path, origin, expected_sha256,
         return path
 
     artifact = keep("image.bin", made["image"])
+    for name, region in firmware_readout.beside(made["image"], made["regions"]).items():
+        keep(name, region)
     if made["format"]:
         keep(_ORIGINALS[made["format"]], data)
     provenance = os.path.abspath(os.path.join(bundle, "provenance.json"))

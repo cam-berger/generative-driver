@@ -243,9 +243,11 @@ class StartedApplicationTests(AcquireCase):
     def test_01_A1_no_other_application_stands_in_for_one_that_was_not_read_whole(self):
         # The tool's reading in pieces ends after 8 MB, and update slots can lie behind them.
         flash = flash_image(ALL, (ota_entry(1), ota_entry(2)))
-        for label, end in (('it begins behind the end', 0x30000), ('it goes on behind the end', 0x38000)):
+        for label, end in (('it begins behind the end', 0x30000), ('its image goes on behind the end', 0x30040)):
             with self.subTest(label):
                 self.nothing_is_handed_on(flash[:end], 'ota_1, the application that starts, lies beyond its end')
+        with self.subTest('only its partition goes on behind the end'):
+            self.assertEqual(self.started(flash[:0x38000]), 'ota_1')
         with self.subTest('another one starts'):
             self.assertEqual(self.started(flash_image(ALL, (ota_entry(1), EMPTY))[:0x30000]), 'ota_0')
         with self.subTest('its first byte shows that no image is there'):
@@ -306,9 +308,14 @@ class RecordTests(RecordCase):
         self.assertEqual([program['name'] for program in record['programs']], ['ota_0', 'ota_1'])
 
     def test_01_A2_an_application_that_was_not_read_whole_is_named_without_a_hash(self):
-        record = self.record(self.read_esp32(flash_image(ALL, (ota_entry(1), EMPTY))[:0x38000]))
-        self.assertEqual([(program['name'], 'sha256' in program) for program in record['programs']],
-                         [('factory', True), ('ota_0', True), ('ota_1', False)])
+        flash = flash_image(ALL, (ota_entry(1), EMPTY))
+        # The image of ota_1 ends 144 bytes behind 0x30000. Behind it nothing of its partition is missed.
+        for end, size, digest in ((0x30040, 0x10000, None), (0x30090, 0x90, sha256(flash[0x30000:0x30090]))):
+            with self.subTest(end=hex(end)):
+                record = self.record(self.read_esp32(flash[:end]))
+                self.assertEqual([(program['name'], program['size'], program.get('sha256'))
+                                  for program in record['programs']][1:],
+                                 [('ota_0', 0x10000, sha256(flash[0x20000:0x30000])), ('ota_1', size, digest)])
 
     def test_01_A2_the_evidence_says_what_the_bootloader_passed_over(self):
         for label, ota, blank, name, said in (
@@ -444,6 +451,11 @@ def lines(*records):
     return ('\r\n'.join(records) + '\r\n').encode()
 
 
+# A program of 16 bytes in an STM32's flash, which the start address names, and 32 bytes in a second flash chip.
+TWO_REGIONS = lines(hex_line(0, 4, b'\x08\x00'), hex_line(0, 0, bytes(range(16))), hex_line(0, 4, b'\x90\x00'),
+                    hex_line(0, 0, bytes(range(32, 64))), hex_line(0, 5, b'\x08\x00\x00\x01'), hex_line(0, 1, b''))
+
+
 class FileTests(RecordCase):
     """A firmware file in Intel HEX, S-record or UF2 is handed on as the bytes it places, with the address they load
     at. `test_firmware_formats.py` tests what the parsers read."""
@@ -572,7 +584,7 @@ class InterpretationTests(AcquireCase):
         told = dict(tasks['acquisition'])
         self.assertIn('load_address', told.pop('instructions'))
         self.assertEqual(told, {'image': {'load_address': '0x08000000', 'converted_from': 's-record'},
-                                'regions': [{'start': '0x08000000', 'size': len(image)}]})
+                                'regions': [{'start': '0x08000000', 'size': len(image), 'file': 'image.bin'}]})
         self.assertEqual(tasks['kit_analysis']['loading']['load_address'], '0x08000000')
         # No file the worker gets says where the firmware is from: not its name, its address, a version or the header
         # that holds its name, and not what the acquire worker declared.
@@ -582,6 +594,14 @@ class InterpretationTests(AcquireCase):
             if path.is_file() and '_toolkit' not in path.parts:
                 content = path.read_bytes().lower()
                 self.assertEqual([secret for secret in secrets if secret in content], [], path)
+
+    def test_02_S9_the_worker_gets_every_region_of_an_imported_file(self):
+        workspace = self.imported('pump.hex', TWO_REGIONS)
+        self.assertEqual(self.tasks(workspace)['acquisition']['regions'], [
+            {'start': '0x08000000', 'size': 16, 'file': 'image.bin'},
+            {'start': '0x90000000', 'size': 32, 'file': 'region-0x90000000.bin'}])
+        self.assertEqual([(workspace / name).read_bytes() for name in ('image.bin', 'region-0x90000000.bin')],
+                         [bytes(range(16)), bytes(range(32, 64))])
 
     def test_01_A9_the_record_of_an_image_is_found_by_its_bytes(self):
         self.fresh()

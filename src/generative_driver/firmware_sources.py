@@ -77,6 +77,13 @@ def settled(params, supplied, home):
     return {KEY: sources, **({'binding': binding} if probe else {})} if sources else {}
 
 
+def carried_over(spec):
+    """What the record `spec` of a run that an earlier version started with a debug probe has to hold beside it now, or
+    {} for any other run: that version kept the probe and its program apart, and they are the run's source here."""
+    program = spec.get('debug_probe_program')
+    return {KEY: [{'reader': STM32_PROGRAMMER, **_declared(spec[_PROBE]), 'program': program}]} if program else {}
+
+
 def leases(sources):
     """The lease of each of `sources` that has a connection: its key, and what a start is told while another run or
     session holds it."""
@@ -128,13 +135,13 @@ def _ready(name, source, earlier, program_user, home):
         if source['reader'] == other['reader']:
             _check_connection(name, source, number, other)
     if source['reader'] == FILE:
-        data = Path(source['path']).read_bytes()
-        found = hashlib.sha256(data).hexdigest()
-        if source.get('sha256', found).lower() != found:
-            raise ValueError('%s: sha256 must be the SHA-256 of the file: %r' % (name, source['sha256']))
         try:
+            data = Path(source['path']).read_bytes()
+            found = hashlib.sha256(data).hexdigest()
+            if source.get('sha256', found).lower() != found:
+                raise ValueError('%s: sha256 must be the SHA-256 of the file: %r' % (name, source['sha256']))
             unpacked(data, Path(source['path']).suffix)
-        except (Refused, Ended) as refused:
+        except (OSError, Refused, Ended) as refused:
             raise ValueError('%s: path: %s' % (name, refused)) from None
         return {**source, 'sha256': found, 'confirmed_by': 'expected_sha256' if 'sha256' in source else
                 'second_reading'}

@@ -45,10 +45,10 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `_toolchain/acquire.py:51`: `acquire_firmware_artifact` tests `os.path.isabs`, which on Windows before Python 3.13
   takes a path without its drive as absolute. `acquire_stm32_flash` uses `Path.is_absolute`, which does not.
   (stm32-acquire)
-- `_toolchain/acquire.py:184`: with `chunked`, `acquire_flash` reads 8 MB whatever the size of the flash. An
+- `_toolchain/acquire.py:186`: with `chunked`, `acquire_flash` reads 8 MB whatever the size of the flash. An
   application behind them is not handed on, and what the chip sends for addresses behind a smaller flash is kept as if
   it were flash. Ticket 03 of `firmware-acquisition` takes the size from the chip. (firmware-acquisition)
-- `_toolchain/acquire.py:377`: `acquire_stm32_flash` catches an exception inside the read and returns it as a failed
+- `_toolchain/acquire.py:379`: `acquire_stm32_flash` catches an exception inside the read and returns it as a failed
   read, so no traceback reaches `daemon.log`. A `service_log.caught` in that catch would keep it. (stm32-acquire)
 - `_toolchain/firmware_formats.py:153`, `_uf2`: a UF2 file may hold programs for several chip families, each from the
   same address. Such a file is refused as overlapping; it should give the program of the device's family.
@@ -56,6 +56,10 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `_toolchain/firmware_readers.py:286`, `esp_protection_state`: an ESP32 with secure boot and without flash encryption
   counts as protected and is not read. Its flash can be read unless the chip is in Secure Download Mode, which is
   asked before. Ticket 03 writes the rule for a protected chip into the row. (firmware-acquisition)
+- `_toolchain/firmware_source.py:155`, `unpacked`: a file of bare bytes counts as a flash from its first byte on. Some
+  projects publish the flash of an ESP32 from its bootloader on, to be written at 0x1000. No partition table stands at
+  0x8000 of such a file, so it is handed on as one image. An application image at its first byte, and a table at 0x7000,
+  would tell it from others. (firmware-acquisition)
 - `_toolchain/interface.py:42`: `unknown_format` only passes on to `format_refusal`. (package-format)
 - `_toolchain/interface.py:24`: `RUNTIME` is the folder of `interface_runtime`; `replay.py:22` defines another
   `RUNTIME`, the text `'replay'`, so one name stands for two unrelated things. (untangle)
@@ -91,7 +95,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `configurator.py:108` and `:118` and `device_recovery.py:27`: the reasons with which a stage stops for an uncertain
   effect still say "operator reconciliation". They are not the refusal of a dispatch, so the dispatch-outcome Run kept
   their texts. (dispatch-outcome)
-- `device_evidence.py:328`, `stage_preparation.py:136`, `stage_check.py:85` and `device_first.py:48` name
+- `device_evidence.py:328`, `stage_preparation.py:138`, `stage_check.py:85` and `device_first.py:48` name
   things "contract" against the wording rule of `STANDARDS.md`: `model_contract`, `candidate-task-contract/1` and
   `executable_model_contract`. (package-format)
 - `configurator.py:115`: a stage whose differences find no repair left notes "continuing with best revision". The run
@@ -109,7 +113,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   before the next, so a resume does not repeat the stage. Not re-checked. (stm32-acquire)
 - `configurator.py:821`: a failed cleanup before the verdict no longer keeps the binding's lease; the event
   `cleanup.failed` and the log entry are the only trace. (dispatch-outcome)
-- `stage_preparation.py:191` and `supplied/stages.py:388`: an interpret stage is prepared inline, with no deadline, so a
+- `stage_preparation.py:193` and `supplied/stages.py:388`: an interpret stage is prepared inline, with no deadline, so a
   preparation that hangs holds its run. Each makes a `gd-candidate-*` workspace in the system temporary directory, and
   each interpret task a `gd-task-*` one (`interpret_tasks.py:450`); nothing removes them. (kit-fixes)
 - `stage_check.py:187`: the emit part keeps its own success condition for `emit_check`. (dispatch-outcome)
@@ -170,7 +174,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   `diagnostic_faults` guards its own call. (dispatch-outcome)
 - `device_recovery.py:174`, `reconcile`: when the device is replaced after the worker of `probe` has ended, the
   journal of device calls that `ground` reads does not say so. It does when the worker asked for the new device
-  (`supplied/stages.py:660`, `record_replacement`). `ground` may take a setting that is gone for a fault. (run-faults)
+  (`supplied/stages.py:664`, `record_replacement`). `ground` may take a setting that is gone for a fault. (run-faults)
 - `dispatch_outcome.py:149`: `_outcome` imports `interface_runtime.faults` inside the function, so each reading of an
   outcome passes the import statement again. (dispatch-outcome)
 - `integrity.py:33`: the hash of a directory lists its files in the order of `sorted(path.rglob('*'))`, and `pathlib`
@@ -212,7 +216,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   file. `STANDARDS.md` names no exception. (untangle)
 - `supplied/capabilities.py:6`, `read_mapping`: the check now says where a mapping file's bytes fail. Why the file of
   the benchmark's report failed is not established: the file was not at hand. Not re-checked. (run-faults)
-- `supplied/stages.py:643`: `package-events.jsonl` is opened to append with no encoding, and `docs/client-interface.md`
+- `supplied/stages.py:647`: `package-events.jsonl` is opened to append with no encoding, and `docs/client-interface.md`
   names this file for clients to read. (untangle)
 - `tool_process.py:24`: the service looks whether a tool call's limit has passed only every 0.05 seconds, so a tool
   that ends just after its limit still returns its result. (kit-fixes)
@@ -319,7 +323,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   a script the file skips them. (untangle)
 - `tests/test_tool_process.py:758`: the test of an `emit_check` that timed out failed once with `KeyError: 'rejected'`
   and passed in every other run. Not re-checked. (untangle)
-- `tests/test_toolkit.py:413`: the test replaces the whole tool `acquire_datasheet`, not its network call, so it would
+- `tests/test_toolkit.py:414`: the test replaces the whole tool `acquire_datasheet`, not its network call, so it would
   not notice a change in that tool's result shape. (package-format)
 - One full parallel run had four `FileNotFoundError` errors for a service's `service.json` in
   `tests/test_device_sessions.py` and `tests/test_mcp.py`, which looks like a race at the start of a service. It did

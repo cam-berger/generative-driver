@@ -76,7 +76,9 @@ def prepare(store, kit, spec, stage, run_dir, workspace, accepted):
         acquisition = next((h for h in reversed(accepted) if h['stage']=='acquire'),None)
         artifacts = [Path(a['path']) for a in acquisition['artifacts']] if acquisition else []
         named = [p for p in artifacts if re.fullmatch(r'(?:\d+-)?interpret-input\.(?:elf|bin)', p.name)]
-        images = named if len(named) == 1 else [p for p in artifacts if p.suffix.lower() in ('.bin', '.elf')]
+        # The regions that an import hands on beside its image (`firmware_readout.beside`) are no images of their own.
+        images = named if len(named) == 1 else [p for p in artifacts if p.suffix.lower() in ('.bin', '.elf')
+                                                and not re.match(r'(?:\d+-)?region-0x', p.name)]
         if spec.get('front_end','interpret-interface') != 'interpret-interface':
             return {'skip':'Interpretation skipped: generic blind interpretation supports only front_end=interpret-interface'}
         # With no single image but a device binding, the worker interprets the device first (07-B5).

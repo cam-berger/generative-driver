@@ -390,7 +390,7 @@ class Controller:
                     return self.call('status', {'run_id': run_id})
                 progress = self.store.progress(run_id)
                 original_spec=json.loads(row['spec'])
-                spec = dict(original_spec)
+                spec = {**original_spec, **firmware_sources.carried_over(original_spec)}
                 # A run stopped after fresh reuse only finalizes: a run without a supplied device computes its verdict
                 # from the configurator's records and a supplied run records that its driver awaits its client's
                 # verdict. Neither runs a stage or contacts a device, so neither the budget nor the device lease

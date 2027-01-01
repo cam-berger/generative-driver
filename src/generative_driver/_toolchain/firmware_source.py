@@ -23,8 +23,8 @@ from .firmware_readers import (BLANK, CHIPS, COMPLETE, FAILED, REFUSED, UNSETTLE
 BLOCK = 1 << 20
 # The readings after which a block counts as unsettled: two, and three more.
 READINGS = 5
-# Where a flash that an ESP32's bootloader reads begins, in the chip's memory.
-_ESP32_START = 0
+# No byte of an ESP32's flash has this address in a file, since it has 128 MB at most. An STM32's flash begins here.
+_ESP32_END = 0x08000000
 
 
 def confirmed(read, path, *, size=None, start=0, seconds=math.inf, failures=1):
@@ -138,10 +138,10 @@ def unpacked(data, suffix='', *, start=None, esp32=False):
     """What `data` holds, a chip's flash from the address `start` on or the bytes of a firmware file named with
     `suffix`: {image, regions, programs, load_address, entry, evidence, converted_from, processor, device, header}.
 
-    A file in Intel HEX, S-record or UF2 becomes the bytes it places. Where the bytes are an ESP32's flash, `programs`
-    are its applications, and `image` is None: each application becomes an image of its own (`_handed_on`). Raises
-    `Ended` for a flash of an ESP32 that shows no application the bootloader starts, or whose starting application lies
-    beyond its end, and `firmware_formats.Refused` for a damaged file. `esp32` says that the data is such a flash."""
+    A file in Intel HEX, S-record or UF2 becomes the bytes it places. Where they are an ESP32's `flash`, `programs` are
+    its applications, and `image` is None: each application becomes an image of its own (`_handed_on`). Raises `Ended`
+    for a flash of an ESP32 that shows no application the bootloader starts, or whose starting application lies beyond
+    its end, and `firmware_formats.Refused` for a damaged file. `esp32` says that the data is such a flash."""
     made = None if start is not None else firmware_formats.convert(data, suffix)
     contents = {'image': data, 'regions': [] if start is None else [(start, data)], 'programs': [],
                 'load_address': start, 'entry': None, 'evidence': None, 'converted_from': None, 'processor': None,
@@ -152,13 +152,23 @@ def unpacked(data, suffix='', *, start=None, esp32=False):
                         device={'uf2_family_ids': made['record'].get('family_ids')})
     elif start is not None and not esp32:
         contents['processor'] = 'cortex-m'
-    regions = contents['regions'] or [(_ESP32_START, data)]  # A file of bare bytes names no address.
-    flash = next((part for address, part in regions if address == _ESP32_START), None)
-    programs = _applications(flash, esp32) if flash is not None else []
+    regions = contents['regions'] or [(0, data)]  # A file of bare bytes names no address.
+    flash = _flash(regions)
+    programs = _applications(flash, esp32)
     if programs:
-        contents.update(image=None, programs=programs, regions=regions, load_address=None, entry=None, evidence=None,
-                        processor=None)
+        contents.update(image=None, flash=flash, programs=programs, regions=regions, load_address=None, entry=None,
+                        evidence=None, processor=None)
     return contents
+
+
+def _flash(regions):
+    """What `regions` hold of an ESP32's flash, from its first byte on. A file leaves out what it does not write, and
+    that is 0xff here."""
+    flash = bytearray()
+    for start, part in regions:
+        if start < _ESP32_END:
+            flash += bytes([firmware_formats.FILL]) * (start - len(flash)) + part
+    return bytes(flash)
 
 
 def _applications(flash, esp32):
@@ -244,15 +254,14 @@ def _write(path, data):
 
 def _handed_on(folder, contents, source, confirmed_by, device, returned_to_application):
     """Write what a reading gives the interpretation into `folder`, and return its files by their SHA-256: the image,
-    each other application of an ESP32, and the record of the reading. Every application that is whole becomes an ELF,
-    when the converter can make one, and the record says what each is."""
+    each other application of an ESP32 or each other region of a file, and the record of the reading. Every application
+    that is whole becomes an ELF, when the converter can make one, and the record says what each is."""
     programs, image = contents['programs'], contents['image']
     handed = {}
     facts = {key: contents[key] for key in ('processor', 'converted_from', 'evidence') if contents[key]}
     if image is None:
-        flash = next(part for start, part in contents['regions'] if start == _ESP32_START)
         for row in programs:
-            application = flash[row['offset']:row['offset'] + row['size']]
+            application = contents['flash'][row['offset']:row['offset'] + row['size']]
             if row['sha256'] is None or not esp32_flash.intact(application):
                 continue
             path, row['image'] = _converted(folder, 'program-0x%08x' % row['offset'], application)
@@ -265,9 +274,10 @@ def _handed_on(folder, contents, source, confirmed_by, device, returned_to_appli
             handed[main] = row['image']['sha256']
             facts = {key: value for key, value in row['image'].items() if key not in ('size', 'sha256')}
     else:
-        main = folder / 'interpret-input.bin'
-        main.write_bytes(image)
-        handed[main] = hashlib.sha256(image).hexdigest()
+        for name, data in {'interpret-input.bin': image,
+                           **firmware_readout.beside(image, contents['regions'])}.items():
+            (folder / name).write_bytes(data)
+            handed[folder / name] = hashlib.sha256(data).hexdigest()
     record = folder / 'provenance.json'
     written = firmware_readout.write(
         record, image, source=source, confirmed_by=confirmed_by, regions=contents['regions'], programs=programs,

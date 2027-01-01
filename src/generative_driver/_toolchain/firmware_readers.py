@@ -77,7 +77,7 @@ class Reader:
     def __init__(self, source, folder, allow_reset):
         self.source, self.folder, self.allow_reset = source, Path(folder), allow_reset
         self.entered = False  # Whether a launch may have stopped the application.
-        self.answered = False  # Whether the chip said what it is.
+        self.answered = False  # Whether a chip answered, or may have: a launch that was stopped does not say.
         self.details = {}  # What the launches said of the chip, for the operator.
 
     def _launch(self, command, seconds):
@@ -140,7 +140,7 @@ class Esp32(Reader):
         # A port that could not be opened reached no chip. Any other launch may have stopped the application.
         self.entered = 'Could not open' not in text
         self.secure = 'Secure Download Mode' in text
-        self.answered = code == 0 or self.secure
+        self.answered = code in (0, None) or self.secure
         if self.secure:
             raise Ended(PROTECTED, 'The chip is in Secure Download Mode, in which its flash cannot be read')
         if code != 0:
@@ -198,9 +198,9 @@ class Stm32(Reader):
         except OSError as error:
             raise Ended(SKIPPED, 'The program of the debug probe could not be started', cause=str(error)) from None
         self.entered = self.allow_reset
+        self.answered = code in (0, None)
         if code != 0:
             raise Ended(FAILED, 'No STM32 answered through the debug probe', cause=said(text))
-        self.answered = True
         protection = stm32_line(text, r'\bRDP[ \t]*:[ \t]*0x([0-9a-f]{2})\b')
         if protection and protection[1].upper() != 'AA':
             raise Ended(PROTECTED, 'The readout protection of the STM32 is on')

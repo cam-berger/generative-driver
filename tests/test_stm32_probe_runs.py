@@ -616,7 +616,7 @@ class WholeRunTests(ProbeCase):
         self.assertTrue(told.pop('instructions'))
         self.assertEqual(told, {'device': {'name': 'STM32F101/F102/F103 Medium-density', 'protection': 'off'},
                                 'image': {'load_address': '0x08000000', 'processor': 'cortex-m'},
-                                'regions': [{'start': '0x08000000', 'size': 65536}]})
+                                'regions': [{'start': '0x08000000', 'size': 65536, 'file': 'image.bin'}]})
         self.assertNotIn(SERIAL_NUMBER, json.dumps(seen['tasks']))
 
 

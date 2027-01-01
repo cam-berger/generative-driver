@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import json
 import os
+import struct
 import sys
 import threading
 import time
@@ -28,7 +29,7 @@ from generative_driver.client import call
 from generative_driver.setup import configure
 from generative_driver.toolkit import call_tool
 from package_env import package_env
-from test_firmware_acquisition import FACTORY, flash_image, ota_entry
+from test_firmware_acquisition import FACTORY, TWO_REGIONS, flash_image, ota_entry
 from test_firmware_formats import hex_line, srec_line, uf2_block
 from test_stm32_probe_runs import SERIAL_PORT, STLINK, ProbeCase
 
@@ -132,6 +133,17 @@ class StartTests(SourceCase):
              'read: line 1 is not an Intel HEX record'),
             ('a part of a flash', [ESP32, self.file(flash[:0x20000], 'flash.bin')], 'Firmware source 2: path: ota_0, '
              'the application that starts, lies beyond the end of the flash')))
+
+    def test_02_S1_a_file_that_cannot_be_read_is_refused(self):
+        read, held = Path.read_bytes, self.file(b'firmware')['path']
+
+        def reading(path):
+            if str(path) == held:  # As on Windows, while another program holds the file.
+                raise PermissionError(13, 'Permission denied')
+            return read(path)
+        with patch.object(Path, 'read_bytes', reading):
+            self.refusals((('held', [ESP32, self.file(b'firmware')],
+                            'Firmware source 2: path: [Errno 13] Permission denied'),))
 
     def test_02_S1_two_sources_on_one_connection_are_refused(self):
         file, named = self.file(b'firmware'), {**STM32, 'probe': 'A1'}
@@ -252,8 +264,13 @@ class ReadingTests(SourceCase):
 
     def read(self, source, folder='reading', allow_reset=True):
         """What the tool says of its reading of `source` into a folder of that name."""
+        self.assertNotRegex(folder, r'[<>:"/\\|?*]')  # Windows has no such folder.
         return call_tool('read_firmware_source', {'run_dir': str(self.root / folder), 'source': source,
                                                   'allow_reset': allow_reset})
+
+    def ready(self, data, name):
+        """A source that is a file of these bytes, as the record of a run holds it."""
+        return {**self.file(data, name), 'sha256': sha256(data), 'confirmed_by': 'second_reading'}
 
     def chip(self, flash=None, **scenario):
         esptool_stand_in.chip(self.esp32, flash, **scenario)
@@ -337,10 +354,19 @@ class ReadingTests(SourceCase):
         silent = self.read(ESP32, 'silent')  # Nothing answered, so no chip is said to be stopped.
         self.assertEqual((silent['state'], silent['returned_to_application']), ('failed', None))
 
+    def test_02_S4_a_chip_that_a_launch_without_an_end_may_have_stopped_is_reported(self):
+        self.chip(self.flash, outlast={'flash-id': 30}, exit={'chip-id': 2})
+        stm32_programmer_stand_in.steer(self.state, outlast={'identify': 30}, exit={'return': 1})
+        with patch.object(firmware_readers, 'IDENTIFY_SECONDS', 1):
+            for source in (ESP32, {**STM32, 'program': stm32_programmer_stand_in.COMMAND}):
+                with self.subTest(source['reader']):
+                    result = self.read(source, source['reader'])
+                    self.assertEqual((result['state'], result['returned_to_application']), ('failed', False))
+
     def test_02_S4_a_size_that_the_source_gives_is_the_one_read(self):
         self.chip(self.flash, flash_size=None)
-        result = self.read({**ESP32, 'size': '0x38000'})
-        self.assertEqual(result['state'], 'refused')  # The update that starts ends at 0x40000.
+        result = self.read({**ESP32, 'size': '0x30040'})
+        self.assertEqual(result['state'], 'refused')  # The image of the update that starts ends at 0x30090.
         self.assertEqual(self.kinds(), ['flash-id', 'summary', 0, 'chip-id'])
         self.assertEqual(result['details']['reported_size'], None)
 
@@ -431,7 +457,7 @@ class ReadingTests(SourceCase):
                                       (ota_entry(1), b'\xff' * 32)))
         flash[0x10000 + 32] ^= 1
         self.chip(bytes(flash))
-        result = self.read({**ESP32, 'size': '0x38000'})  # It ends inside the partition of the last one.
+        result = self.read({**ESP32, 'size': '0x30040'})  # It ends inside the last one.
         self.assertEqual(sorted(Path(path).name for path in result['files']),
                          ['interpret-input.elf', 'provenance.json'])
         self.assertEqual([(program['name'], 'image' in program, 'sha256' in program)
@@ -487,12 +513,13 @@ class ReadingTests(SourceCase):
                     'reader': 'stm32-programmer', 'origin': 'device_dump', 'origin_basis': 'debug_probe_read',
                     'program': Path(sys.executable).name, 'probe': 'stlink', 'reset_granted': allow_reset,
                     'connection': 'normal' if allow_reset else 'hotplug'})
-        for scenario, state in (({'rdp': 'BB'}, 'protected'), ({'exit': {'identify': 1}}, 'failed'),
-                                ({'flash_size': None}, 'skipped'), ({'write': 'blank'}, 'blank'),
-                                ({'write': 'short'}, 'failed')):
-            with self.subTest(state=state, scenario=scenario):
+        for label, scenario, state in (('locked', {'rdp': 'BB'}, 'protected'),
+                                       ('no answer', {'exit': {'identify': 1}}, 'failed'),
+                                       ('no size', {'flash_size': None}, 'skipped'),
+                                       ('blank', {'write': 'blank'}, 'blank'), ('short', {'write': 'short'}, 'failed')):
+            with self.subTest(label):
                 stm32_programmer_stand_in.steer(self.state, **scenario)
-                self.assertEqual(self.read(source, str(scenario), True)['state'], state)
+                self.assertEqual(self.read(source, label, True)['state'], state)
         stm32_programmer_stand_in.steer(self.state, rdp_line=False)
         self.assertNotIn('protection', self.record(self.read(source, 'silent'))['device'])
         gone = {**source, 'program': [str(self.root / 'gone')]}
@@ -540,21 +567,41 @@ class ReadingTests(SourceCase):
         gone = self.read(ready, 'gone')
         self.assertEqual((gone['state'], gone['cause'].split(':')[0]), ('failed', 'FileNotFoundError'))
 
-    def test_02_S9_a_converted_file_is_an_esp32s_flash_only_where_its_bytes_begin_as_one_does(self):
+    def test_02_S9_a_file_that_leaves_parts_of_a_flash_out_gives_its_applications_too(self):
+        # As `esptool merge-bin` writes one: it ends with the last image, and a UF2 or HEX file also leaves out what no
+        # image fills. Here that is the flash up to the partition table, and 1.8 MB in front of the last application.
+        flash = (self.flash[:0x30000] + b'\xff' * 0x1D0000 + self.flash[0x30000:0x40000]).replace(
+            struct.pack('<II', 0x30000, 0x10000), struct.pack('<II', 0x200000, 0x10000))
+        whole = self.read(self.ready(flash, 'whole.bin'), 'whole')
+        filled = [at for at in range(0, len(flash), 256) if flash[at:at + 256].strip(b'\xff')]
+        uf2 = b''.join(uf2_block(at, flash[at:at + 256], number, len(filled)) for number, at in enumerate(filled))
+        for name, data, regions in (
+                ('merged.bin', flash[:0x200090], [('0x00000000', 0x200090)]),
+                ('merged.uf2', uf2, [('0x00008000', 0x20100 - 0x8000), ('0x00200000', 0x100)])):
+            with self.subTest(name):
+                result = self.read(self.ready(data, name), 'from ' + name)
+                self.assertEqual(result['state'], 'complete', result)
+                record = self.record(result)
+                self.assertEqual([(region['start'], region['size']) for region in record['regions']], regions)
+                self.assertEqual([(program['name'], program['offset'], program['starts'])
+                                  for program in record['programs']],
+                                 [('factory', '0x00010000', False), ('ota_0', '0x00020000', False),
+                                  ('ota_1', '0x00200000', True)])
+                self.assertEqual(*({Path(path).name: digest for path, digest in found['files'].items()
+                                    if not path.endswith('.json')} for found in (result, whole)))
+
+    def test_02_S9_a_converted_file_is_an_esp32s_flash_only_where_its_bytes_lie_as_one_does(self):
         flash = flash_image([(FACTORY, 'factory')])[:0x20000]
         for start, named in ((0, ['factory']), (0x08000000, [])):
             with self.subTest(start=hex(start)):
                 data = b''.join(uf2_block(start + at, flash[at:at + 256], at // 256, len(flash) // 256)
                                 for at in range(0, len(flash), 256))
-                file = {**self.file(data, 'pump.uf2'), 'sha256': sha256(data), 'confirmed_by': 'second_reading'}
-                result = self.read(file, hex(start))
+                result = self.read(self.ready(data, 'pump.uf2'), hex(start))
                 record = self.record(result)
                 self.assertEqual((result['state'], [program['name'] for program in record['programs']],
                                   record['image'].get('load_address')),
                                  ('complete', named, None if named else '0x08000000'))
-        blank = self.file(b'\xff' * 64, 'blank.bin')
-        self.assertEqual(self.read({**blank, 'sha256': sha256(b'\xff' * 64), 'confirmed_by': 'second_reading'},
-                                   'blank')['state'], 'blank')
+        self.assertEqual(self.read(self.ready(b'\xff' * 64, 'blank.bin'), 'blank')['state'], 'blank')
 
 
 class RunTests(SourceCase):
@@ -746,6 +793,14 @@ class RunTests(SourceCase):
         self.assertEqual(len(set(images)), 3)
         self.assertEqual(told['device'], {'name': 'ESP32-S3 (QFN56) (revision v0.2)', 'protection': 'off'})
 
+    def test_02_S9_interpretation_gets_every_region_of_a_file(self):
+        self.run_with(self.script(), firmware_sources=[self.file(TWO_REGIONS, 'pump.hex')])
+        self.assertEqual(self.tasks()['acquisition']['regions'], [
+            {'start': '0x08000000', 'size': 16, 'file': 'image.bin'},
+            {'start': '0x90000000', 'size': 32, 'file': 'region-0x90000000.bin'}])
+        self.assertEqual((self.seen['interpret']['image.bin'], self.seen['interpret']['region-0x90000000.bin']),
+                         (bytes(range(16)), bytes(range(32, 64))))
+
     def test_02_S10_no_file_of_the_interpret_worker_names_a_source(self):
         self.configure()
         self.chip(self.flash)
@@ -789,6 +844,29 @@ class RunTests(SourceCase):
         self.assertEqual(readings[0], readings[1])
         self.assertEqual(readings[0][4], ['complete'])
         self.assertEqual(readings[0][1], stm32_programmer_stand_in.image(65536))
+
+    def test_02_S11_a_run_that_an_earlier_version_started_with_a_probe_reads_it_when_it_is_resumed(self):
+        controller = self.configurator(self.root / 'home')
+
+        def cancel(worker):
+            controller.call('cancel', {'run_id': worker.identity['run_id']})
+        with self.workers(controller, {'acquire': cancel}):
+            run = self.start(controller, binding={'port': SERIAL_PORT})
+            self.stopped(controller, run)
+        with controller.store.db() as db:
+            stored = json.loads(db.execute('SELECT spec FROM runs').fetchone()['spec'])
+            # That version kept the probe and its program beside the binding.
+            db.execute('UPDATE runs SET spec=?', (json.dumps({
+                **stored, 'debug_probe': {**STLINK, 'serial_number': 'A1'},
+                'debug_probe_program': stm32_programmer_stand_in.COMMAND}),))
+        with self.workers(controller, self.script()):
+            controller.call('resume', run)
+            self.stopped(controller, run)
+        self.assertEqual([(event['reader'], event['state']) for event in self.finished(controller, run)],
+                         [('stm32-programmer', 'complete')])
+        self.assertEqual({argument for launch in stm32_programmer_stand_in.launches(self.state)
+                          for argument in launch['arguments'] if argument.startswith('sn=')}, {'sn=A1'})
+        self.assertEqual(self.seen['interpret']['image.bin'], stm32_programmer_stand_in.image(65536))
 
     def test_02_S12_without_a_complete_reading_the_run_goes_on_as_without_a_firmware_image(self):
         self.chip(self.flash)
@@ -839,10 +917,11 @@ class SuppliedFileTests(ProbeCase):
         intel_hex = (hex_line(0, 4, b'\x08\x00'), hex_line(0x100, 0, placed), hex_line(0, 1, b''))
         s_records = (srec_line(3, 0x08000100, placed), srec_line(7, 0x08000100, b''))
         uf2 = uf2_block(0x10000000, placed.ljust(256, b'\xaa'), 0, 1)
-        for name, data, address, image in (
-                ('pump.hex', '\n'.join(intel_hex).encode(), '0x08000100', placed),
-                ('pump.srec', '\n'.join(s_records).encode(), '0x08000100', placed),
-                ('pump.uf2', uf2, '0x10000000', placed.ljust(256, b'\xaa'))):
+        for name, data, address, image, beside in (
+                ('pump.hex', '\n'.join(intel_hex).encode(), '0x08000100', placed, {}),
+                ('pump.srec', '\n'.join(s_records).encode(), '0x08000100', placed, {}),
+                ('pump.uf2', uf2, '0x10000000', placed.ljust(256, b'\xaa'), {}),
+                ('pumps.hex', TWO_REGIONS, '0x08000000', placed, {'region-0x90000000.bin': bytes(range(32, 64))})):
             with self.subTest(name):
                 handed = {}
 
@@ -859,6 +938,10 @@ class SuppliedFileTests(ProbeCase):
                 self.assertEqual(Path(handed['image.bin']).read_bytes(), image)
                 tasks = json.loads(Path(handed['TASKS.json']).read_text(encoding='utf-8'))
                 self.assertEqual(tasks['acquisition']['image']['load_address'], address)
+                self.assertEqual([region['file'] for region in tasks['acquisition']['regions']],
+                                 ['image.bin', *beside])
+                self.assertEqual({name: Path(path).read_bytes() for name, path in handed.items()
+                                  if name.startswith('region-')}, beside)
                 self.assertNotIn('pump', json.dumps(tasks))
         # A file in none of these formats is interpreted as it is, and nothing is said of it.
         with patch('generative_driver.toolkit.call_tool', side_effect=interpret_run):

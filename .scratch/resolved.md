@@ -730,14 +730,19 @@ physical device was read and no model ran. Behaviours 02-S1 to 02-S13, in `tests
   chip again and reads what is missing. ST's program names no id of a single chip, so an STM32 is read anew.
 - **What the workers get** (S8 to S11). The acquire worker learns the number, the reader, the state and the reason of
   each source, and never the connection. Interpretation gets every intact application of an ESP32's flash:
-  `image.bin` is the one that starts, and the others are `program-0x<offset>.bin`. An ESP32's flash in a file gives the
-  same programs as the chip.
+  `image.bin` is the one that starts, and the others are `program-0x<offset>.bin`.
+- **Files** (S9). An ESP32's flash in a file gives the same programs as the chip. A file that `esptool merge-bin` wrote
+  ends with its last image, and as HEX or UF2 it begins where the first one does. So an application counts where its
+  image is intact, also when its partition goes on behind the end of the file, and every region of a file counts as part
+  of the flash. This was tried with 16 files of `esptool` 5.7.0. Interpretation gets each region of memory that a file
+  fills: one is `image.bin`, and the others are `region-0x<address>.bin`. Before, the record only named these.
 - **A supplied device** (S13). The owner decided on 2027-01-01 that a client's file in Intel HEX, S-record or UF2 is
   converted. Interpretation gets the bytes that the file places, and `TASKS.json` their load address. A damaged file is
   refused at the start.
 - **Replaced.** With a `debug_probe` in its binding a run gave the worker the tool `acquire_stm32_flash` and filled in
-  its arguments. The probe is now the last source of the list, and `debug_probe.py` is gone. The tool stays, as
-  `acquire_flash` does, until a row passes its tests (ticket 03), but no run assigns it.
+  its arguments. The probe is now the last source of the list, also of a run that an earlier version started and that is
+  resumed, and `debug_probe.py` is gone. The tool stays, as `acquire_flash` does, until a row passes its tests
+  (ticket 03), but no run assigns it.
 
 Choices that the ticket left open. A source names a port and no USB id. A size that the source gives is read as it is,
 also where the chip reports another. In a run that lists sources `acquire_classify` reads no flash, so that only listed
@@ -746,7 +751,8 @@ ports are tried. Without listed sources the acquire worker reads an ESP32 on the
 Limits. A device that updates itself between a stopped reading and the one that goes on can leave blocks of two
 versions. An application mixed from both is damaged and is passed over, but the OTA data can be of the older one.
 Without the `reset` grant an STM32 runs on while it is read. An ESP32 with secure boot is not read, also where its
-flash could be.
+flash could be. A file of bare bytes counts as a flash from its first byte on, so one that is made to be written at
+0x1000 is handed on as one image.
 
 Left open: tickets 03 to 05.
 

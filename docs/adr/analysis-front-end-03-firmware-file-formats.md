@@ -54,7 +54,7 @@ address). Parsers are standard library only, in one new module under `_toolchain
 - F3. S-record S1/S2/S3 data records; an S0 header is kept in the conversion record.
 - F4. UF2 blocks out of order are assembled; a family id is recorded.
 - F5. A gap larger than 1 MiB separates two regions. The record names both, and the image is the region that holds the
-  start address, or else the largest.
+  start address, or else the largest. Interpretation gets the other one beside it (`test_02_S9_…`).
 - F6. The kit analysis decides a converted Cortex-M image at the conversion's `load_address`, not at its own guess.
 - F7. A converted image with `architecture: avr` is decided with the AVR language and `BinaryLoader` at its
   `load_address`, seeded from the jump at address 0. An `msp430` image loaded at `0xC000` is seeded from the word at

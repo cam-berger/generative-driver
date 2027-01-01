@@ -71,7 +71,7 @@ List the places where a run may get the device's firmware, in the order to try t
 | `stm32-programmer` | An STM32 behind an ST-LINK debug probe. It needs [STM32CubeProgrammer](#stm32-through-an-st-link). | `probe`, the serial number of the ST-LINK, if several are attached; `size` if the program reports none |
 | `file` | A raw binary, an ELF, or a file in Intel HEX, S-record or UF2. | `path`, which is absolute; `origin`, which is `device_dump`, `provided_binary` or `public_release`; `sha256` if you know it |
 
-`size` is hex text, such as `0x400000`. A start is refused when a key is wrong, a file is damaged, or another run holds a connection.
+`size` is hex text, such as `0x400000`. A start is refused when a key is wrong, a file is damaged, STM32CubeProgrammer is needed and not configured, or another run holds a connection.
 
 The configurator reads the sources before the first worker starts. It stops at the first complete one and opens no port that is not listed. Nothing is written, erased or unlocked. A flash is read in blocks of 1 MiB. A block counts once a checksum that the chip computed confirms it, or once two readings in a row agree, of five at most. Interpretation gets every intact application in an ESP32's flash, and `image.bin` is the one that the device starts.
 
@@ -85,7 +85,7 @@ The run's event `firmware_source.finished` says how each source ended, and why:
 | `protected` | The chip reports readout protection, flash encryption or secure boot. |
 | `refused` | The chip answered, but its flash shows no application that it starts, or its fuses do not say whether it is protected. |
 | `failed` | Nothing answered, or the reading broke off. |
-| `skipped` | A grant, a program or the size is missing. |
+| `skipped` | The `reset` grant, esptool 5 or the size is missing, or STM32CubeProgrammer could not be started. |
 
 - Without a complete reading the run goes on [without firmware](codex.md#documents-and-runs-without-firmware).
 - `returned_to_application` in the event says whether a chip that was stopped runs its application again. If it is false, reset the device. A cancel, a shutdown or a spent budget stops a reading, and the chip is returned then too.

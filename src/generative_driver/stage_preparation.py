@@ -12,8 +12,8 @@ import shutil
 import tempfile
 import time
 
-from . import (debug_probe, device_answers, device_evidence, handoffs, start_request, tool_process, unfinished_round,
-               warning_repair)
+from . import (debug_probe, device_answers, device_evidence, firmware_readout, handoffs, start_request, tool_process,
+               unfinished_round, warning_repair)
 from .device_access import SafetyError
 from .emitted_package import packaged_record, packages_of
 from .integrity import IntegrityError, digest
@@ -84,9 +84,13 @@ def prepare(store, kit, spec, stage, run_dir, workspace, accepted):
         device = device_first.applies(spec, images)
         if len(images) != 1 and not device:
             return {'skip':'Interpretation skipped: no single acquired binary to interpret (' + str(len(images)) + ' candidates)'}
-        analysis, inputs = None, {}
+        analysis, acquired, inputs = None, None, {}
         if not device:
-            analysis = _kit_analysis(store, kit, spec, run_dir, images[0])
+            # What the acquisition recorded of the image, without where it is from.
+            record = firmware_readout.of(images[0], artifacts)
+            acquired = firmware_readout.task_entry(record) if record else None
+            analysis = _kit_analysis(store, kit, spec, run_dir, images[0],
+                                     record['image'].get('load_address') if record else None)
             # A repair keeps the sealed workspace and adds the device diff and the candidate it contradicts.
             from .analysis import firmware_analysis_inputs
             inputs = {'image.bin':str(images[0]),
@@ -133,6 +137,7 @@ def prepare(store, kit, spec, stage, run_dir, workspace, accepted):
             'instructions': 'The objective describes requested behavior, not protocol evidence. Recover bytes, '
                 'decoders and units from supplied evidence. Report unsupported behavior. Do not execute or '
                 'relabel effects outside the grants.',
+            **({'acquisition': acquired} if acquired else {}),
             **({'kit_analysis': kit_analysis.task_entry(analysis)} if analysis and analysis['made'] else {}),
             **({'documents': supplementary_documents.task_entry()} if documents else {})}, indent=1),
             encoding='utf-8')
@@ -340,9 +345,10 @@ def _undocumented(inputs):
         return []
 
 
-def _kit_analysis(store, kit, spec, run_dir, image):
+def _kit_analysis(store, kit, spec, run_dir, image, load_address):
     """The run's kit analysis of its acquired `image` (`kit_analysis.prepare`), stopped at once by a cancel or a
-    shutdown and when the run's budget runs out, as a gateway call is."""
+    shutdown and when the run's budget runs out, as a gateway call is. `load_address` is where the acquisition recorded
+    that the image loads, or None."""
     from . import kit_analysis
     run_id = run_dir.name
     cancel = kit.cancel_of(run_id)
@@ -356,7 +362,7 @@ def _kit_analysis(store, kit, spec, run_dir, image):
                 budget_ends=store.row(run_id)['created'] + spec['budget_seconds'],
                 cancelled=lambda: cancel is not None and cancel.is_set(), closing=kit.closing))
         return limits[0].stop()
-    return kit_analysis.prepare(run_dir, image, spec, stop=stop,
+    return kit_analysis.prepare(run_dir, image, spec, load_address=load_address, stop=stop,
                                 event=lambda kind, payload: store.event(run_id, kind, payload),
                                 context={'log': str(kit.log.path), 'run_id': run_id, 'stage': 'interpret'})
 

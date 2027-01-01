@@ -29,7 +29,7 @@ The operator selects bindings and effect grants. Operations are bounded. Cancell
 
 Before the final verdict, a supplied device may be replaced only when every unresolved effectful dispatch has trusted, completed model-failure evidence. The old process must be confirmed stopped, a distinct replacement independently verified at its initial state, and repair budget available. Retain failed commands and historical uncertainty. Physical or attached sessions, unknown/host/operator failures, cancellation, lost ownership, failed replacement verification and exhausted budgets remain blocked.
 
-Blind interpretation receives its prepared inputs and generic tools. Fresh reuse receives only the package, objective and permitted operating information. Exclude the developer chat, private answers and prior candidates from fresh worker inputs; authorized repair feedback stays within its run. Record restrictions actually enforced.
+Blind interpretation receives its prepared inputs and generic tools. What the acquisition recorded of the device and of the image, such as the address the image loads at, is among them; where the firmware is from is not ([ADR 0020](adr/0020-one-reader-with-a-table-of-methods.md)). Fresh reuse receives only the package, objective and permitted operating information. Exclude the developer chat, private answers and prior candidates from fresh worker inputs; authorized repair feedback stays within its run. Record restrictions actually enforced.
 
 ## Repository and integrations
 

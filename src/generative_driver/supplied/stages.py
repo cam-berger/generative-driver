@@ -447,7 +447,8 @@ def observe_stage(stage, run_dir, workspace, report, accepted=None, options=None
         for provenance in sorted(ws.rglob('provenance.json')):
             try:
                 json.loads(provenance.read_text())
-                for binary in sorted(provenance.parent.glob('*.bin')):
+                # The import of a file it converted keeps the file itself beside the image, and that is the match.
+                for binary in sorted(path for path in provenance.parent.iterdir() if path.is_file()):
                     if hashlib.sha256(binary.read_bytes()).hexdigest() == firmware['sha256']:
                         matches.extend([binary, provenance])
             except ValueError:

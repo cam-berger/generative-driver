@@ -214,6 +214,98 @@ class MadeTests(KitAnalysisCase):
         self.assertEqual([h['revision'] for h in result['accepted_handoffs'] if h['stage'] == 'interpret'], [0, 1])
 
 
+def without_strings(image):
+    """The canned image without its strings, so that nothing in it shows the map check where it loads."""
+    return image[:0x400] + b'\xff' * 0x400 + image[0x800:]
+
+
+class RecordedAddressTests(unittest.TestCase):
+    """A raw image is decided where its acquisition recorded that it loads, not where the map check guesses
+    (`firmware-acquisition` ticket 01, and F6 of `analysis-front-end` ticket 03)."""
+
+    def test_01_A8_an_image_is_decided_at_the_address_its_acquisition_recorded(self):
+        from generative_driver import kit_analysis
+        image = without_strings(cortex_m_image())
+        undecided, why = kit_analysis._decide(image)
+        self.assertIsNone(undecided)
+        self.assertIn('no decisive mapping', why)
+        decision, why = kit_analysis._decide(image, load_address='0x08000000')
+        self.assertIsNone(why)
+        self.assertEqual((decision['processor'], decision['loader'], decision['load_address'],
+                          decision['prescript_arguments']),
+                         ('ARM:LE:32:Cortex', 'BinaryLoader', '0x08000000', ['0x08000000']))
+        self.assertEqual(decision['programs'], [{'vector_file_offset': '0x0', 'load_base': '0x08000000',
+                                                 'role': 'first', 'seeds': ['0x08000100', '0x08000180'],
+                                                 'seeds_skipped': 0}])
+        self.assertIn('its acquisition recorded', decision['why'])
+
+    def test_01_A8_the_first_program_may_stand_behind_a_loader(self):
+        # As in an RP2040: 256 bytes of a second-stage loader, and the vector table behind them. The same words also
+        # stand in the loader, where the processor takes no table: a table's address is a multiple of 128.
+        from generative_driver import kit_analysis
+        image = bytearray(b'\x42' * 0x100 + bytes(0x700))
+        for at in (0x44, 0x100):
+            struct.pack_into('<8I', image, at, 0x20042000, 0x10000201, 0x10000241, 0x10000281, 0x100002C1, 0x100002C1,
+                             0, 0)
+        image[0x200:0x400] = b'\x00\xbf' * 0x100
+        self.assertIsNone(kit_analysis._decide(bytes(image))[0])
+        decision, why = kit_analysis._decide(bytes(image), load_address='0x10000000')
+        self.assertIsNone(why)
+        self.assertEqual((decision['load_address'], decision['prescript_arguments']), ('0x10000000', ['0x10000100']))
+        program, = decision['programs']
+        self.assertEqual((program['role'], program['vector_file_offset'], program['seeds']),
+                         ('first', '0x100', ['0x10000200', '0x10000240', '0x10000280', '0x100002c0']))
+
+    def test_01_A8_the_first_program_is_the_one_at_the_first_byte_however_its_code_begins(self):
+        # `movw r0, #0` holds a zero halfword, which a later table's reset handler may not have.
+        from generative_driver import kit_analysis
+        image = bytearray(two_program_image(0x10000))
+        image[0x100:0x104] = bytes.fromhex('40f20000')
+        decision, why = kit_analysis._decide(bytes(image), load_address='0x08000000')
+        self.assertIsNone(why)
+        self.assertEqual([(program['role'], program['vector_file_offset']) for program in decision['programs']],
+                         [('first', '0x0'), ('later', '0x10000')])
+
+    def test_01_A8_later_programs_are_found_and_named_as_without_a_record(self):
+        from generative_driver import kit_analysis
+        for handlers, options in ((3, {}), (1, {}), (1, {'vector_tables': ['0x08010000']})):
+            with self.subTest(handlers=handlers, **options):
+                image = two_program_image(0x10000, handlers=handlers)
+                guessed, _ = kit_analysis._decide(image, **options)
+                recorded, why = kit_analysis._decide(image, load_address='0x08000000', **options)
+                self.assertIsNone(why)
+                self.assertEqual({key: value for key, value in recorded.items() if key != 'why'},
+                                 {key: value for key, value in guessed.items() if key != 'why'})
+        refused, why = kit_analysis._decide(image, load_address='0x08000000', vector_tables=['0x08020000'])
+        self.assertIsNone(refused)
+        self.assertIn('0x08020000', why)
+
+    def test_01_A8_an_operator_who_names_the_first_program_too_changes_nothing(self):
+        from generative_driver import kit_analysis
+        image = two_program_image(0x10000)
+        for recorded in ({}, {'load_address': '0x08000000'}):
+            with self.subTest(**recorded):
+                unnamed, _ = kit_analysis._decide(image, **recorded)
+                named, why = kit_analysis._decide(image, vector_tables=['0x08000000'], **recorded)
+                self.assertIsNone(why)
+                self.assertEqual(named, unnamed)
+
+    def test_01_A8_where_no_vector_table_fits_the_recorded_address_the_map_check_decides_as_before(self):
+        # An STM32 shows its flash at 0 too, and a program may be built for that address.
+        from generative_driver import kit_analysis
+        decision, why = kit_analysis._decide(cortex_m_image(), load_address='0x00020000')
+        self.assertIsNone(why)
+        self.assertEqual(decision['load_address'], '0x08000000')
+        self.assertIn('0x00020000', decision['why'])
+        undecided, why = kit_analysis._decide(unmapped_image(), load_address='0x00020000')
+        self.assertIsNone(undecided)
+        self.assertIn('0x00020000', why)
+        self.assertIn('the Cortex-M map check found no vector table', why)
+        # An ELF places its own segments.
+        self.assertEqual(kit_analysis._decide(elf_image(40), load_address='0x00020000'),
+                         kit_analysis._decide(elf_image(40)))
+
+
 class StopTests(KitAnalysisCase):
     def hanging(self, controller, run, ghidra):
         """The stand-in analyzer's process id once it hangs."""

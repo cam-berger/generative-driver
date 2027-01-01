@@ -6,7 +6,7 @@ The core targets native macOS and Windows 11+. Development uses Apple silicon ma
 |---|---|
 | Configurator | Durable background owner; native socket or Windows named pipe. Windows MCP needs an independently started owner. |
 | Codex | Installed and authenticated CLI for model runs |
-| Firmware | Pinned local import; operator owns acquisition rights. ESP acquisition needs esptool and rejects incomplete app carving. STM32 flash is read through an ST-LINK probe with STM32CubeProgrammer; that read has scripted evidence only. |
+| Firmware | Pinned local import; operator owns acquisition rights. A file in Intel HEX, S-record or UF2 is imported as the bytes it places. ESP acquisition needs esptool and rejects incomplete app carving. It hands on the application that the bootloader starts; that choice was checked on flash layouts made by the tests, not on a device. STM32 flash is read through an ST-LINK probe with STM32CubeProgrammer until two readings in a row agree; that read has scripted evidence only. |
 | Datasheets | Registered vendor fetch, hash and extraction; optional PDF dependency; PDFs not bundled |
 | USB | Explicit read-only discovery; control/bulk/interrupt execution via PyUSB/libusb |
 | FTDI | Explicit I2C scan/register sweep and I2C/SPI execution via PyFtdi/libusb |

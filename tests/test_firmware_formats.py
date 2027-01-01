@@ -1,4 +1,4 @@
-"""Intel HEX, Motorola S-record and UF2 files become one image and its load address; files built here by hand."""
+"""Intel HEX, Motorola S-record and UF2 files become an image and its load address; files built here by hand."""
 import struct
 import unittest
 
@@ -17,8 +17,8 @@ def srec_line(kind, address, data):
     return 'S%d' % kind + (body + bytes([~sum(body) & 0xFF])).hex().upper()
 
 
-def uf2_block(address, data, number, total, family=None):
-    head = struct.pack('<8I', 0x0A324655, 0x9E5D5157, 0x2000 if family is not None else 0, address, len(data),
+def uf2_block(address, data, number, total, family=None, flags=0):
+    head = struct.pack('<8I', 0x0A324655, 0x9E5D5157, flags | (0x2000 if family is not None else 0), address, len(data),
                        number, total, family or 0)
     return head + data.ljust(476, b'\0') + struct.pack('<I', 0x0AB16F30)
 
@@ -31,7 +31,19 @@ class FormatTests(unittest.TestCase):
         made = convert(text.encode(), '.hex')
         self.assertEqual((made['format'], made['load_address']), ('intel-hex', 0x08001000))
         self.assertEqual(made['image'], bytes([1, 2, 3, 4, 5, 6]) + b'\xff' * (0xF000 - 6) + b'\xaa')
-        self.assertEqual(made['record']['start_address'], '0x08001001')
+        self.assertEqual((made['entry'], made['evidence']), (0x08001001, None))
+
+    def test_01_A5_the_start_address_is_read_as_each_format_writes_it_and_a_zero_is_none(self):
+        # GNU objcopy writes an address below 1 MB as a segment and an offset: 0x12345 is 1000:2345.
+        for label, ends, entry in (('a segment and an offset', hex_line(0, 3, bytes.fromhex('10002345')), 0x12345),
+                                   ('a linear address', hex_line(0, 5, bytes.fromhex('00012345')), 0x12345),
+                                   ('a zero', hex_line(0, 5, bytes(4)), None)):
+            with self.subTest(label):
+                made = convert('\n'.join([hex_line(0x10, 0, b'\x01'), ends, hex_line(0, 1, b'')]).encode(), '.hex')
+                self.assertEqual(made['entry'], entry)
+        for entry, expected in ((0x8002, 0x8002), (0, None)):
+            made = convert('\n'.join([srec_line(1, 0x8000, b'\x01'), srec_line(9, entry, b'')]).encode(), '.srec')
+            self.assertEqual(made['entry'], expected)
 
     def test_03_F2_a_wrong_checksum_is_refused_naming_the_line(self):
         good = hex_line(0x10, 0, b'\x01\x02')
@@ -60,12 +72,69 @@ class FormatTests(unittest.TestCase):
         self.assertEqual((made['format'], made['load_address'], made['image']), ('uf2', 0x10000000, first + second))
         self.assertEqual(made['record']['family_ids'], ['0xe48bff56'])
 
-    def test_03_F5_a_gap_larger_than_one_mebibyte_is_refused_naming_both_addresses(self):
-        text = '\n'.join([srec_line(3, 0x1000, b'\x01'), srec_line(3, 0x1000 + (1 << 20) + 2, b'\x02')])
-        with self.assertRaisesRegex(Refused, '0x00001001.*0x00101002'):
-            convert(text.encode(), '.srec')
+    def test_03_F5_a_gap_larger_than_one_mebibyte_separates_two_regions(self):
+        text = '\n'.join([srec_line(3, 0x1000, b'\x01'), srec_line(3, 0x1000 + (1 << 20) + 2, b'\x02\x03')])
+        made = convert(text.encode(), '.srec')
+        self.assertEqual(made['regions'], [(0x1000, b'\x01'), (0x101002, b'\x02\x03')])
         near = '\n'.join([srec_line(3, 0x1000, b'\x01'), srec_line(3, 0x1001 + (1 << 20), b'\x02')])
-        self.assertEqual(len(convert(near.encode(), '.srec')['image']), (1 << 20) + 2)
+        [(address, filled)] = convert(near.encode(), '.srec')['regions']
+        self.assertEqual((address, filled), (0x1000, b'\x01' + b'\xff' * (1 << 20) + b'\x02'))
+
+    def test_01_A5_the_image_is_the_region_with_the_start_address_or_else_the_largest(self):
+        program, pictures, settings = b'\x01' * 64, b'\x02' * 200, b'\x03' * 4
+        holds = 'It holds the start address that the file names'
+        largest = 'It is the largest of 2 regions, and the file names no start address in one'
+        # The program is at 0x08000000. The second region is at `upper` times 65,536.
+        for label, upper, second, entry, load, image, evidence in (
+                ('the program is smaller than its pictures', 0x9000, pictures, 0x08000011, 0x08000000, program, holds),
+                ('the start address is in neither', 0x9000, pictures, 0x20000011, 0x90000000, pictures, largest),
+                ('no start address, pictures', 0x9000, pictures, None, 0x90000000, pictures, largest),
+                ('no start address, chip settings', 0x1FFF, settings, None, 0x08000000, program, largest)):
+            with self.subTest(label):
+                lines = [hex_line(0, 4, b'\x08\x00'), hex_line(0, 0, program),
+                         hex_line(0, 4, upper.to_bytes(2, 'big')), hex_line(0, 0, second),
+                         *([hex_line(0, 5, entry.to_bytes(4, 'big'))] if entry else []), hex_line(0, 1, b'')]
+                made = convert('\n'.join(lines).encode(), '.hex')
+                self.assertEqual((made['load_address'], made['image'], made['evidence']), (load, image, evidence))
+                self.assertEqual(made['regions'], [(0x08000000, program), (upper << 16, second)])
+
+    def test_01_A5_a_block_of_a_file_container_is_no_flash(self):
+        # Its address is an offset in the file it belongs to. Comments are no flash either.
+        blocks = (uf2_block(0x10000000, b'\x11' * 256, 0, 3) + uf2_block(0, b'name', 1, 3, flags=0x1000)
+                  + uf2_block(0x10000100, b'note', 2, 3, flags=0x1))
+        made = convert(blocks, '.uf2')
+        self.assertEqual((made['regions'], made['record']['blocks_not_main_flash']),
+                         ([(0x10000000, b'\x11' * 256)], 2))
+
+    def test_01_A5_the_first_line_or_block_shows_the_format_whatever_the_file_is_named(self):
+        files = {'intel-hex': hex_line(0, 0, b'\x01\x02') + '\r\n' + hex_line(0, 1, b''),
+                 's-record': '\n' + srec_line(0, 0, b'demo') + '\n' + srec_line(1, 0, b'\x01\x02')}
+        files = {kind: text.encode() for kind, text in files.items()}
+        files['uf2'] = uf2_block(0, b'\x01\x02', 0, 1)
+        for kind, data in files.items():
+            for suffix in ('.bin', '.txt', '', '.hex', '.uf2'):
+                with self.subTest(kind=kind, suffix=suffix):
+                    made = convert(data, suffix)
+                    self.assertEqual((made['format'], made['image']), (kind, b'\x01\x02'))
+        # A first line that is no record shows nothing, and then the suffix counts.
+        for data in (b':0102', b'S1', b'\n \n', b'\x00' * 600, b':10 is the port\n', files['uf2'][:400]):
+            with self.subTest(data=data[:12]):
+                self.assertIsNone(convert(data, '.bin'))
+                with self.assertRaises(Refused):
+                    convert(data, '.hex')
+
+    def test_01_A6_a_file_that_was_cut_short_is_refused(self):
+        # A copy that broke off between two lines or two blocks holds only whole ones.
+        program = hex_line(0, 0, b'\x01\x02')
+        with self.assertRaisesRegex(Refused, 'no end record'):
+            convert(program.encode(), '.hex')
+        blocks = [uf2_block(0x10000000 + 256 * number, b'\x11' * 256, number, 3) for number in range(3)]
+        for kept in ((0,), (0, 1), (1, 2)):
+            with self.subTest(blocks=kept), self.assertRaisesRegex(Refused, '%d of 3 blocks' % len(kept)):
+                convert(b''.join(blocks[number] for number in kept), '.uf2')
+        self.assertEqual(len(convert(b''.join(blocks), '.uf2')['image']), 768)
+        # An S-record file may come without a termination record.
+        self.assertEqual(convert(srec_line(1, 0, b'\x01\x02').encode(), '.srec')['image'], b'\x01\x02')
 
     def test_03_overlapping_records_are_refused(self):
         text = '\n'.join([srec_line(1, 0x100, b'\x01\x02'), srec_line(1, 0x101, b'\x03')])

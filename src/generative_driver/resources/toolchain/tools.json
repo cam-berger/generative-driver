@@ -308,7 +308,7 @@
     },
     {
       "name": "acquire_flash",
-      "description": "Use the explicitly selected ESP32 acquisition backend; never guess it from a serial port.\nRequires a known compatible controller. This is not a generic printer firmware-dump tool.\n",
+      "description": "Use the explicitly selected ESP32 acquisition backend; never guess it from a serial port.\nRequires a known compatible controller. This is not a generic printer firmware-dump tool.\nOf the applications in the flash it hands on the one that the bootloader starts.\nchunked reads the first 8 MB only, in pieces that are tried again after a failure.\n",
       "inputSchema": {
         "properties": {
           "run_dir": {
@@ -1062,7 +1062,7 @@
     },
     {
       "name": "acquire_firmware_artifact",
-      "description": "Import local binary bytes and truthful caller-declared provenance; no USB or network access.\norigin is public_release, device_dump or provided_binary. Version match is not byte equality.\n",
+      "description": "Import local binary bytes and truthful caller-declared provenance; no USB or network access.\norigin is public_release, device_dump or provided_binary. Version match is not byte equality.\nexpected_sha256 is the hash of the file itself. A file in Intel HEX, S-record or UF2 is handed on as the bytes\nit places, with their load address; a malformed one is refused.\n",
       "inputSchema": {
         "properties": {
           "run_dir": {
@@ -1178,7 +1178,7 @@
     },
     {
       "name": "acquire_stm32_flash",
-      "description": "Stage 1. Read the flash of an STM32 through the operator's ST-LINK debug probe with the command-line program of STM32CubeProgrammer, and keep it as the image for interpretation. It only reads: nothing is written or erased, and a read-protected chip is not read. Without the reset grant the tool neither resets nor halts the chip; with it the chip is reset to connect and again after the read. The read starts at 0x08000000 and takes the flash size the program reports, or size_kb. The configurator supplies the program, the probe and the reset permission.",
+      "description": "Stage 1. Read the flash of an STM32 through the operator's ST-LINK debug probe with the command-line program of STM32CubeProgrammer, and keep it as the image for interpretation. It only reads: nothing is written or erased, and a read-protected chip is not read. Without the reset grant the tool neither resets nor halts the chip; with it the chip is reset to connect, stays halted while it is read and is started again after the last read. The read starts at 0x08000000 and takes the flash size the program reports, or size_kb. It is repeated until two reads in a row agree, five at most; if none do, nothing is handed on. The configurator supplies the program, the probe and the reset permission.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -1204,7 +1204,7 @@
           "allow_reset": {
             "type": "boolean",
             "default": false,
-            "description": "Whether the operator granted a reset: the chip is then reset to connect and again after the read."
+            "description": "Whether the operator granted a reset: the chip is then reset to connect and again after the last read."
           },
           "size_kb": {
             "type": "integer",

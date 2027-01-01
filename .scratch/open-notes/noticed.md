@@ -22,7 +22,7 @@ and `.scratch/test-noise/`.
 - `docs/codex.md:75` and other guides say "the kit" where the code says "the tool". (package-format)
 - `docs/extending-drivers-and-mcp.md:150`: the evidence kinds to label still include "native reference calibration",
   a term of the benchmark that left this repository. (untangle)
-- `docs/setup.md:109`: a run that was queued or running is said to be blocked after a restart until it is resumed.
+- `docs/setup.md:110`: a run that was queued or running is said to be blocked after a restart until it is resumed.
   The code keeps three earlier exceptions in which the run completes or fails without the operator. Not re-checked.
   (dispatch-outcome)
 - `CONTEXT.md` has no row for "managed session", which the SDK and the guides use. (package-format)
@@ -45,14 +45,20 @@ and `.scratch/test-noise/`.
 
 Paths are under `src/generative_driver/` unless they say otherwise.
 
-- `_toolchain/acquire.py:43`: `acquire_firmware_artifact` tests `os.path.isabs`, which on Windows before Python 3.13
+- `_toolchain/acquire.py:50`: `acquire_firmware_artifact` tests `os.path.isabs`, which on Windows before Python 3.13
   takes a path without its drive as absolute. `acquire_stm32_flash` uses `Path.is_absolute`, which does not.
   (stm32-acquire)
-- `_toolchain/acquire.py:458`: `acquire_stm32_flash` catches an exception inside the read and returns it as a failed
+- `_toolchain/acquire.py:268`: with `chunked`, `acquire_flash` reads 8 MB whatever the size of the flash. An
+  application behind them is not handed on, and what the chip sends for addresses behind a smaller flash is kept as if
+  it were flash. Ticket 03 of `firmware-acquisition` takes the size from the chip. (firmware-acquisition)
+- `_toolchain/acquire.py:509`: `acquire_stm32_flash` catches an exception inside the read and returns it as a failed
   read, so no traceback reaches `daemon.log`. A `service_log.caught` in that catch would keep it. (stm32-acquire)
 - `_toolchain/core.py:122`: the event log of the tool folder records every argument of a call; for
   `acquire_stm32_flash` that is the program's path and the probe's serial number, in a place a worker can read.
   (stm32-acquire)
+- `_toolchain/firmware_formats.py:143`, `_uf2`: a UF2 file may hold programs for several chip families, each from the
+  same address. Such a file is refused as overlapping; it should give the program of the device's family.
+  (firmware-acquisition)
 - `_toolchain/interface.py:42`: `unknown_format` only passes on to `format_refusal`. (package-format)
 - `_toolchain/interface.py:24`: `RUNTIME` is the folder of `interface_runtime`; `replay.py:22` defines another
   `RUNTIME`, the text `'replay'`, so one name stands for two unrelated things. (untangle)
@@ -88,7 +94,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `configurator.py:108` and `:118` and `device_recovery.py:109`: the reasons with which a stage stops for an uncertain
   effect still say "operator reconciliation". They are not the refusal of a dispatch, so the dispatch-outcome Run kept
   their texts. (dispatch-outcome)
-- `device_evidence.py:328`, `stage_preparation.py:131`, `stage_check.py:85` and `device_first.py:48` name
+- `device_evidence.py:328`, `stage_preparation.py:135`, `stage_check.py:85` and `device_first.py:48` name
   things "contract" against the wording rule of `STANDARDS.md`: `model_contract`, `candidate-task-contract/1` and
   `executable_model_contract`. (package-format)
 - `configurator.py:115`: a stage whose differences find no repair left notes "continuing with best revision". The run
@@ -106,7 +112,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   before the next, so a resume does not repeat the stage. Not re-checked. (stm32-acquire)
 - `configurator.py:816`: a failed cleanup before the verdict no longer keeps the binding's lease; the event
   `cleanup.failed` and the log entry are the only trace. (dispatch-outcome)
-- `stage_preparation.py:185` and `supplied/stages.py:385`: an interpret stage is prepared inline, with no deadline, so a
+- `stage_preparation.py:190` and `supplied/stages.py:385`: an interpret stage is prepared inline, with no deadline, so a
   preparation that hangs holds its run. Each makes a `gd-candidate-*` workspace in the system temporary directory, and
   each interpret task a `gd-task-*` one (`interpret_tasks.py:450`); nothing removes them. (kit-fixes)
 - `stage_check.py:181`: the emit part keeps its own success condition for `emit_check`. (dispatch-outcome)
@@ -176,6 +182,10 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   12.2) or a file of Java options a line names, is not seen, and an id of such a module is then refused before a
   launch that would accept it. A `.ldefs` file Ghidra would not load, in a `build` folder or an uninstalled
   extension, still counts, so its ids are let through to Ghidra. (run-faults)
+- `resources/tools/workspace/image_map_check.py:64`, `find_vector_tables`, and `:91`, `later_tables`: a vector table
+  counts only with a stack pointer from 0x20000000 to 0x30000000. A program of an STM32 that keeps its stack in the
+  core-coupled memory at 0x10000000 is not found, also where the image's load address is recorded.
+  (firmware-acquisition)
 - `scripted_worker.py:57`: `_sha256` imports `digest` inside the function, though it comes from the tool's own
   `integrity` module. (untangle)
 - `serve.py`, `serve`: the MCP server cannot be ended by a signal while it reads standard input, so the command ends
@@ -197,7 +207,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   file. `STANDARDS.md` names no exception. (untangle)
 - `supplied/capabilities.py:6`, `read_mapping`: the check now says where a mapping file's bytes fail. Why the file of
   the benchmark's report failed is not established: the file was not at hand. Not re-checked. (run-faults)
-- `supplied/stages.py:622`: `package-events.jsonl` is opened to append with no encoding, and `docs/client-interface.md`
+- `supplied/stages.py:623`: `package-events.jsonl` is opened to append with no encoding, and `docs/client-interface.md`
   names this file for clients to read. (untangle)
 - `tool_process.py:24`: the service looks whether a tool call's limit has passed only every 0.05 seconds, so a tool
   that ends just after its limit still returns its result. (kit-fixes)
@@ -300,8 +310,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   appears and then waits 120 seconds. It times out when the test process itself ignores the interrupt, as one started
   with `&` by a non-interactive shell does, and it timed out once under load. Not re-checked. (untangle,
   package-format)
-- `tests/test_stm32_flash_tool.py:480`: one blank line, not two, stands before `def sha256`. (stm32-acquire)
-- `tests/test_supplied_stage_files.py:117`: `if __name__ == '__main__'` stands before the last test classes, so run as
+- `tests/test_supplied_stage_files.py:135`: `if __name__ == '__main__'` stands before the last test classes, so run as
   a script the file skips them. (untangle)
 - `tests/test_tool_process.py:758`: the test of an `emit_check` that timed out failed once with `KeyError: 'rejected'`
   and passed in every other run. Not re-checked. (untangle)

@@ -567,6 +567,45 @@ Left open: an ignored write stays uncertain, as was recommended to the owner, si
 a refusal. A managed session and `serve` have no table, so a refusal still stops them. Testers are still told never to
 send a write to provoke a refusal, so most `rejects` rows of writes stay `not_tested`.
 
+### firmware-acquisition, ticket 01
+
+[PR 79](https://github.com/cam-berger/generative-driver/pull/79), the first of the five steps of
+[ADR 0020](../docs/adr/0020-one-reader-with-a-table-of-methods.md), which the owner chose to build on 2027-01-01: what
+the readers of `acquire` got wrong is corrected before they are replaced. The ticket had no file of its own. Evidence is
+scripted: no physical device was read and no model ran. Behaviours 01-A1 to 01-A9, in
+`tests/test_firmware_acquisition.py`, `tests/test_firmware_formats.py`, `tests/test_stm32_*.py` and
+`tests/test_kit_analysis.py`.
+
+- **ESP32** (A1). `esp32_flash.applications` marks the application that the bootloader starts, by the rule of ESP-IDF
+  v5.5: the newest valid entry of the OTA data, then the factory application, and past a slot that holds no image.
+  `acquire_flash` took the factory application or the first of the table, also on a device that had been updated. Of
+  20,000 random layouts 15,575 start an application, and there the rule agreed each time with a port of Espressif's
+  code, which was written for the comparison only. Where the application that starts was not read whole, no other one is
+  handed on in its place, and the result says so. `chunked` reads the first 8 MB only, so this happens on a larger
+  flash. `test_toolkit.py` expected the next application there and was corrected.
+- **STM32** (A3, A4). The flash is read until two readings in a row agree, five at most, and nothing is handed on
+  otherwise. All readings share 450 seconds, where one had 300. Under the `reset` grant the chip stays halted from the
+  first reading to the last and one more launch starts it. A reset between two readings would let the application run,
+  and one that counts its starts in flash would make them differ.
+- **Files** (A5, A6). `acquire_firmware_artifact` hands on the bytes that an Intel HEX, S-record or UF2 file places, and
+  keeps the file beside them. A file that is malformed or cut short is refused and nothing is written. The parsers had
+  never been called, and three faults in them came to light. The start address of a type 3 record is a segment and an
+  offset. A gap above 1 MiB now separates two regions, since it refused every UF2 file that `picotool` makes for an
+  RP2350. A file cut short between two records or blocks passed for a whole one.
+- **One record** (A2, A7, A9). `firmware_readout` writes `firmware-readout/2` for the three readers. `TASKS.json` gives
+  the interpret worker, under `acquisition`, what the record says of the device and of the image. Nothing it gets names
+  the source.
+- **The load address** (A8, and F6 of analysis-front-end ticket 03). The kit analysis decides a raw image at the address
+  that was recorded, also one whose vector table stands behind a loader, as on an RP2040. Where no Cortex-M vector table
+  fits that address the map check decides as before, and the reason names the address.
+
+Limits. Two things that the flash does not show can change what an ESP32 starts: a pin that selects the factory or the
+test application, and the fuses of a bootloader with anti-rollback. An ESP32 read without the stub of `esptool` is read
+once, and its record says that nothing confirmed it. Of several applications in a flash only the one that starts is
+handed on; the record names the others. An ESP32's flash given as a file is not unpacked.
+
+Left open: tickets 02 to 05, and F7 and F8 of analysis-front-end ticket 03 for AVR and MSP430 files.
+
 ## Removed earlier
 
 - 2026-12-20, pull request 64: every `spec.md`, every `issues/` folder and the map of plans left `.scratch/`. Open

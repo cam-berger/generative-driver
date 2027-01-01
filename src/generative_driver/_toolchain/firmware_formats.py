@@ -1,4 +1,5 @@
-"""Intel HEX, Motorola S-record and UF2 firmware files as one image and the address it loads at. Standard library only.
+"""Intel HEX, Motorola S-record and UF2 firmware files as the bytes they place and the addresses they load at.
+Standard library only.
 
 These formats place bytes at addresses and do not name a processor."""
 import struct
@@ -7,41 +8,69 @@ SUFFIXES = {'.hex': 'intel-hex', '.srec': 's-record', '.s19': 's-record', '.mot'
 MAX_GAP = 1 << 20
 FILL = 0xFF
 _UF2_MAGIC = (0x0A324655, 0x9E5D5157, 0x0AB16F30)
-_UF2_NOT_MAIN_FLASH, _UF2_FAMILY = 0x00000001, 0x00002000
+# Flags of a UF2 block: what it holds is no flash but a comment or a part of a file; and it names a family.
+_UF2_NOT_MAIN_FLASH, _UF2_FILE_CONTAINER, _UF2_FAMILY = 0x00000001, 0x00001000, 0x00002000
 
 
 class Refused(ValueError):
-    """The file is not a well-formed file of its format, or cannot be one image."""
+    """The file is not a well-formed file of its format, or places two bytes at one address."""
 
 
 def convert(data, suffix):
-    """{format, load_address, image, record} for the bytes of a file named with `suffix`, or None when the suffix is
-    not one of SUFFIXES. `load_address` is the lowest address any record names; gaps between records are filled
-    with 0xFF. Raises Refused for a malformed record, overlapping records, a gap above MAX_GAP or a file with no
-    data. `record` holds what the format says beside the bytes."""
-    kind = SUFFIXES.get(suffix.lower())
+    """{format, load_address, image, evidence, regions, entry, record} for the bytes of a firmware file, or None when
+    they are in none of the formats.
+
+    The first line or block shows the format, whatever the file is named; one that shows none is in the format that
+    `suffix` stands for in SUFFIXES. `regions` are the stretches of memory that the file fills, in order, each as its
+    address and its bytes: a gap is filled with 0xFF, and one above MAX_GAP separates two. Chip settings, or pictures
+    in a second flash, are such a region of their own. `image` is the region that holds the start address the file
+    names, otherwise the largest, `load_address` is where it begins, and `evidence` says which of the two it was, or is
+    None for a single region. `entry` is that start address, or None. `record` holds what the format says beside the
+    bytes. Raises Refused for a malformed record, for overlapping records, and for a file that is cut short or holds no
+    data."""
+    kind = _format(data, suffix)
     if kind is None:
         return None
-    chunks, record = {'intel-hex': _intel_hex, 's-record': _s_record, 'uf2': _uf2}[kind](data)
-    load, image = _assemble(chunks)
-    return {'format': kind, 'load_address': load, 'image': image, 'record': record}
+    try:
+        chunks, entry, record, cut_short = _PARSERS[kind](data)
+        if cut_short:
+            raise Refused(cut_short)
+        regions = _regions(chunks)
+    except Refused as refused:
+        raise Refused('The %s file cannot be read: %s' % (kind, refused)) from None
+    started = next((region for region in regions if entry and 0 <= entry - region[0] < len(region[1])), None)
+    load, image = started or max(regions, key=lambda region: len(region[1]))
+    evidence = (None if len(regions) == 1 else 'It holds the start address that the file names' if started else
+                'It is the largest of %d regions, and the file names no start address in one' % len(regions))
+    return {'format': kind, 'load_address': load, 'image': image, 'evidence': evidence, 'regions': regions,
+            'entry': entry or None, 'record': record}
 
 
-def _assemble(chunks):
-    chunks = sorted((address, bytes(part)) for address, part in chunks if part)
-    if not chunks:
-        raise Refused('the file holds no data records')
-    image = bytearray()
-    load = end = chunks[0][0]
-    for address, part in chunks:
-        if address < end:
+def _format(data, suffix):
+    """The format that the first line or block of `data` is a record of, else the one `suffix` stands for, or None."""
+    line = b''.join(data[:4096].lstrip().splitlines()[:1])
+    for kind, first in (('intel-hex', line), ('s-record', line), ('uf2', data[:512])):
+        try:
+            if first and _PARSERS[kind](first):
+                return kind
+        except Refused:
+            pass
+    return SUFFIXES.get(suffix.lower())
+
+
+def _regions(chunks):
+    regions = []
+    for address, part in sorted((address, bytes(part)) for address, part in chunks if part):
+        gap = address - regions[-1][0] - len(regions[-1][1]) if regions else None
+        if regions and gap < 0:
             raise Refused('records overlap at 0x%08x' % address)
-        if address - end > MAX_GAP:
-            raise Refused('the gap between 0x%08x and 0x%08x is larger than %d bytes'
-                          % (end, address, MAX_GAP))
-        image += bytes([FILL]) * (address - end) + part
-        end = address + len(part)
-    return load, bytes(image)
+        if regions and gap <= MAX_GAP:
+            regions[-1][1].extend(bytes([FILL]) * gap + part)
+        else:
+            regions.append((address, bytearray(part)))
+    if not regions:
+        raise Refused('the file holds no data records')
+    return [(address, bytes(part)) for address, part in regions]
 
 
 def _lines(data, what):
@@ -53,7 +82,7 @@ def _lines(data, what):
 
 
 def _intel_hex(data):
-    chunks, record, upper = [], {}, 0
+    chunks, entry, upper, cut_short = [], None, 0, 'it has no end record, so it is cut short'
     for number, line in _lines(data, 'Intel HEX'):
         try:
             if not line.startswith(':'):
@@ -70,21 +99,25 @@ def _intel_hex(data):
         if kind == 0:
             chunks.append((upper + address, payload))
         elif kind == 1:
+            cut_short = None
             break
         elif kind == 2 and count == 2:
             upper = int.from_bytes(payload, 'big') << 4
         elif kind == 4 and count == 2:
             upper = int.from_bytes(payload, 'big') << 16
-        elif kind in (3, 5) and count == 4:
-            record['start_address'] = '0x%08x' % int.from_bytes(payload, 'big')
+        elif kind == 3 and count == 4:
+            # A segment and an offset, as GNU objcopy writes every start address below 1 MB.
+            entry = (int.from_bytes(payload[:2], 'big') << 4) + int.from_bytes(payload[2:], 'big')
+        elif kind == 5 and count == 4:
+            entry = int.from_bytes(payload, 'big')
         else:
             raise Refused('line %d has record type %d, which Intel HEX does not define at that length'
                           % (number, kind))
-    return chunks, record
+    return chunks, entry, {}, cut_short
 
 
 def _s_record(data):
-    chunks, record = [], {}
+    chunks, entry, record = [], None, {}
     widths = {'1': 2, '2': 3, '3': 4, '7': 4, '8': 3, '9': 2}
     for number, line in _lines(data, 'an S-record file'):
         try:
@@ -103,23 +136,30 @@ def _s_record(data):
             width = widths[kind]
             chunks.append((int.from_bytes(body[1:1 + width], 'big'), body[1 + width:-1]))
         elif kind in '789':
-            record['start_address'] = '0x%08x' % int.from_bytes(body[1:1 + widths[kind]], 'big')
-    return chunks, record
+            entry = int.from_bytes(body[1:1 + widths[kind]], 'big')
+    return chunks, entry, record, None  # The format does not demand a last record, so its absence shows nothing.
 
 
 def _uf2(data):
     if not data or len(data) % 512:
         raise Refused('a UF2 file is a whole number of 512-byte blocks')
-    chunks, families, skipped = [], [], 0
-    for index in range(len(data) // 512):
+    chunks, families, skipped, held, whole = [], [], 0, len(data) // 512, 0
+    for index in range(held):
         block = data[index * 512:(index + 1) * 512]
-        first, second, flags, address, size, _, _, family = struct.unpack_from('<8I', block)
+        first, second, flags, address, size, _, total, family = struct.unpack_from('<8I', block)
         if (first, second, struct.unpack_from('<I', block, 508)[0]) != _UF2_MAGIC or size > 476:
             raise Refused('block %d is not a UF2 block' % index)
-        if flags & _UF2_NOT_MAIN_FLASH:
+        whole = max(whole, total)
+        if flags & (_UF2_NOT_MAIN_FLASH | _UF2_FILE_CONTAINER):
             skipped += 1
             continue
         if flags & _UF2_FAMILY and '0x%08x' % family not in families:
             families.append('0x%08x' % family)
         chunks.append((address, block[32:32 + size]))
-    return chunks, {'family_ids': families, 'blocks_not_main_flash': skipped}
+    return (chunks, None, {'family_ids': families, 'blocks_not_main_flash': skipped},
+            'it holds %d of %d blocks, so it is cut short' % (held, whole) if held < whole else None)
+
+
+# Each parser gives the bytes that are placed, as pairs of an address and bytes; the start address or None; what else
+# the format says; and what shows that the file is cut short, or None.
+_PARSERS = {'intel-hex': _intel_hex, 's-record': _s_record, 'uf2': _uf2}

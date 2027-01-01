@@ -14,6 +14,7 @@ import tempfile
 
 from . import debug_probe, device_evidence, dispatch_record, service_log, tool_process
 from .device_access import is_serial_binding
+from .emitted_package import request_digest
 from .integrity import digest
 
 # Tools whose `address` and `serial_number` select a USB device (vid:pid and serial). The configurator owns that
@@ -244,9 +245,12 @@ class WorkerGateway:
                 raise ValueError(refused)
         if effects-{'read'}-set(assignment['effects']):
             raise ValueError('Operation requires an effect grant the operator has not supplied')
+        request = None
         if dispatch_record.marks(effects) and name in ('probe_run','interface_execute'):
             # Refused here, never marked uncertain: the runtime would refuse it before opening the device.
             _refuse_invalid_model(arguments['model_dir'])
+            model = device_evidence.model_json(Path(arguments['model_dir']) / 'model.json')
+            request = request_digest(model['operations'][arguments['operation']], arguments.get('parameters'))
         device = invoke = None
         if connected and spec.get('device'):
             # A device the client supplies. Everything refusable is checked before the dispatch is marked: the
@@ -277,7 +281,7 @@ class WorkerGateway:
         # The facts go on the start too: a dispatch that raises before it finishes is still known to the verdict.
         dispatch_id = self.dispatch_record.begin(run['id'], kind='run', name=name, actor='worker', effects=effects,
             stage=assignment['stage'], assignment_id=assignment['id'], facts=facts, condition=condition_requested,
-            before_mark=in_time)
+            request=request, before_mark=in_time)
         marker.update(dispatched=dispatch_id)
         undispatched = False
         if device is not None:
@@ -307,7 +311,7 @@ class WorkerGateway:
                     observed_artifacts[str(path)] = digest(path)
         self.dispatch_record.finish(run['id'], dispatch_id, result, kind='run', name=name, actor='worker',
             undispatched=undispatched, stage=assignment['stage'], assignment_id=assignment['id'], facts=facts,
-            artifacts=observed_artifacts)
+            request=request, artifacts=observed_artifacts)
         return result
 
     def _abandoned(self, run, marker, name, error):

@@ -9,9 +9,21 @@ The configurator must never repeat a write or an actuation whose outcome it does
 3. A restart marks a run uncertain only for a recorded pending effect: the stored mark of one write or actuation whose outcome is not known.
 4. The operator resolves an uncertain effect of a run with the same statement as for a managed session: `effect_resolution` `confirmed_safe`, and an observation with a `source`, a `message` and `prior_execution_stopped` true.
 5. A cancellation keeps no successful write uncertain. A call that ended without a result stays uncertain.
+6. Trust a refusal, then check it (added 2026-12-31, by the owner's decision). A write that the device refuses leaves no uncertain effect when the configurator's own readings show that nothing changed. All of this must hold:
+   - The operation is a `write`, and the device answers its first exchange with a reply that the model declares as a rejection. A later refusal leaves what the exchanges before it did.
+   - The behaviour table says what the request would have changed. The operation's rows are valid, every `accepts` row lists an effect and no `rejects` row does. The `accepts` rows for this request are stated for its arguments, apart from those that their effects take. These are the rows whose input tests the request meets or, when it meets none, any row stated for its arguments.
+   - Every state that the operation's rows list as an effect is read before the request and again after the refusal, and reads the same. Each `accepts` row for this request would have changed one of them.
 
-The rule is written once: one function reads a tool's result, and one module records every dispatch and owns the uncertain effects. A failed cleanup is recorded as an event and marks nothing.
+   Otherwise the effect stays uncertain, and the result says why under `rejection`. A refused request is not sent again in its stage, since a refusal is no reason to retry. Where the device now shows what an `accepts` row lists and did not show it before, it carried out what it said it refused. That is a difference from the model and starts a repair.
+
+The rule is written once: one function reads a tool's result, one class checks a refusal, and one module records every dispatch and owns the uncertain effects. A failed cleanup is recorded as an event and marks nothing.
 
 Why: the operator is stopped only when a write or an actuation may really have gone out. Nothing is cleared silently: a call that ended without a result, a result that does not say whether the command was sent, and a flag an earlier version set all stay until the operator's statement. Only the verified replacement of a supplied device resolves a pending effect without one.
+
+Why decision 6: a refusal is an answer, yet one plain refusal stopped a run on a physical device until the operator's statement. The model is under test, so its word is not enough: a model that calls the acceptance a refusal would clear a write that happened. The reading before the request settles two cases that a reading after it cannot. A device that already held the requested state looks as if it had carried the request out. A device that stores another value, such as the nearest it allows, and answers with an error looks as if nothing had changed. The owner was shown two other ways: keep decision 2 as it was, or trust a declared rejection without a check ([run-faults ticket 11](../../.scratch/resolved.md#run-faults-ticket-11)).
+
+An actuation, silence, an answer that the model does not declare and a write that the device ignores stay uncertain as before. An unchanged reading does not show that the device refused an ignored write.
+
+The cost of decision 6: a reading of each of these states before every write, also before one that the device accepts. The check is as good as the table. It misses a change that no row lists, that no read reports or that comes only later. A package holds no table, so a managed session and `serve` still stop at a refusal.
 
 The cost: a write the configurator could not start, because the checked copy of the package was refused or could not be read back, still stays uncertain, although nothing reached the device.

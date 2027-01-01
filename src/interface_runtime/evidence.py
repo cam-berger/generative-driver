@@ -181,9 +181,14 @@ def live_session(model, binding=None, allow_effects=()):
                    transport_factory=RecordingFactory(open_transport))
 
 
-def run_samples(model, operation, parameters=None, *, n=1, binding=None, allow_effects=(), replay=None, session=None):
+def run_samples(model, operation, parameters=None, *, n=1, binding=None, allow_effects=(), replay=None, session=None,
+                check=None):
     """`session`, from `live_session`, runs the samples on its open connection and leaves it open; the result holds
-    the transactions of these samples alone. `binding`, `allow_effects` and `replay` are then the session's."""
+    the transactions of these samples alone. `binding`, `allow_effects` and `replay` are then the session's.
+
+    `check`, a `behaviour.WriteCheck` of a live request without a `session`, reads the device before the first sample
+    and after the last: on the connection of the samples where the channel resets the device when opened, else on
+    connections of its own. The result holds none of these reads; the check keeps what they showed."""
     if type(n) is not int or not 1 <= n <= 100:
         raise ValueError('sample count must be integer 1..100')
     validation = validate_model(model)
@@ -211,11 +216,17 @@ def run_samples(model, operation, parameters=None, *, n=1, binding=None, allow_e
         session = Session(model, binding=binding, allow_effects=allow_effects, transport_factory=recorder,
                           delay_fn=(lambda seconds: None) if player is not None else None)
         try:
+            if check is not None:
+                check.before(session.execute)
+                recorder.transactions.clear()
             for _ in range(n):
                 result = session.execute(operation, parameters)
                 results.append(result)
                 if not result['ok']:
                     break
+            transactions = list(recorder.transactions)
+            if check is not None:
+                check.after(results, session.execute)
         except BaseException:
             try:
                 session.close()
@@ -229,6 +240,9 @@ def run_samples(model, operation, parameters=None, *, n=1, binding=None, allow_e
                 results[-1].update(ok=False, outputs={}, units={}, transport_open_attempted=True,
                                    error={'code': 'close_error', 'message': str(exc), 'fault': Fault.HOST.value})
     else:
+        read = lambda name, arguments: execute(model, name, arguments, binding=binding)
+        if check is not None:
+            check.before(read)
         for _ in range(n):
             result = execute(model, operation, parameters, binding=binding,
                              allow_effects=allow_effects, transport_factory=recorder,
@@ -236,12 +250,15 @@ def run_samples(model, operation, parameters=None, *, n=1, binding=None, allow_e
             results.append(result)
             if not result['ok']:
                 break
+        transactions = recorder.transactions
+        if check is not None:
+            check.after(results, read)
     if player is not None and all(r['ok'] for r in results) and not player.exhausted():
         _error(results[-1], 'replay_mismatch','unused extra replay transactions')
     return {'ok':all(r['ok'] for r in results), 'evidence_kind':'replay' if player else 'live',
             'timing_policy':'skip_delays' if player else 'real',
             **({'session':'single'} if single else {}),
-            'results':results,'transactions':recorder.transactions}
+            'results':results,'transactions':transactions}
 
 
 def _without_notes(results):

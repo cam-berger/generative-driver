@@ -5,27 +5,31 @@ open notes: a command the device drops and answers as if accepted
 open notes: a command that never has a reply, on a serial channel: the model is valid
    a row that says so is a defect
    an entry of replies.json that says so is refused: a binary reply is {"hex": "<nonempty hexadecimal bytes>"}
-11 supplied device: a write the device answers with ERR, a read, another write
-   set_level {'level': 99}: answered b'ERR range\n', device_rejected True, predicted by {'answer': 'rejects', 'rows': ['set_level.high']}
+11 supplied device: a write the device answers with ERR, a read, another write, the first write again
+   set_level {'level': 99}: answered b'ERR range\n', device_rejected True, predicted by {'answer': 'rejects', 'rows': ['set_level.high']}, settled True
    level {}: ok
-   set_level {'level': 10}: NOT SENT: Outstanding effect is uncertain; nothing that would change the device is sent until the operator resolves it
+   set_level {'level': 10}: ok
+   set_level {'level': 99}: NOT SENT: The device refused this request before in this stage, and a refused request is not sent again; nothing was dispatched
    acquire interpret probe ground emit reuse; completed, completed: Frozen driver awaits independent evaluation
-   device replaced: 1
-11 operator's binding: a write the device answers with ERR, a read, another write
-   set_level {'level': 99}: answered b'ERR range\n', device_rejected True, predicted by {'answer': 'rejects', 'rows': ['set_level.high']}
-   measure {}: ok
-   set_level {'level': 10}: NOT SENT: Outstanding effect is uncertain; nothing that would change the device is sent until the operator resolves it
-   acquire interpret probe; blocked, safety: Outstanding effect requires operator reconciliation
    device replaced: 0
-11 supplied device: a write the device ignores, with the end of a reply alone, a read, another write
-   set_level {'level': 99}: answered b'\n', device_rejected None, predicted by {'answer': 'silent', 'rows': ['set_level.high']}
+11 operator's binding: a write the device answers with ERR, a read, another write, the first write again
+   set_level {'level': 99}: answered b'ERR range\n', device_rejected True, predicted by {'answer': 'rejects', 'rows': ['set_level.high']}, settled True
+   measure {}: ok
+   set_level {'level': 10}: ok
+   set_level {'level': 99}: NOT SENT: The device refused this request before in this stage, and a refused request is not sent again; nothing was dispatched
+   acquire interpret probe ground emit reuse; completed, completed: Final verdict: equivalent
+   device replaced: 0
+11 supplied device: a write the device ignores, with the end of a reply alone, a read, another write, the first write again
+   set_level {'level': 99}: answered b'\n', device_rejected None, predicted by {'answer': 'silent', 'rows': ['set_level.high']}, settled None
    level {}: ok
    set_level {'level': 10}: NOT SENT: Outstanding effect is uncertain; nothing that would change the device is sent until the operator resolves it
+   set_level {'level': 99}: NOT SENT: Outstanding effect is uncertain; nothing that would change the device is sent until the operator resolves it
    acquire interpret probe ground emit reuse; completed, completed: Frozen driver awaits independent evaluation
    device replaced: 1
-11 operator's binding: a write the device ignores, with the end of a reply alone, a read, another write
-   set_level {'level': 99}: answered b'\n', device_rejected None, predicted by {'answer': 'silent', 'rows': ['set_level.high']}
+11 operator's binding: a write the device ignores, with the end of a reply alone, a read, another write, the first write again
+   set_level {'level': 99}: answered b'\n', device_rejected None, predicted by {'answer': 'silent', 'rows': ['set_level.high']}, settled None
    measure {}: ok
    set_level {'level': 10}: NOT SENT: Outstanding effect is uncertain; nothing that would change the device is sent until the operator resolves it
+   set_level {'level': 99}: NOT SENT: Outstanding effect is uncertain; nothing that would change the device is sent until the operator resolves it
    acquire interpret probe; blocked, safety: Outstanding effect requires operator reconciliation
    device replaced: 0

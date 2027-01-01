@@ -160,14 +160,8 @@ def behaviour_status(model_dir, **_):
     row, whether the model implements it, and nothing yet tested. The configurator's gateway names the assigned model
     and adds the marks of the device calls it recorded. A folder without a table that can be checked has no ledger."""
     from .. import behaviour_ledger
-    from interface_runtime.evidence import read_json
     checked = _behaviour_checked(model_dir)
-    try:
-        operations = read_json(Path(model_dir) / "model.json", 1048576).get("operations") or {}
-        writes = {name for name, operation in operations.items() if operation.get("effect") != "read"}
-    except (OSError, ValueError, AttributeError):
-        writes = set()
-    ledger = behaviour_ledger.start(checked, writes)
+    ledger = behaviour_ledger.start(checked)
     if ledger is None:
         return {"ok": False, "error": "the model has no behaviour table to list: " + json.dumps(checked["defects"]),
                 "_exit": 1}

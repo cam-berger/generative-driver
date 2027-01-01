@@ -458,6 +458,33 @@ class OutcomeReadingTest(unittest.TestCase):
             with self.subTest(label):
                 self.assertIs(read(name, result, **keywords).leaves_uncertain, expected)
 
+    def test_11_a_refusal_clears_only_when_the_kits_own_reads_settled_it(self):
+        rejected = interface_result(ok=False, code='execution_error')
+        rejected['transcript'][-1]['device_rejected'] = True
+        settled = {'settled': True, 'readings': []}
+        rows = (
+            # (label, name, result, keywords, refused_by_device, leaves_uncertain)
+            ('settled', 'interface_execute', executed(rejected, rejection=settled), {}, True, False),
+            ('settled, in a probe', 'probe_run', {**probe(rejected, fault='model'), 'rejection': settled}, {}, True,
+             False),
+            ('settled, in a generated call', 'package_tool', driver_result(ok=False, rejection=settled),
+             {'generated': True}, True, False),
+            ('not settled', 'interface_execute',
+             executed(rejected, rejection={'settled': False, 'reason': 'the level changed'}), {}, False, True),
+            ('settled in a word of its own', 'interface_execute', executed(rejected, rejection={'settled': 'yes'}), {},
+             False, True),
+            ('no report', 'interface_execute', executed(rejected, rejection='settled'), {}, False, True),
+            ('an earlier sample was accepted', 'probe_run',
+             {**probe(interface_result(), rejected, fault='model'), 'rejection': settled}, {}, False, True),
+            ('of a tool the kit does not trust', OTHER, executed(rejected, rejection=settled), {}, False, True),
+        )
+        for label, name, result, keywords, refused, uncertain in rows:
+            with self.subTest(label):
+                reading = read(name, result, **keywords)
+                self.assertEqual((reading.refused_by_device, reading.leaves_uncertain), (refused, uncertain))
+                # A refused request is no success: the verdict reads the call as before.
+                self.assertIs(reading.succeeded, False)
+
     def test_01_B8_a_result_without_execution_records_is_read_as_a_whole(self):
         summary = {'operation': 'set_level', 'returncode': 0, 'error_code': None, 'error_message': None,
                    'fault': None, 'ok': True, 'transport_open_attempted': True}

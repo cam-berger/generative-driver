@@ -5,6 +5,7 @@ runtime's own check, or from the configurator's record of the tools that built a
 holds, how `emit_check` verified it, and which of its operations are functions, that is, ask the device something the
 identity does not. The verdict rests on these facts and is given in `verdict.py` (split-configurator, in
 `.scratch/resolved.md`)."""
+import hashlib
 import json
 from pathlib import Path
 
@@ -127,12 +128,17 @@ def operation_requests(op, parameters=None):
     """What each non-delay step of `op` sends to the device, compared by encoded device bytes when every referenced
     argument is known (`parameters`, or single-valued parameters when `parameters` is None). Steps that depend on
     multi-valued parameters stay as canonical templates so they remain distinct from constant identity requests."""
+    return set(_sent(op, parameters))
+
+
+def _sent(op, parameters):
+    """The entries of `operation_requests` in the order in which the steps send them."""
     from interface_runtime.engine import _encode
     steps = op.get('steps') if isinstance(op, dict) else None
     if not isinstance(steps, list):
-        return set()
+        return []
     known = parameters if parameters is not None else _fixed_parameters(op)
-    out = set()
+    out = []
     for step in steps:
         if not isinstance(step, dict) or step.get('op') == 'delay':
             continue
@@ -154,13 +160,20 @@ def operation_requests(op, parameters=None):
                 entry = {'kind': 'encoded', 'op': op_kind, 'tx_hex': tx_hex}
                 if op_kind == 'usb_control':
                     entry.update(setup=resolved_setup, rx=step.get('rx'))
-                out.add(json.dumps(entry, sort_keys=True))
+                out.append(json.dumps(entry, sort_keys=True))
                 continue
         entry = {'kind': 'template', 'op': op_kind, 'tx': tx}
         if op_kind == 'usb_control':
             entry.update(setup=setup, rx=step.get('rx'))
-        out.add(json.dumps(entry, sort_keys=True))
+        out.append(json.dumps(entry, sort_keys=True))
     return out
+
+
+def request_digest(op, parameters):
+    """One hash of what a call of `op` with these `parameters` sends, in its order, the same whatever the operation is
+    called."""
+    given = parameters if isinstance(parameters, dict) else {}
+    return hashlib.sha256(json.dumps(_sent(op, given)).encode('utf-8')).hexdigest()
 
 
 def _functions(model):

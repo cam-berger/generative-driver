@@ -82,6 +82,14 @@ def _preflight(model, operation, parameters, allow_effects, replay, n=1):
 BEHAVIOUR = 'behaviour.json'
 
 
+def _table(model_dir):
+    """The behaviour table of a model folder, or None when the folder has none that can be read."""
+    try:
+        return read_json(path(model_dir)/BEHAVIOUR, 1048576)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
+
+
 def _row_call(model, model_dir, operation, parameters, row, binding, grants, replay, send):
     """A device call that names a row of the model folder's behaviour table: `(result, report)` as
     `interface_runtime.behaviour.row_call` gives them, `result` None when nothing was sent. The row's condition and
@@ -119,20 +127,42 @@ def _row_call(model, model_dir, operation, parameters, row, binding, grants, rep
                 pass
 
 
-def _predicted(model, model_dir, operation, parameters, replay, results):
-    """`{'predicted': {answer, rows}}` for a live call that named no row and that the device rejected or left
-    unanswered, when rows of the model folder's behaviour table give that answer
-    (`interface_runtime.behaviour.predicted_answer`); else nothing. A folder without a readable table predicts
-    nothing."""
-    from interface_runtime.behaviour import predicted_answer
-    if replay is not None or not results or results[-1].get('ok') is not False:
-        return {}
-    try:
-        table = read_json(path(model_dir)/BEHAVIOUR, 1048576)
-        found = predicted_answer(model, table, operation, {} if parameters is None else parameters, results[-1])
-    except (OSError, ValueError, TypeError, LookupError, RecursionError):
-        return {}
-    return {} if found is None else {'predicted': found}
+def _unnamed_call(model, model_dir, operation, parameters, n, binding, grants, replay):
+    """`(execution, report)` of a call that names no row: its samples, as `run_samples` gives them, and what the model
+    folder's behaviour table says of a live call that the device refused or left unanswered.
+
+    - `rejection`, for a refused write: whether the kit's own reads show that nothing changed
+      (`interface_runtime.behaviour.WriteCheck`).
+    - `predicted`, `{answer, rows}`: the rows that give the device's answer
+      (`interface_runtime.behaviour.predicted_answer`). Left out when the device carried the refused request out: no
+      row says that.
+    A folder without a table that can be read and listed predicts nothing, and leaves a refusal unchecked."""
+    from interface_runtime.behaviour import predicted_answer, write_check
+    table = None if replay is not None else _table(model_dir)
+    given = {} if parameters is None else parameters
+    check = None
+    if replay is None and model['operations'][operation]['effect'] in grants:
+        try:
+            check = write_check(model, table, operation, given)
+        except (ValueError, TypeError, LookupError, RecursionError):
+            check = write_check(model, None, operation, given)
+    execution = run_samples(model, operation, parameters, n=n, binding=binding, allow_effects=grants, replay=replay,
+                            check=check)
+    report = {} if check is None or check.report is None else {'rejection': check.report}
+    if replay is None and execution['results'][-1]['ok'] is False and 'carried_out' not in report.get('rejection', {}):
+        try:
+            found = predicted_answer(model, table, operation, given, execution['results'][-1])
+        except (ValueError, TypeError, LookupError, RecursionError):
+            found = None
+        report.update({} if found is None else {'predicted': found})
+    return execution, report
+
+
+def _named(report):
+    """What a result says of the row its call named: the row's `row` report and, beside it, the report of the check
+    of a refused write."""
+    rejection = report.pop('rejection', None)
+    return {'row': report, **({} if rejection is None else {'rejection': rejection})}
 
 
 def _not_met(report):
@@ -176,8 +206,9 @@ def interface_execute(run_dir, model_dir, operation, parameters=None, binding=No
 
     With `row`, the id of a row of the folder's behaviour table, the call tests that row (`_row_call`) and the result
     holds `row`, its report. A row that is refused, or that does not apply (error code `condition_not_met`), sends no
-    request: the result says so with transport_open_attempted false, though the row's condition was read. Without
-    `row`, a rejection or silence that rows of the table give holds `predicted` (`_predicted`)."""
+    request: the result says so with transport_open_attempted false, though the row's condition was read. A write that
+    the device refuses holds `rejection`, and without `row` a rejection or silence that rows of the table give holds
+    `predicted` (`_unnamed_call`)."""
     grants = () if allow_effects is None else allow_effects
     try:
         if not (path(model_dir)/'model.json').is_file():
@@ -196,8 +227,7 @@ def interface_execute(run_dir, model_dir, operation, parameters=None, binding=No
         return before_contact(f'{type(exc).__name__}: {exc}', model_sha256=sha)
     report = {}
     if row is None:
-        execution = run_samples(model, operation, parameters, binding=binding, allow_effects=grants, replay=fixture)
-        report = _predicted(model, model_dir, operation, parameters, replay, execution['results'])
+        execution, report = _unnamed_call(model, model_dir, operation, parameters, 1, binding, grants, fixture)
     else:
         held = {}
         def send(session):
@@ -212,7 +242,7 @@ def interface_execute(run_dir, model_dir, operation, parameters=None, binding=No
                     'identity_verified':False,'transcript':[],'transport_open_attempted':False,
                     'error':{'code':'condition_not_met','message':_not_met(report),'fault':'operator'},
                     'row':report,'evidence_kind':'live','model_sha256':sha,'_exit':1}
-        execution, report = held['execution'], {'row':report}
+        execution, report = held['execution'], _named(report)
     recorded = (_record(run_dir, sha, operation, parameters, grants, execution)
                 if execution['ok'] and execution['evidence_kind'] == 'live' else {})
     return {**execution['results'][0],**report,'evidence_kind':execution['evidence_kind'],
@@ -229,8 +259,8 @@ def probe_run(run_dir, model_dir, n=1, operation=None, parameters=None, binding=
 
     With `row`, the id of a row of the folder's behaviour table, the probe tests that row with one sample
     (`_row_call`) and the result holds `row`, its report. A row that is refused, or that does not apply (error code
-    `condition_not_met`), sends no request and writes no record. Without `row`, a rejection or silence that rows of
-    the table give holds `predicted` (`_predicted`)."""
+    `condition_not_met`), sends no request and writes no record. A write that the device refuses holds `rejection`,
+    and without `row` a rejection or silence that rows of the table give holds `predicted` (`_unnamed_call`)."""
     grants = [] if allow_effects is None else allow_effects
     try:
         if not (path(model_dir)/'model.json').is_file():
@@ -254,8 +284,7 @@ def probe_run(run_dir, model_dir, n=1, operation=None, parameters=None, binding=
         return before_contact(f'{type(exc).__name__}: {exc}', model_sha256=sha)
     report = {}
     if row is None:
-        result = run_samples(model, operation, parameters, n=n, binding=binding, allow_effects=grants, replay=fixture)
-        report = _predicted(model, model_dir, operation, parameters, replay, result['results'])
+        result, report = _unnamed_call(model, model_dir, operation, parameters, n, binding, grants, fixture)
     else:
         held = {}
         def send(session):
@@ -269,7 +298,7 @@ def probe_run(run_dir, model_dir, n=1, operation=None, parameters=None, binding=
             return {'ok':False,'results':[],'evidence_kind':'live','error_code':'condition_not_met',
                     'error_message':_not_met(report),'fault':'operator','row':report,'model_sha256':sha,
                     'transport_open_attempted':False,'_exit':1}
-        result, report = held['result'], {'row':report}
+        result, report = held['result'], _named(report)
     recorded = _record(run_dir, sha, operation, parameters, grants, result)
     code, message, fault = failure(result['results']) if not result['ok'] else (None, None, None)
     return {'ok':result['ok'],**recorded,'evidence_kind':result['evidence_kind'],**report,
@@ -489,18 +518,20 @@ def _check_copy(pkg, checked, expected_manifest_sha256):
             'manifest_pin_verified':expected_manifest_sha256 is not None,'_exit':0 if compared['ok'] else 1}
 
 
-def run_child(package, operation, parameters, binding, grants, replay=None):
+def run_child(package, operation, parameters, binding, grants, replay=None, table=None):
     """One operation of the checked package in the folder `package`, run by the installed runtime in a child process
     (`interface_runtime.child`), which is given this process's import path. Every use of a package starts it here. The
     call counts as passed with exit 0, ok true and a verified identity. A host failure around the call (its working
     folder, starting the process, a timeout) is this call's host fault. With `replay`, an `interface-replay/1`
-    fixture, the child runs on those recorded transactions instead of opening `binding`."""
+    fixture, the child runs on those recorded transactions instead of opening `binding`. With `table`, the behaviour
+    table of the package's model, a write that the device refuses is checked (`interface_runtime.driver`)."""
     from interface_runtime import child
     command = child.command()
     try:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as cwd:
             done = subprocess.run(command, cwd=cwd, env={**os.environ,'PYTHONPATH':''},
-                                  input=child.request(package, operation, parameters, binding, grants, replay),
+                                  input=child.request(package, operation, parameters, binding, grants, replay,
+                                                      table),
                                   capture_output=True, text=True, timeout=300)
     except subprocess.TimeoutExpired:
         return {'operation':operation,'command':command,'returncode':None,'stdout_json':None,'stderr':'',

@@ -66,7 +66,8 @@ Decisions of the user, 2026-11-28:
 
 - The firmware's behaviour is tracked formally, in a behaviour table with a ledger, not in notes (ticket 02).
 - A rejection or silence of a write is not provoked on a device for now: by `docs/adr/0011` it would leave an
-  uncertain effect. Such rows are verified offline and marked `not_tested`. Amending that ADR is future work.
+  uncertain effect. Such rows are verified offline and marked `not_tested`. Amending that ADR is future work (done
+  for rejections: [run-faults ticket 11](#run-faults-ticket-11)).
 - Verification labels the output; it never withholds it. Firmware alone yields a driver marked untested; an attached
   device yields one with its device marks (ticket 04).
 - A scale the firmware never uses is not required of a driver: a value must be interpretable from how the firmware
@@ -524,7 +525,47 @@ both rows are stated for the same ones. A row that the table lacks is found only
 same.
 
 Left open: a driver that requires the confirmation reports an ignored write as failed, so its effect stays uncertain and
-a run on the operator's binding stops (ticket 11). Two other ways to drop a command are in the open notes.
+a run on the operator's binding stops. Ticket 11 settles refused writes alone. Two other ways to drop a command are in
+the open notes.
+
+### run-faults, ticket 11
+
+[PR 77](https://github.com/cam-berger/generative-driver/pull/77). One write that the device refused left an uncertain
+effect. Every later write of its stage was refused, and on the operator's binding the run stopped until the operator's
+statement. The owner was shown three options on 2026-12-31 and answered "trust then check it": a declared rejection
+settles the effect when the configurator's own readings show that nothing changed. That is decision 6 of
+[ADR 0011](../docs/adr/0011-what-leaves-an-effect-uncertain.md). Evidence is scripted, on invented devices and scripted
+workers; no model ran. Removed 2027-01-01, from `docs/adr/`.
+
+- `behaviour.WriteCheck` reads every state that the operation's rows list as an effect, before a write and again after a
+  refusal. `probe_run`, `interface_execute` and the generated tools of a run use it, and the result holds its report as
+  `rejection` (W1 to W4). A package holds no table, so the configurator takes the one it accepted with the package's
+  model (`device_evidence.accepted_table`). The fresh worker is told neither the table nor the report.
+- `dispatch_outcome` clears a settled refusal, and `dispatch_record` keeps its request by run, stage and revision: the
+  same one is not sent again in that stage, also when the stage is resumed, and may be sent after a repair (W5). On the
+  operator's binding a run now reaches its verdict after refused writes in probe, ground and fresh reuse (W6).
+- A write that the device refused and carried out all the same is a difference from the model, which holds the
+  readings. A model that calls the acceptance a refusal goes back to interpretation once, and the corrected one
+  completes the run (W3).
+- A `rejects` row of a write can be named and marked when its refusal can be settled. For the others `behaviour_check`
+  gives the reason (`unsent`).
+
+The build added a reading before the request, which the ticket did not ask for. With the reading after it alone, a right
+model is sent back when the device already held the requested state, and a device that stores the nearest value it
+allows and answers with an error passes for unchanged. A `rejects` row that lists an effect leaves the write uncertain.
+A connection whose opening resets the device stays open after a refusal, since opening it again puts the states back.
+A reading shows a requested value also in another form: hex digits in the other case, and a fraction to the digits of a
+32-bit float. A row that gives a number to a text output, or the reverse, leaves the write uncertain.
+
+Limits. The check is as good as the table: it misses a change that no row lists, that no read reports or that comes
+only later. The effect still stays uncertain when the device already shows the requested state, when a state cannot be
+read, for example while the device runs, and when no row is stated for the argument that selects where the value goes.
+A refused request stays blocked for the rest of its stage, also when the state it was refused in has changed. The
+kit's own verdict counts a refused call of fresh reuse as failed, as it does a refused read.
+
+Left open: an ignored write stays uncertain, as was recommended to the owner, since an unchanged reading does not show
+a refusal. A managed session and `serve` have no table, so a refusal still stops them. Testers are still told never to
+send a write to provoke a refusal, so most `rejects` rows of writes stay `not_tested`.
 
 ## Removed earlier
 

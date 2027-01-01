@@ -84,7 +84,7 @@ Give `serial_number` when more than one probe is attached; otherwise leave it ou
 
 Save the run ID. Reconnect with `driver_status` or `driver_result`; provide independent observations with `driver_respond`. Cancel explicitly. Resume after resolving the reported cause and checking uncertain physical effects.
 
-An uncertain effect is a write or an actuation that may have been sent to the device and whose outcome the configurator does not know. While one remains, reads go on and every call that would change the device is refused. Stop the earlier execution yourself, check the device, then resolve the effect with one statement:
+An uncertain effect is a write or an actuation that may have been sent to the device and whose outcome the configurator does not know. A write that the device refused is one only when the configurator's readings could not confirm the refusal; `rejection` in the result of that call says why. While one remains, reads go on and every call that would change the device is refused. Stop the earlier execution yourself, check the device, then resolve the effect with one statement:
 
 | Field | Value |
 |---|---|

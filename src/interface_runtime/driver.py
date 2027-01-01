@@ -8,6 +8,7 @@ it.
 from pathlib import Path
 import json
 
+from .behaviour import write_check
 from .contracts import contract_view, operation_warnings
 from .engine import Session, _arguments
 from .evidence import ReplayFactory, RecordingFactory, _evidence_bound
@@ -18,9 +19,12 @@ MAX_DRIVER_RESULT_BYTES = 2 * 1024 * 1024  # Leaves room in managed IPC and MCP 
 
 
 class PackageSession:
-    """The executor of the operations of a package's one driver, over one connection."""
+    """The executor of the operations of a package's one driver, over one connection.
 
-    def __init__(self, root, *, binding=None, allow_effects=(), replay=None):
+    A package holds no behaviour table. With the `table` of its model, a write that a live device refuses is checked by
+    reads before and after it, and the result holds the check's report as `rejection` (`behaviour.WriteCheck`)."""
+
+    def __init__(self, root, *, binding=None, allow_effects=(), replay=None, table=None):
         self.root = Path(root)
         checked = verify_package(self.root)
         if not checked['ok']:
@@ -32,6 +36,7 @@ class PackageSession:
         self._player = ReplayFactory(replay) if replay is not None else None
         self._recorder = RecordingFactory(self._player if self._player is not None else transports.open_transport)
         self._effects = allow_effects
+        self._table = table if replay is None else None
         self._last_result = None
         self._engine = Session(self._model, binding=binding, allow_effects=allow_effects,
             transport_factory=self._recorder,
@@ -113,6 +118,12 @@ class PackageSession:
             bounded.update(warnings=[], warnings_omitted=len(warnings), warnings_ref=self._entry['model'])
             return bounded
 
+        check = None if self._table is None else write_check(model, self._table, operation, arguments)
+        if check is not None:
+            # Before the preconditions, so that nothing comes between them and the request they guard.
+            check.before(self._engine.execute)
+            recorder.transactions.clear()
+
         def invoke(name, arguments):
             outcome = self._engine.execute(name, arguments)
             return {**outcome, 'warnings': operation_warnings(
@@ -134,9 +145,12 @@ class PackageSession:
         if player is not None and outcome['ok'] and not player.exhausted():
             outcome.update(ok=False, outputs={}, units={}, error={
                 'code': 'replay_mismatch', 'message': 'unused extra replay transactions', 'fault': 'host'})
-        return result(outcome)
+        answered = result(outcome)
+        if check is not None and check.after([outcome], self._engine.execute) is not None:
+            answered['rejection'] = check.report
+        return answered
 
 
-def execute_package(root, operation, parameters=None, *, binding=None, allow_effects=(), replay=None):
-    with PackageSession(root, binding=binding, allow_effects=allow_effects, replay=replay) as current:
+def execute_package(root, operation, parameters=None, *, binding=None, allow_effects=(), replay=None, table=None):
+    with PackageSession(root, binding=binding, allow_effects=allow_effects, replay=replay, table=table) as current:
         return current.execute(operation, parameters)

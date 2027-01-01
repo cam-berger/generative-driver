@@ -13,6 +13,7 @@ import tempfile
 
 from . import dispatch_outcome, handoffs
 from .integrity import digest
+from .supplied._files import accepted_artifact
 
 
 def model_json(path):
@@ -112,13 +113,15 @@ def _table_reading(result):
     """How the assigned model's behaviour table reads one device call, from the `row` or `predicted` its tool result
     holds (`interface_runtime.behaviour`): `('differed', row)` when the call named a row and the device did
     otherwise; `('answer', {answer, rows})` when the device answered as rows of the table say (the named row agreed,
-    or rows give the answer of a call that named none or whose row was passed as not observed); else `(None, None)`:
-    the table says nothing about the call."""
+    or it refuses as the device did and no read shows whether something changed, or rows give the answer of a call
+    that named none or whose row was passed as not observed); else `(None, None)`: the table says nothing about the
+    call."""
     row, predicted = result.get('row'), result.get('predicted')
     if isinstance(row, dict):
         if row.get('mark') == 'differed':
             return 'differed', row
-        rows = [row.get('id')] if row.get('mark') == 'agreed' else row.get('predicted_by')
+        refused = row.get('answer') == 'rejects' and 'predicted_by' not in row
+        rows = [row.get('id')] if row.get('mark') == 'agreed' or refused else row.get('predicted_by')
     else:
         row, rows = predicted, predicted.get('rows') if isinstance(predicted, dict) else None
     if isinstance(rows, list) and rows:
@@ -202,16 +205,42 @@ def _latest_ledger(accepted):
                  if isinstance(ledger, dict)), None)
 
 
+def _sha(path):
+    """The digest of a file's bytes, or None when it cannot be read."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def accepted_table(accepted, model_sha256):
+    """The behaviour table that the run accepted with the model whose `model.json` has this digest, or None: a package
+    holds its model and no table. The latest handoff that holds both counts, in one folder or as two files, and a
+    table that is no longer what the run accepted does not."""
+    from interface_runtime.evidence import read_json_hashed
+    for handoff in reversed(accepted):
+        if accepted_artifact(handoff, 'model.json', model_sha256) is not None:
+            found = accepted_artifact(handoff, 'behaviour.json')
+        else:
+            found = next(((Path(artifact['path']), artifact['sha256']) for artifact in handoff.get('artifacts', [])
+                          if _sha(Path(artifact['path']) / 'model.json') == model_sha256
+                          and (Path(artifact['path']) / 'behaviour.json').is_file()), None)
+        if found is not None:
+            path, expected = found
+            file = path / 'behaviour.json' if path.is_dir() else path
+            try:
+                table, sha = read_json_hashed(file, 1048576)
+                return table if digest(path, {file: sha}) == expected else None
+            except (OSError, ValueError, RecursionError):
+                return None
+    return None
+
+
 def emitted_ledger(accepted, inputs):
     """The ledger an emit handoff carries: the latest accepted one that names the model and the behaviour table
     among emit's `inputs`, by the digests of their bytes, or None. Emit may be given an earlier model than the
     latest (`stage_preparation`), and a ledger describes one model and one table."""
-    def sha(path):
-        try:
-            return hashlib.sha256(path.read_bytes()).hexdigest()
-        except OSError:
-            return None
-    given = {(sha(Path(raw) / 'model.json'), sha(Path(raw) / 'behaviour.json')) for raw in inputs}
+    given = {(_sha(Path(raw) / 'model.json'), _sha(Path(raw) / 'behaviour.json')) for raw in inputs}
     given = {pair for pair in given if None not in pair}
     for handoff in reversed(accepted):
         ledger = handoffs.configurator_notes(handoff).get('behaviour')
@@ -245,9 +274,8 @@ def _table_of(folder):
 
 def _behaviour(stage, assignment, events, accepted, tables):
     """What the behaviour table of the assigned model adds to a probe or ground stage (pilot ticket 02, parts C, E
-    and F), from the configurator's own records. `tables` maps the assigned model's path to
-    `(its behaviour_check result, the operations it does not declare read)`. Returns `(check, diff entry, notes)`,
-    each None or empty when the stage was assigned no valid model.
+    and F), from the configurator's own records. `tables` maps the assigned model's path to its behaviour_check
+    result. Returns `(check, diff entry, notes)`, each None or empty when the stage was assigned no valid model.
 
     - The check, as a stage check, and its defects as one `behaviour` entry of the device diff: a defect, or a
       missing table, starts a repair. Each defect is raised once per run: one an earlier handoff's diff already
@@ -262,7 +290,7 @@ def _behaviour(stage, assignment, events, accepted, tables):
     raw = next(iter(tables), None)
     if raw is None:
         return None, None, {}
-    check, writes = tables[raw]
+    check = tables[raw]
     defects = [d for d in check.get('defects') or [] if isinstance(d, dict)]
     raised = [d for h in accepted for entry in handoffs.configurator_notes(h).get('device_diff') or []
               if isinstance(entry, dict) and entry.get('source') == 'behaviour' for d in entry.get('defects') or []]
@@ -274,7 +302,7 @@ def _behaviour(stage, assignment, events, accepted, tables):
     if len(old) > 5:
         questions.append(f'The behaviour table still has {len(old) - 5} more defects an earlier repair was given')
     notes = {}
-    ledger = behaviour_ledger.start(check, writes)
+    ledger = behaviour_ledger.start(check)
     if ledger is not None:
         notes['behaviour'] = marked(ledger, events, assignment, accepted)
         if behaviour_ledger.untested(ledger):
@@ -310,7 +338,9 @@ def _device_diff(events, assignment, contracts=None, writers=None, answers=None)
       failed or succeeded;
     - a rejection or silence the table predicts is the device's answer (`_device_answers`), never a difference, and
       neither is a probe_diff over the record it was written into (`answers` holds the digests of such records that
-      earlier stages handed on).
+      earlier stages handed on);
+    - a write that the device refused and carried out all the same is a difference that holds the readings which show
+      it (`interface_runtime.behaviour.WriteCheck`), whatever row the call named.
     Replays and records the worker supplied, other models and their records, and operator and host faults are not
     the model contradicted. Records are named by content, and only records that are handed on: an input of
     this assignment, or a record this stage hands on (a record a later run replaced is not named). Never a worker
@@ -367,16 +397,21 @@ def _device_diff(events, assignment, contracts=None, writers=None, answers=None)
             model = (result.get('fault') == 'model' if name == 'probe_run' else
                      result.get('schema') == 'interface-result/1' and classify_failure(result) == 'model')
             error = result.get('error') if isinstance(result.get('error'), dict) else {'message': result.get('error')}
-            record = cite(record_of(event))
-            if reading == 'differed':
-                entry = {'code': result.get('error_code') or error.get('code'), 'row': told,
-                         'what': "The device did not answer as row '" + str(told.get('id')) + "' of the behaviour "
-                                 'table says' + (': ' + str(result.get('error_message') or error.get('message'))
-                                                 if failed else ''),
-                         'probe': record, 'failed': failed}
+            message = result.get('error_message') or error.get('message')
+            rejection = result.get('rejection') if isinstance(result.get('rejection'), dict) else {}
+            what = None
+            if 'carried_out' in rejection:
+                what = ("The device refused the request and then showed what row '" + str(rejection['carried_out'])
+                        + "' of the behaviour table says it changes: " + str(rejection.get('reason')))
+            elif reading == 'differed':
+                what = ("The device did not answer as row '" + str(told.get('id')) + "' of the behaviour table says"
+                        + (': ' + str(message) if failed else ''))
             elif reading is None and not event.get('ok') and model and opened(failed):
-                entry = {'code': result.get('error_code') or error.get('code'),
-                         'what': result.get('error_message') or error.get('message'), 'probe': record, 'failed': failed}
+                what = message
+            if what is not None:
+                entry = {'code': result.get('error_code') or error.get('code'), 'row': told, 'what': what,
+                         'probe': cite(record_of(event)), 'failed': failed,
+                         'rejection': rejection if 'carried_out' in rejection else None}
         if entry is not None:
             entry = {key: value for key, value in entry.items() if value not in (None, [])}
             diff.append(substituted({'source': name, 'dispatch_id': event.get('dispatch_id'), **entry}, replacements))
@@ -441,10 +476,8 @@ def observe_device(kit, stage, assignment, mine, accepted, run_dir, workspace):
                                         {'run_dir': str(scratch), 'model_dir': str(model)})
             if validation.get('ok') is True and not tables:
                 # The same copy's behaviour table, checked offline against the model that has just validated.
-                operations = model_json(model / 'model.json').get('operations') or {}
-                tables[raw] = (kit.check(call_tool, run_dir.name, stage, 'behaviour_check',
-                                              {'run_dir': str(scratch), 'model_dir': str(model)}),
-                               {name for name, op in operations.items() if op.get('effect') != 'read'})
+                tables[raw] = kit.check(call_tool, run_dir.name, stage, 'behaviour_check',
+                                        {'run_dir': str(scratch), 'model_dir': str(model)})
         contracts[raw] = substituted(validation, [(str(model), raw)])
     if contracts:
         checks.append({'name':'executable_model_contract','passed':all(v.get('ok') is True for v in contracts.values()),

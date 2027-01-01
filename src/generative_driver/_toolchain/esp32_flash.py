@@ -5,9 +5,10 @@ one is the bootloader's own, as ESP-IDF v5.5 has it in `bootloader_utility.c`
 (`bootloader_utility_get_selected_boot_partition`, `bootloader_utility_load_boot_image`). It passes over an image whose
 checksum or SHA-256 is wrong (`image_load` in `esp_image_format.c`).
 
-Three things can change the choice that the flash does not hold: a pin that selects the factory or the test
-application, the fuses that a bootloader with anti-rollback compares versions with, and the kind and the revision of
-the chip, which the bootloader compares with the image."""
+Four things can change the choice that the flash does not show: a pin that selects the factory or the test
+application, the fuses that a bootloader with anti-rollback compares versions with, the kind and the revision of the
+chip, which the bootloader compares with the image, and a bootloader that was built to start images unchecked
+(`CONFIG_BOOTLOADER_SKIP_VALIDATE_ALWAYS`)."""
 import functools
 import hashlib
 import operator
@@ -59,7 +60,8 @@ def applications(flash):
         if image and not image.startswith(_IMAGE) or row['sha256'] and not _intact(image):
             continue
         if place != first:
-            evidence += ' There is no intact image in %s, so it goes on to %s.' % (_name(first), _name(place))
+            evidence += (' There is no intact image in %s, so a bootloader that checks images goes on to %s.'
+                         % (_name(first), _name(place)))
         row.update(starts=True, evidence=evidence)
         break
     return list(found.values())

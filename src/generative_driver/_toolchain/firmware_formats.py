@@ -120,7 +120,7 @@ def _intel_hex(data):
 
 
 def _s_record(data):
-    chunks, entry, record = [], None, {}
+    chunks, entry, record, cut_short = [], None, {}, None
     widths = {'1': 2, '2': 3, '3': 4, '7': 4, '8': 3, '9': 2}
     for number, line in _lines(data, 'an S-record file'):
         try:
@@ -138,10 +138,16 @@ def _s_record(data):
         elif kind in '123':
             width = widths[kind]
             chunks.append((int.from_bytes(body[1:1 + width], 'big'), body[1 + width:-1]))
+        elif kind in '56':
+            # How many data records stand before this one. A lower number shows nothing, since two files joined into
+            # one each count their own.
+            counted = int.from_bytes(body[1:-1], 'big')
+            if counted > len(chunks):
+                cut_short = 'it holds %d of %d data records, so it is cut short' % (len(chunks), counted)
         elif kind in '789':
             # A zero names none: GNU objcopy writes this record into every file, and zero where it knows no address.
             entry = int.from_bytes(body[1:1 + widths[kind]], 'big') or None
-    return chunks, entry, record, None  # The format does not demand a last record, so its absence shows nothing.
+    return chunks, entry, record, cut_short  # The format demands no last record, so its absence shows nothing.
 
 
 def _uf2(data):

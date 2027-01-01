@@ -315,7 +315,7 @@ class RecordTests(RecordCase):
                 ('an update that was given up', (ota_entry(1), ota_entry(2, state=4)), (), 'ota_0',
                  'Number 2 does not count'),
                 ('a slot without an image', (ota_entry(1), ota_entry(2)), ['ota_1'], 'ota_0',
-                 'no intact image in ota_1')):
+                 'no intact image in ota_1, so a bootloader that checks images goes on to ota_0')):
             with self.subTest(label):
                 record = self.record(self.read_esp32(flash_image(ALL, ota, blank)))
                 started, = [program for program in record['programs'] if program['starts']]

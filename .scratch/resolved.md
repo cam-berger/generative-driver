@@ -597,8 +597,10 @@ scripted: no physical device was read and no model ran. Behaviours 01-A1 to 01-A
   never been called, and three faults in them came to light. The start address of a type 3 record is a segment and an
   offset. A gap above 1 MiB now separates two regions, since it refused every UF2 file that `picotool` makes for an
   RP2350. A file cut short between two records or blocks passed for a whole one. The blocks of a UF2 file are counted
-  for each chip family, as a device counts them. A start address of zero counts in Intel HEX and not in an S-record,
-  since GNU `objcopy` writes one into every S-record file, and zero where it knows none.
+  for each chip family, as a device counts them. An S-record file is refused where it holds fewer data records than it
+  counts, as `srec_cat` does. GNU `objcopy` writes no count, and then a lost line goes unnoticed. A start address of
+  zero counts in Intel HEX and not in an S-record, since GNU `objcopy` writes one into every S-record file, and zero
+  where it knows none.
 - **One record** (A2, A7, A9). `firmware_readout` writes `firmware-readout/2` for the three readers. `TASKS.json` gives
   the interpret worker, under `acquisition`, what the record says of the device and of the image. Nothing it gets names
   the source.
@@ -606,12 +608,12 @@ scripted: no physical device was read and no model ran. Behaviours 01-A1 to 01-A
   that was recorded, also one whose vector table stands behind a loader, as on an RP2040. Where no Cortex-M vector table
   fits that address the map check decides as before, and the reason names the address.
 
-Limits. Three things that the flash does not show can change what an ESP32 starts: a pin that selects the factory or the
-test application, the fuses of a bootloader with anti-rollback, and the kind and revision of the chip, which the
-bootloader compares with the image. In an image without a SHA-256 a wrong byte outside the data of its segments can go
-unnoticed, as it does in the bootloader. Of several applications in a flash only the one that starts is handed on; the
-record names the others. An ESP32's flash given as a file is not unpacked. Interpretation of a supplied device still
-gets its client's file unconverted, which ticket 02 changes.
+Limits. Four things that the flash does not show can change what an ESP32 starts: a pin that selects the factory or the
+test application, the fuses of a bootloader with anti-rollback, the kind and revision of the chip, which the bootloader
+compares with the image, and a bootloader built to start images unchecked. In an image without a SHA-256 a wrong byte
+outside the data of its segments can go unnoticed, as it does in the bootloader. Of several applications in a flash only
+the one that starts is handed on; the record names the others. An ESP32's flash given as a file is not unpacked.
+Interpretation of a supplied device still gets its client's file unconverted, which ticket 02 changes.
 
 Left open: tickets 02 to 05, and F7 and F8 of analysis-front-end ticket 03 for AVR and MSP430 files.
 

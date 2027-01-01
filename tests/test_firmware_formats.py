@@ -12,7 +12,7 @@ def hex_line(address, kind, data):
 
 
 def srec_line(kind, address, data):
-    width = {0: 2, 1: 2, 2: 3, 3: 4, 7: 4, 9: 2}[kind]
+    width = {0: 2, 1: 2, 2: 3, 3: 4, 5: 2, 6: 3, 7: 4, 9: 2}[kind]
     body = bytes([width + len(data) + 1]) + address.to_bytes(width, 'big') + data
     return 'S%d' % kind + (body + bytes([~sum(body) & 0xFF])).hex().upper()
 
@@ -145,6 +145,25 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(len(convert(b''.join(blocks), '.uf2')['image']), 768)
         # An S-record file may come without a termination record.
         self.assertEqual(convert(srec_line(1, 0, b'\x01\x02').encode(), '.srec')['image'], b'\x01\x02')
+
+    def test_01_A6_an_s_record_file_that_counts_more_data_records_than_it_holds_is_refused(self):
+        # `srec_cat` and bincopy put the count behind the data of every file they write.
+        def part(held, counted, kind=5, at=0x100):
+            return [srec_line(1, at + number, b'\x11') for number in range(held)] + [srec_line(kind, counted, b'')]
+
+        for label, lines, missing in (
+                ('all are there', part(3, 3), None),
+                ('one was lost', part(2, 3), '2 of 3'),
+                ('one was lost, and the count has three bytes', part(2, 3, kind=6), '2 of 3'),
+                ('two files in one, each with its own count', part(3, 3) + part(2, 2, at=0x200), None),
+                ('two files in one, and the first has lost one', part(2, 3) + part(2, 2, at=0x200), '2 of 3')):
+            with self.subTest(label):
+                text = '\n'.join(lines).encode()
+                if missing:
+                    with self.assertRaisesRegex(Refused, 'it holds %s data records, so it is cut short' % missing):
+                        convert(text, '.srec')
+                else:
+                    self.assertEqual(convert(text, '.srec')['image'][:3], b'\x11' * 3)
 
     def test_01_A6_the_blocks_that_a_device_of_each_uf2_family_takes_have_to_be_whole(self):
         def program(kept, total, family=0xE48BFF59, at=0x10000000):

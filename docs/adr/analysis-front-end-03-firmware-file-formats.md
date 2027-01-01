@@ -37,8 +37,9 @@ address). Parsers are standard library only, in one new module under `_toolchain
   that `picotool` makes for an RP2350, whose first block goes to the end of the flash, and files that place the chip's
   settings far from its program. The original file is kept as an artifact with its hash; the conversion record names
   the format.
-- Conversion refuses a file that is cut short: an Intel HEX file without its end record, or a UF2 file with fewer blocks
-  than its blocks say it has. An S-record file without a last record is accepted, since the format demands none.
+- Conversion refuses a file that is cut short: an Intel HEX file without its end record, a UF2 file with fewer blocks
+  than its blocks say it has, or an S-record file with fewer data records than a count in it says stand before it. An
+  S-record file without a count or a last record is accepted, since the format demands neither.
 
 ## Behaviours to test first
 

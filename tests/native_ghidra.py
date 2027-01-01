@@ -1,11 +1,11 @@
 """Explicit native gate for headless Ghidra. No configuration means failure, never a skipped qualification.
 
 Set GD_NATIVE_GHIDRA_HOME and GD_NATIVE_JAVA_HOME to a Ghidra installation and a JDK it supports. The images
-are the hand-assembled Cortex-M3 program of native_ghidra_exports.py and the hand-assembled RV32IMC program below,
-converted from an ESP32-C3 app image built here; neither derives from a benchmark source, answer key or device
-firmware. Each run goes through the public command
-`python -m generative_driver tool ghidra_run --arguments FILE`. With GD_NATIVE_GHIDRA_EVIDENCE set, each run's
-result, logs and exports are kept there.
+are the hand-assembled Cortex-M3 program of native_ghidra_exports.py and the two hand-assembled programs below, an
+RV32IMC one, converted from an ESP32-C3 app image built here, and a Cortex-M one with interrupt handlers; none derives
+from a benchmark source, answer key or device firmware. Each run goes through the public command
+`python -m generative_driver tool ghidra_run --arguments FILE`, but the one on the interrupt handlers goes through the
+configurator's kit analysis. With GD_NATIVE_GHIDRA_EVIDENCE set, each run's result, logs and exports are kept there.
 
     python -m unittest discover -s tests -p native_ghidra.py -v
 """
@@ -65,6 +65,29 @@ RISCV_CODE = bytes([
     0x82, 0x80,                #         c.jr    ra
 ])
 ESP32_C3 = 5  # esp_chip_id_t in ESP-IDF's esp_app_format.h
+
+# A Cortex-M program whose vector table names these handlers, by vector; 16 is the first interrupt's. Read in the
+# table's order, four of them are reached by other code first. Vectors 3 and 15 are called. The reset handler runs on
+# into vector 16's, behind a call that never returns. Behind such a call too, `config` runs on into a constant that
+# reads as the first half of an instruction, with half of the first one of vector 18's handler as its second half. The
+# reset handler calls `config`, which stands right behind the two bytes of vector 14's handler.
+HANDLERS = {1: 0x08000080, 3: 0x080000AC, 14: 0x08000090, 15: 0x080000A8, 16: 0x08000088, 18: 0x0800009C,
+            23: 0x080000B0}
+CONFIG = 0x08000092
+
+
+def handlers_image():
+    """That program, for 0x08000000; each comment gives an address's last byte and the Thumb instructions there."""
+    table = [0x20001000, *(HANDLERS[vector] | 1 if vector in HANDLERS else 0 for vector in range(1, 32))]
+    code = [0xF000, 0xF807, 0xF000, 0xF812,                    # 80, reset:     bl config; bl vector_3
+            0xB510, 0xF000, 0xF80D, 0xBD10,                    # 88, vector_16: push {r4,lr}; bl vector_15; pop {r4,pc}
+            0x4770,                                            # 90, vector_14: bx lr
+            0x4801, 0xF000, 0xF80A, 0x0000, 0xF8D0,            # 92, config:    ldr r0,=0xF8D00000; bl vector_3
+            0xE92D, 0x4010, 0xF000, 0xF802, 0xBD10, 0xBF00,    # 9C, vector_18: push.w {r4,lr}; bl vector_15; pop; nop
+            0x2001, 0x4770,                                    # A8, vector_15: movs r0,#1; bx lr
+            0xE7FE, 0xBF00,                                    # AC, vector_3:  b .; nop
+            0x4800, 0x4770, 0x00B8, 0x0800]                    # B0, vector_23: ldr r0,=0x080000B8; bx lr
+    return struct.pack("<32I28H", *table, *code) + b"timer fired\0"
 
 
 def riscv_esp_elf(root):
@@ -192,7 +215,7 @@ class NativeGhidraTests(unittest.TestCase):
                     "decompilers": {p.relative_to(home).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                                     for p in sorted(home.glob("Ghidra/Features/Decompiler/**/os/*/decompile*"))},
                     "runner_image": [os.environ.get("ImageOS"), os.environ.get("ImageVersion")],
-                    "image_sha256": hashlib.sha256(cortex_m_image()).hexdigest()}
+                    "image_sha256": hashlib.sha256(Path(arguments["image"]).read_bytes()).hexdigest()}
             (kept / "host.json").write_text(json.dumps(host, indent=1), encoding="utf-8")
         try:
             return completed, json.loads(completed.stdout)
@@ -258,6 +281,34 @@ class NativeGhidraTests(unittest.TestCase):
             square = (exports / f"function_ram_{RISCV_SQUARE:08x}.c").read_text(encoding="utf-8")
             self.assertIn("param_1 * param_1", square)
             self.assertEqual(processes_mentioning(root), [])
+
+    def test_01_V3_every_handler_of_the_vector_table_gets_a_function_also_where_other_code_reached_it_first(self):
+        from generative_driver import analysis_index, kit_analysis
+        with tempfile.TemporaryDirectory(prefix="gd-ghidra-", ignore_cleanup_errors=True) as temp:
+            root = Path(temp).resolve()
+            (root / "image.bin").write_bytes(handlers_image())
+            # The kit analysis of a run: its decision, the script with that decision's arguments, the export.
+            analysis = kit_analysis.prepare(
+                root / "run", root / "image.bin", {"ghidra_home": os.environ["GD_NATIVE_GHIDRA_HOME"],
+                                                   "java_home": os.environ["GD_NATIVE_JAVA_HOME"]},
+                stop=lambda: None, event=lambda kind, payload: None,
+                context={"log": str(root / "service.log"), "run_id": "native", "stage": "interpret"})
+            if os.environ.get("GD_NATIVE_GHIDRA_EVIDENCE"):
+                shutil.copytree(root / "run", Path(os.environ["GD_NATIVE_GHIDRA_EVIDENCE"]) / "handlers")
+            self.assertTrue(analysis["made"], analysis)
+            result = json.loads((root / "run" / analysis["folder"] / "helper-result.json").read_text(encoding="utf-8"))
+            self.assertEqual(export_problems({**result, "export_dir": analysis["export"]}, {**FIXTURE, "functions": [
+                {"name": name, "address": "0x%08x" % address} for name, address in (
+                    *((f"the handler of vector {vector}", address) for vector, address in HANDLERS.items()),
+                    ("config", CONFIG))]}), [])
+            # The decision and the script read the same handlers from the table, and the kit finds none missing.
+            self.assertEqual(analysis["decision"]["programs"][0]["seeds"], ["0x%08x" % a for a in HANDLERS.values()])
+            self.assertEqual({address: row["name"] for address, row in
+                              analysis_index.Export(analysis["export"]).functions.items()
+                              if row["name"].startswith("vector_")},
+                             {"%08x" % address: f"vector_{vector}"
+                              for vector, address in HANDLERS.items() if vector != 1})
+            self.assertEqual((analysis["handlers_without_function"], analysis["reported"]), ([], []))
 
     def test_timeout_ends_the_analyzer_process_tree(self):
         from generative_driver.toolkit import resources_root

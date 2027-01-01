@@ -8,8 +8,12 @@ and MSP430 seeding scripts that need a Ghidra installation to write against.
 Seams: toolchain (`acquire_firmware_artifact`), configurator (kit analysis decision takes the conversion's
 `load_address`).
 
-Workstream `analysis-front-end`; its terms and rules are in
-[ticket 01](analysis-front-end-01-seed-every-vector.md).
+First open ticket of the workstream `analysis-front-end`: corrections and extensions to the kit analysis, so that it
+loads the images real devices ship. No ADR: the kit analysis's contract (`kit-analysis-index/1`, the decision record)
+only gains fields. Tickets 01 and 02 are resolved
+([resolved work](../../.scratch/resolved.md#analysis-front-end-ticket-01)). This one,
+[04](analysis-front-end-04-more-elf-machines.md) and [05](analysis-front-end-05-svd-peripherals.md) go in any order; 05
+waits for a decision it states. The workstream's terms and rules are at the end.
 
 ## Problem
 
@@ -53,3 +57,17 @@ lowest address). Parsers are standard library only, in one new module under `_to
 - F7d. A combined `avr` image covering `0x0000` and `0x7000` with `reset_address: 0x7000` seeds `0x7000` as the
   reset program and the vector table at 0 as a `later` program.
 - F8. A converted AVR image with no `architecture` option is `undecided`, and the reason names the option.
+
+## Terms of the workstream
+
+- **Program**: one vector table and the code reachable from it. A dump may hold several.
+- **Seed**: an address the analysis disassembles and makes a function at before auto-analysis.
+
+## Rules for the workstream
+
+Tickets 04 and 05 keep them too.
+
+- Synthetic images built in tests. The default suite never runs Ghidra; real-Ghidra checks go in the native lane.
+- `skills_revision` / `toolchain_revision` digests change with the scripts; update pinned digests only where a test
+  requires it.
+- Report an effect on the pass rate only from a draw of its own (ADR 0013 decision 6); until there is one, report none.

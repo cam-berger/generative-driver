@@ -43,12 +43,12 @@ recommended: operator-supplied only).
 
 | Workstream | Kind | Open tickets | Ready now | Depends on |
 | --- | --- | --- | --- | --- |
-| [analysis-front-end](analysis-front-end-01-seed-every-vector.md) | Correction and extension | 4 | open parts of 01, 03, 04 (02 done) | none |
+| [analysis-front-end](analysis-front-end-03-firmware-file-formats.md) | Correction and extension | 3 | open parts of 03, 04 (01, 02 done) | none |
 | [effect-labels](effect-labels-01-observe-read-state-changes.md) | Measurement integrity | 1 | none | triage |
 | [generality-eval](0013-how-a-generality-claim-is-measured.md#workstream-generality-eval) | Measurement (lives with the benchmark) | 5 | 01, 02 (human), 03 (human); 06 done | none |
 | [honest-ledger](0016-the-verdict-says-what-was-tested.md#workstream-honest-ledger) | Measurement integrity | 1 | none (01 done) | ADR 0016 |
 | [interface-model-8](0015-interface-model-8.md#workstream-interface-model-8) | Gap: protocols the model language cannot express | 8 | none | ADR 0015 |
-| [interface-triage](0014-interpretation-classifies-the-host-interface.md#workstream-interface-triage) | Gap: firmware without a dispatcher | 7 | none | ADR 0014, analysis-front-end 01 |
+| [interface-triage](0014-interpretation-classifies-the-host-interface.md#workstream-interface-triage) | Gap: firmware without a dispatcher | 7 | none | ADR 0014 |
 | [learning-loop](learning-loop-01-tabletop.md) | Parked tabletop | 1 | none | triage |
 | [modbus-rtu](0017-a-standard-protocol-is-a-runtime-profile.md#workstream-modbus-rtu) | Gap: a published protocol with a per-device register map | 17 | 01 (human), 03 | ADR 0017, interface-model-8 01, sealed test devices |
 | [pilot-20261127](pilot-20261127-04-firmware-alone-yields-a-driver.md) | Firmware without a device | 1 | none (01 to 03 done) | ADR 0012 |
@@ -59,7 +59,7 @@ recommended: operator-supplied only).
 ```mermaid
 flowchart LR
     subgraph P1["Phase 1: correct and measure honestly"]
-      F1[analysis-front-end 01-04]
+      F1[analysis-front-end 03, 04]
       G[generality-eval 03, 04<br/>first registered release]
       GR[generality-eval 01, 02<br/>real firmware, cells A-D, N]
     end

@@ -74,6 +74,8 @@ Workers are not read-isolated: a worker running as the same user can read files 
 
 Name `ghidra_home` and `java_home` in `driver_start`, and the configurator analyzes the acquired firmware once, before the first interpret worker, with the kit's Ghidra helper. It does so for an ELF of 32-bit ARM, AArch64 or Xtensa, and for a raw Cortex-M image whose vector table is at its first byte. Every interpret worker of the run, repairs included, reads that analysis and its index, `ANALYSIS_INDEX.json`, instead of running Ghidra again. When the analysis cannot be made, interpretation goes on as before, and the interpret stage's notes say why under `configurator.interpretation.kit_analysis`.
 
+The vector table of a raw Cortex-M image names its interrupt handlers, and the configurator looks for each of them in the finished analysis. Those it has no function for are listed by address under `handlers_without_function` in the same notes, and in the single worker's `TASKS.json`, which asks it to read the code there itself. `reported` in the notes holds what the helper's log says against an analysis that was made, such as a script of the kit that ended with an error.
+
 Interpretation runs as one worker unless the run starts with `interpretation` set to `tasks`:
 
 ```json

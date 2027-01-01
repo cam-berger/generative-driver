@@ -82,17 +82,19 @@ def prepare(run_dir, image, options, *, stop, event, context):
         outcome = _not_made('timeout' if unfinished.reason == 'timeout' else 'helper_failed', str(unfinished))
     (folder / 'outcome.json').write_text(json.dumps(outcome, indent=1, sort_keys=True), encoding='utf-8')
     event('kit_analysis.finished', {'folder': relative, 'seconds': round(time.monotonic() - started, 3),
-                                    **{k: outcome[k] for k in ('made', 'cause', 'reason') if k in outcome}})
+                                    **{k: outcome[k] for k in ('made', 'cause', 'reason', 'reported',
+                                                               'handlers_without_function') if k in outcome}})
     return _kept(folder, relative)
 
 
 def note(analysis):
-    """What the interpret stage's notes say of `analysis`: how the image was loaded when it was made, else which cause
-    applied and what the helper reported (06-B2)."""
+    """What the interpret stage's notes say of `analysis`: how the image was loaded when it was made and what it lacks,
+    else which cause applied; in both cases what the helper reported (06-B2), such as a script's error."""
     if not analysis['made']:
         return {key: analysis[key] for key in ('made', 'cause', 'reason', 'reported')}
     return {'made': True, 'folder': analysis['folder'], 'export_sha256': analysis['export_sha256'],
-            'loading': {key: analysis['decision'][key] for key in ('processor', 'loader', 'load_address', 'why')}}
+            'loading': {key: analysis['decision'][key] for key in ('processor', 'loader', 'load_address', 'why')},
+            **{key: analysis[key] for key in ('handlers_without_function', 'reported')}}
 
 
 def sealed_inputs(analysis):
@@ -104,18 +106,23 @@ def sealed_inputs(analysis):
 
 def task_entry(analysis):
     """TASKS.json's `kit_analysis` entry for a made analysis (06-B4), else None: that it is made, how the image was
-    loaded, and when to rerun the analysis kit."""
+    loaded, when to rerun the analysis kit, and the handlers it has no function for, if there are any."""
     if not analysis['made']:
         return None
+    lost = analysis['handlers_without_function']
     return {'made': True, 'index': INDEX, 'export': 'analysis/',
             'loading': {key: analysis['decision'][key] for key in ('processor', 'loader', 'load_address', 'why')},
+            **({'handlers_without_function': lost} if lost else {}),
             'instructions': 'The configurator made the firmware analysis of image.bin before this stage, with the '
                 'loading below. ' + INDEX + ' lists every function with its size, callers, callees, strings and '
                 'switch tables, and ranks the likely command dispatchers with the evidence for each; analysis/ holds '
                 'the export it was made from (function_<address>.c, functions.tsv, references.tsv, strings.tsv, '
                 'switches.tsv, disassembly.txt). Read the index first and open only the functions it points to. '
                 'Run the supplied analysis kit (ANALYSIS_TOOLS.json, ghidra_run.py) again only if the evidence '
-                'contradicts that loading, and say in NOTES.md what contradicted it.'}
+                'contradicts that loading, and say in NOTES.md what contradicted it.'
+                + (' The analysis is not complete: it has no function at the addresses in handlers_without_function, '
+                   'where the image\'s vector tables name a handler. Before you conclude that something is not in the '
+                   'firmware, read the code there yourself, in disassembly.txt or in image.bin.' if lost else '')}
 
 
 def _decide(data, vector_tables=()):
@@ -239,6 +246,14 @@ def vector_seeds(data, table, base):
     return seeds, skipped
 
 
+def _without_function(decision, functions):
+    """The handlers that the decision's vector tables name and the export has no function for, as the decision writes
+    their addresses, each once and in table order. `functions` holds the export's functions by address. The script
+    seeds every one of them, so one that is missing shows that the seeding failed there, whatever the reason."""
+    seeds = dict.fromkeys(seed for program in decision.get('programs', ()) for seed in program['seeds'])
+    return [seed for seed in seeds if seed.removeprefix('0x') not in functions]
+
+
 def _map_check():
     from .toolkit import resources_root
     spec = importlib.util.spec_from_file_location('image_map_check',
@@ -284,10 +299,14 @@ def _make(folder, data, decision, ghidra, java, stop, context):
             return _not_made('timeout' if timed_out else 'helper_failed',
                              'The Ghidra helper ' + ('ran out of time' if timed_out else 'failed'), reported)
         shutil.copytree(work / 'export', folder / 'export')
-        index = analysis_index.Export(folder / 'export').index()
+        export = analysis_index.Export(folder / 'export')
+        index = export.index()
         (folder / INDEX).write_bytes(index)
         return {'made': True, 'decision': decision, 'export_sha256': digest(folder / 'export'),
-                'index_sha256': hashlib.sha256(index).hexdigest()}
+                'index_sha256': hashlib.sha256(index).hexdigest(),
+                'handlers_without_function': _without_function(decision, export.functions),
+                # The helper's verdict stands on the import and the export: what its log held against a script is here.
+                'reported': result['reasons']}
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

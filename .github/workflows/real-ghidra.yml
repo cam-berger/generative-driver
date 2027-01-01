@@ -8,6 +8,7 @@ on:
     paths:
       - .github/workflows/real-ghidra.yml
       - src/generative_driver/cli.py
+      - src/generative_driver/kit_analysis.py
       - src/generative_driver/toolkit.py
       - src/generative_driver/_toolchain/core.py
       - src/generative_driver/_toolchain/ghidra.py

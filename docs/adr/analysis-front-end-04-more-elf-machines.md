@@ -7,7 +7,7 @@ e_flags variants are not chosen). Open: M3, the native-lane test.
 Seams: configurator (`kit_analysis.ELF_LANGUAGES`).
 
 Workstream `analysis-front-end`; its terms and rules are in
-[ticket 01](analysis-front-end-01-seed-every-vector.md).
+[ticket 03](analysis-front-end-03-firmware-file-formats.md).
 
 ## What to build
 

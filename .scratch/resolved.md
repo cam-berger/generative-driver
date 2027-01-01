@@ -144,13 +144,44 @@ chip id; `acquire_flash` reports `chip_id` and `arch` (E1 to E5). Ticket 02: the
 ELF as `RISCV:LE:32:default`, the only 32-bit RISC-V language of Ghidra 12.2 (K1, K2), and the real-Ghidra lane shows
 an ELF from an ESP32-C3 image yielding both its functions (K3).
 
+### analysis-front-end, ticket 01
+
+[PR 54](https://github.com/cam-berger/generative-driver/pull/54) (`6404f18`), merged 2026-12-05, seeds every handler
+that a vector table names, not the reset handler alone (V1, V2).
+[PR 81](https://github.com/cam-berger/generative-driver/pull/81) corrects the script and adds the test with the real
+Ghidra (V3). The script set the decoder's context for each handler, which Ghidra refuses where an instruction stands
+already. So it ended at the first handler that code read before had reached, and no handler after that one got a
+function: no decompiled code, and no entry in the index that a worker reads first. The helper still answered `ok`, and
+nobody was told. CodeRabbit had named the cause in its review of PR 54; it was confirmed on 2027-01-01, and the owner
+chose to correct it in a pull request of its own.
+
+- What is seeded: every entry of a table that is not zero, is odd and points inside the image. An odd entry that points
+  outside is left out and counted. The decision lists this for each table under `programs` (`vector_file_offset`,
+  `load_base`, `role` `first` or `later`, `seeds`, `seeds_skipped`). The script is given the addresses of the tables,
+  never those of the handlers, and finds the same handlers by the same rule.
+- `SeedCortexM.java` sets the context only where no instruction begins. One that was read across the start of a handler,
+  by code that ran past its own end, is undone, since the table says where the handler begins. Nothing behind the
+  handler's first instruction is touched, since another function may stand right there (V3: seven handlers, four of them
+  reached by other code first and one of these across its start).
+- The kit analysis looks for the decision's handlers in its export. Those without a function are
+  `handlers_without_function` in the event `kit_analysis.finished`, in the stage's notes and, if there are any, in the
+  single worker's `TASKS.json` (V4). `reported` says in the first two that a script ended with an error (V5).
+
+Evidence: Ghidra 12.2 on public firmware, no device and no model. With the old script the analysis of INAV 7.1.2 had no
+function for 46 of 52 handlers on the MATEKF722 and for 51 of 56 on the MATEKH743, though the instructions of all but
+one stood in the listing. With the new one it lacks none. Four images of Betaflight 4.3.2 lacked none before. What this
+changes for drivers is not measured.
+
+Limits. An ELF gets no such comparison: the kit reads no vector table from it. The inventory of task mode is not told of
+a missing handler. The workstream's other tickets stay open, from
+[ticket 03](../docs/adr/analysis-front-end-03-firmware-file-formats.md), which now holds its terms and rules.
+
 ### analysis-front-end, ticket 02
 
 [PR 54](https://github.com/cam-berger/generative-driver/pull/54) (`6404f18`), merged 2026-12-05. `image_map_check`
 scans past the first 64 KiB for later vector tables at 128-byte alignment and reports one only when it is coherent
 with the best mapping; a sparse table is listed under `later_candidates` and seeded only when the operator names it in
-`vector_tables` (P1 to P5). The workstream's other tickets stay open, from
-[analysis-front-end ticket 01](../docs/adr/analysis-front-end-01-seed-every-vector.md).
+`vector_tables` (P1 to P5).
 
 ### honest-ledger, ticket 01
 

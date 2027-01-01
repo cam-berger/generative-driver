@@ -144,6 +144,11 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   checked and stored, and nothing on that path reads them: `supplied.stages.stage_options` hands on the two analysis
   homes only, and no kit analysis is made there. `docs/client-interface.md` promises `vector_tables` a use.
   (split-configurator)
+- `start_request.py:47`: a start's `vector_tables` are put in one spelling, lower case with eight digits, also in the
+  request that the run keeps, and `configurator.py:463` compares a repeated `request_id` with that request as it comes.
+  An identical retry is therefore refused as "already used with different inputs" where an address was written in
+  another way, as `0x8010000` for `0x08010000`. CodeRabbit found this in the review of pull request 54.
+  (analysis-front-end)
 - `daemon.py:122`: the service logs every refused request, so a client that polls `status` by a `request_id` that
   started no run adds one line to `daemon.log` per poll. (untangle)
 - `daemon.py:125`: a reply that cannot be written as JSON, such as a result that holds NaN, raises `ValueError`, which

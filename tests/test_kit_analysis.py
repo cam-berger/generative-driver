@@ -463,6 +463,39 @@ class IndexTests(KitAnalysisCase):
         self.assertIn('20000 bytes', omitted['rule'])
 
 
+class IncompleteTests(KitAnalysisCase):
+    def account(self, result):
+        return interpret_notes(result)['configurator']['interpretation']['kit_analysis']
+
+    def test_01_V4_a_handler_the_analysis_has_no_function_for_is_named_to_the_worker_and_in_the_notes(self):
+        without = export_files([function for function in FUNCTIONS if function[0] != '08000180'])
+        for name, export, lost in (('complete', None, []), ('incomplete', without, ['0x08000180'])):
+            with self.subTest(name):
+                root = self.root / name
+                controller, run, _, folder = self.start(cortex_m_image(), export=export, root=root, home=root / 'home')
+                result = stopped(controller, run)
+                self.assertEqual(result['status'], 'completed', result)
+                finished, = self.finished(controller, run)
+                self.assertEqual((finished['made'], finished['handlers_without_function']), (True, lost))
+                self.assertEqual(self.account(result)['handlers_without_function'], lost)
+                # The worker reads of it only when there is something to look at.
+                single, = seen(folder, 'single')
+                entry = single['TASKS.json']['kit_analysis']
+                self.assertEqual(entry.get('handlers_without_function', []), lost)
+                self.assertEqual('handlers_without_function' in entry['instructions'], bool(lost))
+
+    def test_01_V5_a_script_that_ended_with_an_error_is_told_in_the_notes_though_the_analysis_is_made(self):
+        for mode, reported in (('ok', []), ('script_error', ["log has 'SCRIPT ERROR'"])):
+            with self.subTest(mode):
+                root = self.root / mode
+                controller, run, _, _ = self.start(cortex_m_image(), mode=mode, root=root, home=root / 'home')
+                result = stopped(controller, run)
+                self.assertEqual(result['status'], 'completed', result)
+                finished, = self.finished(controller, run)
+                self.assertEqual((finished['made'], finished['reported']), (True, reported))
+                self.assertEqual(self.account(result)['reported'], reported)
+
+
 class SingleWorkerTests(KitAnalysisCase):
     def test_06_B4_the_single_worker_gets_the_analysis_as_sealed_inputs_and_how_the_image_was_loaded(self):
         controller, run, ghidra, folder = self.start(cortex_m_image())

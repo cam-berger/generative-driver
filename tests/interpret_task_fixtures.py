@@ -29,6 +29,7 @@ TIMEOUT = 120
 FUNCTIONS = [
     ('08000100', 'Reset_Handler', 'void Reset_Handler(void)\n{\n  main();\n}\n'),
     ('08000140', 'main', 'void main(void)\n{\n  uart_init();\n  while (true) { dispatch(); }\n}\n'),
+    ('08000180', 'vector_2', 'void vector_2(void)\n{\n  while (true) {}\n}\n'),
     ('08000200', 'dispatch', 'void dispatch(char *line)\n{\n  switch (line[0]) {\n'
                              '  case \'I\': handle_identify(); break;\n'
                              '  case \'T\': handle_measure(); break;\n  }\n}\n'),
@@ -86,7 +87,8 @@ def many_functions(count):
 
 
 # The stand-in launcher. It records its arguments, then does what the home's mode.json says: write the canned export
-# and report an import that succeeded, fail, or hang after recording its process id.
+# and report an import that succeeded, do so after a script that ended with an error, fail, or hang after recording its
+# process id.
 STAND_IN = r'''
 import json, os, sys, time
 from pathlib import Path
@@ -101,6 +103,8 @@ if mode == 'hang':
 if mode == 'fail':
     print('ERROR REPORT: Import failed for the canned image (ProgramLoader)')
     sys.exit(1)
+if mode == 'script_error':
+    print('ERROR REPORT SCRIPT ERROR:  (HeadlessAnalyzer) java.lang.IllegalStateException: canned')
 export = Path(argv[argv.index('-postScript') + 2])
 export.mkdir(parents=True, exist_ok=True)
 for name, text in json.loads((home / 'export.json').read_text(encoding='utf-8')).items():

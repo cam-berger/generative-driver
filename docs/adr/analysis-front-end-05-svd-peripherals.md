@@ -5,7 +5,7 @@ Status: needs-triage
 Seams: configurator (run options, kit analysis), analysis kit (a new prescript).
 
 Workstream `analysis-front-end`; its terms and rules are in
-[ticket 01](analysis-front-end-01-seed-every-vector.md).
+[ticket 03](analysis-front-end-03-firmware-file-formats.md).
 
 ## Problem
 

@@ -82,7 +82,14 @@ public class SeedCortexM extends GhidraScript {
         if (getFunctionAt(entry) != null) {
             return;
         }
-        currentProgram.getProgramContext().setValue(thumb, entry, entry, BigInteger.ONE);
+        // Code read before may have reached this handler already: other code calls it, or runs past its own end into
+        // it, as behind a call that never returns. The context cannot be set where an instruction stands.
+        if (getInstructionAt(entry) == null) {
+            // The table says where the handler begins, so what was read across its first instruction is undone, and no
+            // more: the next handler may stand right behind. A first half of 0xE800 or more begins one of 4 bytes.
+            clearListing(entry, entry.add((getShort(entry) & 0xFFFF) < 0xE800 ? 1 : 3));
+            currentProgram.getProgramContext().setValue(thumb, entry, entry, BigInteger.ONE);
+        }
         if (reset) {
             addEntryPoint(entry);
         }

@@ -18,12 +18,13 @@ import test_input_paths as generic
 import test_supplied_runs as supplied
 from generative_driver.device_evidence import accepted_table
 from generative_driver.dispatch_outcome import read
+from generative_driver.emitted_package import request_digest
 from generative_driver.integrity import digest
 from input_path_fixtures import RunCase, sha256
 from interface_runtime.behaviour import behaviour_check
 from line_device import line_device
 from supplied_device import SuppliedDevice
-from test_behaviour_table import Firmware, LEVEL, MODE, behaviour, command, dimmer, live_behaviour, observe, row
+from test_behaviour_table import Firmware, LEVEL, MODE, behaviour, command, dimmer, observe, query, row
 
 # What the dimmer sees of a refused level that is checked: the reading before, the request, the reading after.
 CHECKED = [b'ID', b'LEVEL?', b'ID', b'SET 5', b'ID', b'LEVEL?']
@@ -288,6 +289,111 @@ class CheckTests(RefusedCase):
                              seen=[b'ID', b'LEVEL?', b'ID', b'SET 40', b'ID', b'SET 40'])
 
 
+class Holding(Firmware):
+    """The dimmer with one more setting, which `HOLD` sets and `HELD?` shows. `shows` says in which form, `stores`
+    whether it takes the setting, and `says` how it answers `HOLD`."""
+
+    def __init__(self, held, shows=lambda held: b'HELD=' + held + b'\nOK\n', stores=True, says=b'FAIL'):
+        super().__init__()
+        self.held, self.shows, self.stores, self.says = held, shows, stores, says
+
+    def get(self, line):
+        if line == b'HELD?':
+            return self.shows(self.held)
+        if line.startswith(b'HOLD '):
+            self.held = line[5:] if self.stores else self.held
+            return b'HOLD ' + self.says + b'\n'
+        return super().get(line)
+
+
+def holding(value, output=None, send='ascii'):
+    """The dimmer's model with `HOLD`, whose parameter `value` has this schema and goes out as `send` says, and with
+    `HELD?`, which gives `output`: by default the number it shows."""
+    model = dimmer(read_held=query('HELD?', 'HELD='), hold=command('HOLD', parameters={'value': value}))
+    model['operations']['hold']['steps'][0]['tx'][1]['format'] = send
+    model['operations']['read_held']['outputs'] = {
+        'held': {'from': 'reply', **(output or {'kind': 'kv_number', 'key': 'HELD='})}}
+    return model
+
+
+def held(stated):
+    """The dimmer's table with the row that says that `HOLD` sets what `HELD?` shows, stated for one value."""
+    return behaviour(hold={'rows': [row('hold.ok', 'accepts', [['HOLD DONE']], parameters={'value': stated}, effect=[
+        {'observation': observe('read_held', 'held'), 'becomes': {'parameter': 'value'}}])]})
+
+
+TWO_BYTES = {'type': 'bytes', 'min_length': 2, 'max_length': 2}
+
+
+class FormTests(RefusedCase):
+    """A value that the device shows in another form than the request gave it."""
+
+    def forms(self):
+        """`(what comes back, the model, its table, the parameters, what the device holds then, what it held before, how
+        it shows what it holds)`."""
+        def binary(value, send):
+            """The model whose `HELD?` gets two bytes back, given as hex digits."""
+            model = holding(value, {'kind': 'hex'}, send)
+            [asks] = model['operations']['read_held']['steps']
+            asks['rx'] = {'mode': 'exact', 'length': 2}
+            del asks['expect']
+            return model
+        line = Holding(b'').shows
+        tenths = holding({'type': 'number', 'minimum': 0, 'maximum': 100},
+                         {'kind': 'kv_number', 'key': 'HELD=', 'scale': 0.1})
+        return (('hex digits in lower case', binary(TWO_BYTES, 'raw'), held('0102'), {'value': 'ABCD'},
+                 b'\xab\xcd', b'\x01\x02', lambda held: held),
+                ('hex digits in lower case for a text', binary({'type': 'string', 'enum': ['ABCD', '0102']}, 'ascii'),
+                 held('0102'), {'value': 'ABCD'}, b'ABCD', b'0102', lambda held: bytes.fromhex(held.decode())),
+                ('hex digits in upper case', holding(TWO_BYTES, {'kind': 'kv_text', 'key': 'HELD='}, 'raw'),
+                 held('0102'), {'value': 'abcd'}, b'\xab\xcd', b'\x01\x02',
+                 lambda held: line(held.hex().upper().encode())),
+                ('21.900000000000002 for 21.9', tenths, held(20), {'value': 21.9}, b'21.9', b'20',
+                 lambda held: line(str(round(float(held) * 10)).encode())))
+
+    def test_11_W3_a_value_in_another_form_is_the_one_that_was_requested(self):
+        for form, model, table, parameters, same, other, shows in self.forms():
+            about = {'operation': 'hold', 'model': model, 'table': table, 'parameters': parameters}
+            with self.subTest(form=form, device='holds it already'):
+                result, uncertain = self.refused(Holding(same, shows, stores=False), **about)
+                self.assertTrue(uncertain, result)
+                self.assertIn("already shows what row 'hold.ok' changes", result['rejection']['reason'])
+            with self.subTest(form=form, device='refuses it and sets it'):
+                result, uncertain = self.refused(Holding(other, shows), **about)
+                self.assertEqual((result['rejection'].get('carried_out'), uncertain), ('hold.ok', True), result)
+            with self.subTest(form=form, device='refuses it'):
+                result, uncertain = self.refused(Holding(other, shows, stores=False), **about)
+                self.assertEqual((result['rejection']['settled'], uncertain), (True, False), result)
+            with self.subTest(form=form, device='accepts it'):
+                result = self.call(Holding(other, shows, says=b'DONE'), 'hold', 'hold.ok', model=model, table=table,
+                                   parameters=parameters)
+                self.assertEqual((result['ok'], result['row']['mark']), (True, 'agreed'), result)
+
+    def test_11_whole_numbers_and_texts_are_compared_as_they_are(self):
+        text = {'type': 'string', 'enum': ['abcd', 'ef']}
+        for value, output, before, requested in (
+                ({'type': 'integer', 'minimum': 0, 'maximum': 2 ** 31}, None, b'2000000001', 2000000002),
+                (text, {'kind': 'kv_text', 'key': 'HELD='}, b'ABCD', 'abcd')):
+            with self.subTest(requested=requested):
+                result, uncertain = self.refused(Holding(before, stores=False), operation='hold',
+                                                 model=holding(value, output), table=held(value.get('enum', [5])[-1]),
+                                                 parameters={'value': requested})
+                self.assertEqual((result['rejection']['settled'], uncertain), (True, False), result)
+
+    def test_11_W3_a_number_against_a_text_says_nothing(self):
+        text = {'type': 'string', 'enum': ['high', 'low']}
+        for why, model, stated, requested in (
+                ("'high', which is no number", holding(text), 'low', 'high'),
+                ('5, which is no text', holding({'type': 'integer', 'minimum': 0, 'maximum': 9},
+                                                {'kind': 'kv_text', 'key': 'HELD='}), 4, 5)):
+            with self.subTest(why=why):
+                self.assertUnsettled(
+                    self.refused(Holding(b'1', stores=False), operation='hold', model=model, table=held(stated),
+                                 parameters={'value': requested}),
+                    "row 'hold.ok' says that read_held.held becomes " + why,
+                    seen=[b'ID', b'HOLD ' + str(requested).encode()])
+
+
 class NamedRowTests(RefusedCase):
     """A call that names a `rejects` row of a write."""
 
@@ -467,6 +573,40 @@ class AcceptedTableTests(unittest.TestCase):
                     [table] = (self.root / f'changed-{folder}-{text is None}').glob('*behaviour.json')
                     table.unlink() if text is None else table.write_text(text, encoding='utf-8')
                     self.assertIsNone(accepted_table([handoff], hashlib.sha256(b'{"a": 1}').hexdigest()))
+
+    def test_11_a_table_that_is_replaced_while_it_is_read_is_none(self):
+        from interface_runtime import evidence
+        for folder in (True, False):
+            handoff = self.handoff(f'replaced-{folder}', '{"a": 1}', '{"t": 1}', folder=folder)
+            [table] = (self.root / f'replaced-{folder}').glob('*behaviour.json')
+            reads = evidence.read_json_hashed
+
+            def replaced(path, *limit):
+                if Path(path) != table:
+                    return reads(path, *limit)
+                table.write_text('{"t": 9}', encoding='utf-8')
+                try:
+                    return reads(path, *limit)
+                finally:
+                    table.write_text('{"t": 1}', encoding='utf-8')
+            with self.subTest(folder=folder), patch.object(evidence, 'read_json_hashed', replaced):
+                self.assertIsNone(accepted_table([handoff], hashlib.sha256(b'{"a": 1}').hexdigest()))
+
+
+class RequestTests(unittest.TestCase):
+    """What makes two calls the same request, so that one is not sent after the device refused the other."""
+
+    def test_11_W5_the_same_bytes_in_the_same_order_are_the_same_request(self):
+        def asks(*words, **more):
+            return {**command('SET'), 'steps': [step for word in words for step in command(word, **more)['steps']]}
+        number = {'parameters': {'level': {'type': 'integer', 'minimum': 0, 'maximum': 9}}}
+        for what, one, other, same in (
+                ('another order', (asks('ARM', 'FUSE', 'GO'), {}), (asks('FUSE', 'ARM', 'GO'), {}), False),
+                ('a command sent twice', (asks('ARM', 'GO'), {}), (asks('ARM', 'ARM', 'GO'), {}), False),
+                ('another value', (asks('SET', **number), {'level': 5}), (asks('SET', **number), {'level': 6}), False),
+                ('the value as a fixed text', (asks('SET', **number), {'level': 5}), (asks('SET 5'), {}), True)):
+            with self.subTest(what=what):
+                self.assertIs(request_digest(*one) == request_digest(*other), same)
 
 
 class RefusedInARun:

@@ -765,12 +765,12 @@ class RefusedRequestTests(FinishCase):
     def refusal(settled=True):
         return executed(interface_result(ok=False), rejection={'settled': settled})
 
-    def refused_again(self, request):
+    def refused_again(self, request, call=RUN):
         with self.assertRaises(ValueError) as refusal:
-            self.record.begin('run', **RUN, effects=['write'], request=request)
+            self.record.begin('run', **call, effects=['write'], request=request)
         return str(refusal.exception)
 
-    def test_11_W5_a_refused_request_is_not_sent_again_in_its_assignment_and_another_request_is(self):
+    def test_11_W5_a_refused_request_is_not_sent_again_in_its_stage_and_another_request_is(self):
         self.write('high', self.refusal())
         self.assertEqual(self.state('run', 'run'), ([], False))
         journal = self.journal()
@@ -782,11 +782,29 @@ class RefusedRequestTests(FinishCase):
         self.assertEqual(self.state('run', 'run'), ([], False))
         self.assertIn('refused this request', self.refused_again('high'))
 
-    def test_11_W5_another_assignment_may_send_it(self):
+    def test_11_W5_a_stage_that_is_resumed_does_not_send_it_either(self):
+        # A resume ends the assignment and gives the unfinished stage another one, at the same revision.
         self.write('high', self.refusal())
         self.change("UPDATE assignments SET id='probe-2'")
-        self.write('high', SUCCEEDED, {**RUN, 'assignment_id': 'probe-2'})
+        resumed = {**RUN, 'assignment_id': 'probe-2'}
+        self.assertIn('refused this request', self.refused_again('high', resumed))
+        self.write('low', SUCCEEDED, resumed)
+
+    def test_11_W5_the_same_stage_after_a_repair_another_stage_and_another_run_may_send_it(self):
+        self.write('high', self.refusal())
+        for sql in ("UPDATE assignments SET id='probe-2', payload='{\"revision\": 3}'",
+                    "UPDATE progress SET payload='{\"revision\": 3}'"):
+            self.change(sql)
+        self.write('high', self.refusal(), {**RUN, 'assignment_id': 'probe-2'})
+        self.change("UPDATE assignments SET id='ground-1'")
+        self.change("UPDATE runs SET stage='ground'")
+        self.write('high', SUCCEEDED, {**RUN, 'stage': 'ground', 'assignment_id': 'ground-1'})
         self.assertEqual(self.state('run', 'run'), ([], False))
+        for sql in ("INSERT INTO runs(id,status,stage) VALUES('other','running','probe')",
+                    "INSERT INTO assignments VALUES('other-1','other','active','{\"revision\": 2}')",
+                    "INSERT INTO progress VALUES('other','{\"revision\": 2}')"):
+            self.change(sql)
+        self.record.begin('other', **{**RUN, 'assignment_id': 'other-1'}, effects=['write'], request='high')
 
     def test_11_W5_a_request_that_was_accepted_or_never_sent_may_be_sent_again(self):
         for result in (SUCCEEDED, NEVER_OPENED):

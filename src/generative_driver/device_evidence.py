@@ -217,6 +217,7 @@ def accepted_table(accepted, model_sha256):
     """The behaviour table that the run accepted with the model whose `model.json` has this digest, or None: a package
     holds its model and no table. The latest handoff that holds both counts, in one folder or as two files, and a
     table that is no longer what the run accepted does not."""
+    from interface_runtime.evidence import read_json_hashed
     for handoff in reversed(accepted):
         if accepted_artifact(handoff, 'model.json', model_sha256) is not None:
             found = accepted_artifact(handoff, 'behaviour.json')
@@ -226,9 +227,10 @@ def accepted_table(accepted, model_sha256):
                           and (Path(artifact['path']) / 'behaviour.json').is_file()), None)
         if found is not None:
             path, expected = found
+            file = path / 'behaviour.json' if path.is_dir() else path
             try:
-                return (model_json(path / 'behaviour.json' if path.is_dir() else path)
-                        if digest(path) == expected else None)
+                table, sha = read_json_hashed(file, 1048576)
+                return table if digest(path, {file: sha}) == expected else None
             except (OSError, ValueError, RecursionError):
                 return None
     return None

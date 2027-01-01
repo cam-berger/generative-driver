@@ -171,15 +171,33 @@ def _becomes(effect, parameters):
     return becomes['value'] if 'value' in becomes else parameters.get(becomes['parameter'])
 
 
+def _confirms(model, operation, parameters, effect, seen):
+    """Whether the value `seen` of a listed effect's observation is the one that the effect gives it when the request
+    of `operation` holds these `parameters`. It may come back in another form: hex digits in the other case, and a
+    number that is not whole with the digits that a 32-bit float keeps."""
+    value = _becomes(effect, parameters)
+    if type(value) is str and type(seen) is str:
+        sent = model['operations'][operation]['parameters'].get(effect['becomes'].get('parameter'), {})
+        in_hex = sent.get('type') == 'bytes' or _shown_by(model, effect)['kind'] == 'hex'
+        return seen.lower() == value.lower() if in_hex else seen == value
+    if _number(value) and _number(seen) and not (float(value).is_integer() and float(seen).is_integer()):
+        return math.isclose(seen, value, rel_tol=2 ** -23)
+    return seen == value
+
+
+def _shown_by(model, effect):
+    """The declared output that a listed effect's observation reads."""
+    return model['operations'][effect['observation']['operation']]['outputs'][effect['observation']['output']]
+
+
 def _changes(row, parameters):
-    """What a listed accepts row says that a request with these `parameters` changes, as `(observation, value)` pairs,
-    or None when it says nothing about this request: an argument differs from the one the row is stated for, and no
-    effect takes it. For such a request only the effects that take an argument count."""
+    """The effects of a listed accepts row that say what a request with these `parameters` changes, or None when the
+    row says nothing about this request: an argument differs from the one the row is stated for, and no effect takes
+    it. For such a request only the effects that take an argument count."""
     stated, taken = row['replies']['parameters'], {effect['becomes'].get('parameter') for effect in row['effect']}
     other = [name for name, value in parameters.items() if name not in stated or stated[name] != value]
     return None if not taken.issuperset(other) else [
-        (effect['observation'], _becomes(effect, parameters)) for effect in row['effect']
-        if not other or 'parameter' in effect['becomes']]
+        effect for effect in row['effect'] if not other or 'parameter' in effect['becomes']]
 
 
 def _asked(model, listed, defects, operation, parameters):
@@ -206,8 +224,14 @@ def _asked(model, listed, defects, operation, parameters):
     rows = ([row for row in accepted if input_holds(row, parameters)]
             or [row for row in accepted if _changes(row, parameters) is not None])
     for row in rows:
-        if _changes(row, parameters) is None:
+        changes = _changes(row, parameters)
+        if changes is None:
             return [], f"row '{row['id']}' is not stated for these arguments"
+        for effect in changes:
+            numeric = _shown_by(model, effect)['kind'] in meanings.NUMERIC_DECODERS
+            if numeric == (type(_becomes(effect, parameters)) is str):
+                return [], (f"row '{row['id']}' says that {_name(effect['observation'])} becomes "
+                            f"{_becomes(effect, parameters)!r}, which is no " + ('number' if numeric else 'text'))
     return (rows, None) if rows else ([], 'no accepts row says what this request changes')
 
 
@@ -229,6 +253,7 @@ class WriteCheck:
         rows, self.reason = _asked(model, listed, defects, operation, parameters)
         self.report, self._readings = None, []
         self._changes = {row['id']: _changes(row, parameters) for row in rows}
+        self._confirms = lambda effect, seen: _confirms(model, operation, parameters, effect, seen)
         for effect in (effect for row in listed.get(operation, ()) for effect in row['effect']):
             if effect['observation'] not in [seen['observation'] for seen in self._readings]:
                 self._readings.append({'observation': effect['observation']})
@@ -273,10 +298,10 @@ class WriteCheck:
     def _shown(self, moment):
         """The first row whose changes all show in the readings of this `moment`, or None, also when a reason is
         known."""
-        shows = lambda observation, value: any(seen['observation'] == observation and seen[moment] == value
-                                               for seen in self._readings)
+        shows = lambda effect: any(seen['observation'] == effect['observation']
+                                   and self._confirms(effect, seen[moment]) for seen in self._readings)
         return next((row for row, changes in self._changes.items()
-                     if all(shows(*change) for change in changes)), None) if self.reason is None else None
+                     if all(shows(effect) for effect in changes)), None) if self.reason is None else None
 
 
 def _name(observation):
@@ -411,10 +436,11 @@ def row_call(model, table, operation, parameters, identifier, read, send):
         """The effects a row lists, as the device shows them after an accepted request."""
         effects = []
         for effect in listed['effect']:
-            found, expected = _observed(after, effect['observation']), _becomes(effect, parameters)
-            effects.append({'observation': effect['observation'], 'expected': expected, **(
+            found = _observed(after, effect['observation'])
+            effects.append({'observation': effect['observation'], 'expected': _becomes(effect, parameters), **(
                 {'error': found['error']} if 'error' in found else
-                {'observed': found['value'], 'agreed': found['value'] == expected})})
+                {'observed': found['value'],
+                 'agreed': _confirms(model, operation, parameters, effect, found['value'])})})
         return effects
 
     def fits(other):

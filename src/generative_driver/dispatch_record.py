@@ -34,8 +34,9 @@ class DispatchRecord:
         with connect() as db:
             db.execute('CREATE TABLE IF NOT EXISTS pending_effects (dispatch_id INTEGER PRIMARY KEY, '
                        'run_id TEXT NOT NULL, assignment_id TEXT, actor TEXT NOT NULL)')
-            db.execute('CREATE TABLE IF NOT EXISTS refused_requests (assignment_id TEXT NOT NULL, '
-                       'request TEXT NOT NULL, PRIMARY KEY(assignment_id, request))')
+            db.execute('CREATE TABLE IF NOT EXISTS refused_requests (run_id TEXT NOT NULL, stage TEXT NOT NULL, '
+                       'revision INTEGER NOT NULL, request TEXT NOT NULL, '
+                       'PRIMARY KEY(run_id, stage, revision, request))')
 
     def begin(self, owner_id, *, kind, name, actor, effects, stage=None, assignment_id=None, facts=None,
               condition=False, request=None, before_mark=None, after_start=None):
@@ -51,7 +52,7 @@ class DispatchRecord:
         neither cancelled. A run's dispatch names its assignment, which must be the run's current one. While the owner
         is uncertain a read still starts; a marked call and one that selects a condition of a supplied device
         (`condition`) are refused. So is a marked call whose `request`, the hash of what it sends, the device refused
-        before in this assignment (`finish`): a refusal is no reason to retry."""
+        before in this stage (`finish`), also when the stage was resumed since: a refusal is no reason to retry."""
         table, active, inactive = _OWNERS[kind]
         marked = marks(effects)
         with self._lock, self._connect() as db:
@@ -64,8 +65,9 @@ class DispatchRecord:
             if (marked or condition) and uncertain:
                 raise ValueError('Outstanding effect is uncertain; nothing that would change the device is sent until '
                                  'the operator resolves it')
-            if marked and db.execute('SELECT 1 FROM refused_requests WHERE assignment_id=? AND request=?',
-                                     (assignment_id, request)).fetchone():
+            if marked and request is not None and db.execute(
+                    'SELECT 1 FROM refused_requests WHERE run_id=? AND stage=? AND revision=? AND request=?',
+                    (owner_id, stage, _assigned_revision(db, owner_id, assignment_id), request)).fetchone():
                 raise ValueError('The device refused this request before in this stage, and a refused request is not '
                                  'sent again; nothing was dispatched')
             # The flag is stored with the start, before the tool runs: neither a crash nor a cancellation can turn
@@ -91,8 +93,8 @@ class DispatchRecord:
         the call never started. A marked dispatch the reading clears loses its pending effect, and its owner stays
         uncertain only while it has another one; this holds also when the owner was cancelled while the call ran. Any
         other dispatch leaves the pending effects and the flag as they are. When the reading clears it because the
-        device refused the `request` and changed nothing, `begin` refuses that request for the rest of the
-        assignment.
+        device refused the `request` and changed nothing, `begin` refuses that request for the rest of the stage. The
+        same stage after a repair is another one: its assignment has the next revision.
 
         `after_finish(db, event_id)` writes what the caller keeps with the finish, inside the record's lock and
         transaction; if it raises, the finish is not recorded either."""
@@ -105,7 +107,8 @@ class DispatchRecord:
                 db.execute(f'UPDATE {_OWNERS[kind][0]} SET uncertain=EXISTS(SELECT 1 FROM pending_effects '
                            'WHERE run_id=?) WHERE id=?', (owner_id, owner_id))
                 if reading.refused_by_device and request is not None:
-                    db.execute('INSERT OR IGNORE INTO refused_requests VALUES(?,?)', (assignment_id, request))
+                    db.execute('INSERT OR IGNORE INTO refused_requests VALUES(?,?,?,?)',
+                               (owner_id, stage, _assigned_revision(db, owner_id, assignment_id), request))
             event_id = self._write_event(owner_id, 'tool.finished', {
                 **(facts or {}), 'stage': stage, 'assignment_id': assignment_id, 'name': name, 'actor': actor,
                 'effectful': marked, 'ok': reading.succeeded, 'result': result, 'artifacts': artifacts or {},
@@ -191,6 +194,12 @@ def _current(db, run_id, stage, assignment_id):
     progress = db.execute('SELECT payload FROM progress WHERE run_id=?', (run_id,)).fetchone()
     return (stage == db.execute('SELECT stage FROM runs WHERE id=?', (run_id,)).fetchone()[0]
             and _revision(assignment[1]) == (_revision(progress[0]) if progress else 0))
+
+
+def _assigned_revision(db, run_id, assignment_id):
+    """The revision of a run's assignment. A stage that is resumed gets another assignment of the same one."""
+    return _revision(db.execute('SELECT payload FROM assignments WHERE id=? AND run_id=?',
+                                (assignment_id, run_id)).fetchone()[0])
 
 
 def _revision(payload):

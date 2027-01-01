@@ -88,7 +88,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `configurator.py:108` and `:118` and `device_recovery.py:109`: the reasons with which a stage stops for an uncertain
   effect still say "operator reconciliation". They are not the refusal of a dispatch, so the dispatch-outcome Run kept
   their texts. (dispatch-outcome)
-- `device_evidence.py:326`, `stage_preparation.py:131`, `stage_check.py:85` and `device_first.py:48` name
+- `device_evidence.py:328`, `stage_preparation.py:131`, `stage_check.py:85` and `device_first.py:48` name
   things "contract" against the wording rule of `STANDARDS.md`: `model_contract`, `candidate-task-contract/1` and
   `executable_model_contract`. (package-format)
 - `configurator.py:115`: a stage whose differences find no repair left notes "continuing with best revision". The run
@@ -123,7 +123,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   read of its worker may still run in a child of the stopped configurator. Decision 3 of ADR 0011 widened this to a
   run granted `write` or `actuate` with no pending effect. The reviewer named it as worth the owner's eye. Not
   re-checked. (dispatch-outcome)
-- `device_evidence.py:419`, `absent_model`: a device-first interpretation that leaves no model reads the device again
+- `device_evidence.py:421`, `absent_model`: a device-first interpretation that leaves no model reads the device again
   on its repair, read-only as before. (run-faults)
 - `device_evidence.py:94`, `_probe_records`: a stage hands on the newest record that `interface_execute` left of each
   operation. An operation can repeat the identity's request for one value of a parameter and ask for something else
@@ -162,7 +162,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   `diagnostic_faults` guards its own call. (dispatch-outcome)
 - `dispatch_outcome.py:148`: `_outcome` imports `interface_runtime.faults` inside the function, so each reading of an
   outcome passes the import statement again. (dispatch-outcome)
-- `integrity.py:30`: the hash of a directory lists its files in the order of `sorted(path.rglob('*'))`, and `pathlib`
+- `integrity.py:33`: the hash of a directory lists its files in the order of `sorted(path.rglob('*'))`, and `pathlib`
   sorts Windows paths with letter case folded. The same files can hash differently on Windows and macOS, for example a
   folder that holds `NOTICE.md` and `case.json`, so a replay candidate recorded on one system would be refused on the
   other. `client.py:173` sorts the same way. Shown with `PurePosixPath` and `PureWindowsPath`, not run on Windows.
@@ -201,19 +201,23 @@ Paths are under `src/generative_driver/` unless they say otherwise.
   names this file for clients to read. (untangle)
 - `tool_process.py:24`: the service looks whether a tool call's limit has passed only every 0.05 seconds, so a tool
   that ends just after its limit still returns its result. (kit-fixes)
-- `src/interface_runtime/behaviour.py:315`, `row_call`: a device can confirm a write that it ignored. The row is
+- `src/interface_runtime/behaviour.py:106`, `_status`, and `driver.py:142`: a state test and a precondition compare a
+  reading exactly. One that expects 21.9 is never met by a register of 219 that is scaled by 0.1 and reads
+  21.900000000000002, nor one that expects `ABCD` by a `hex` output, which gives lower case, and no check says so. The
+  effect of a row is compared by `_confirms`, which knows both. (run-faults)
+- `src/interface_runtime/behaviour.py:340`, `row_call`: a device can confirm a write that it ignored. The row is
   `accepts` without an effect and is marked `agreed`, whether the device dropped the command or carried it out. An
   effect `{"observation": …, "becomes": {"unchanged": true}}`, read before the request and after it, would tell. It
   needs `interface-behaviour/2`; the reading before a write is there since run-faults 11 (`WriteCheck`). Equal readings
   give no mark when the observation already held what the request would have stored: the value of its parameter, or the
   one another `accepts` row of the operation lists. (run-faults)
-- `src/interface_runtime/behaviour.py:521`, `_replies`: on a serial or TCP channel a row and an entry of `replies.json`
+- `src/interface_runtime/behaviour.py:547`, `_replies`: on a serial or TCP channel a row and an entry of `replies.json`
   (`qualify.validate_replies`) need at least one byte. A command that the device never answers has no valid row there,
   and the defect starts one repair that no table can satisfy. Where the receive rule is `exact` with length 0,
   `{"hex": ""}` could be the reply on every channel, as on USB today. The faults that qualification puts into a reply do
   not apply to such a step. (run-faults)
-- `src/interface_runtime/contracts.py:18`: `operation_warnings` has no docstring. `UNDOCUMENTED` there and
-  `NUMERIC_DECODERS` in `meanings.py` have no caller outside their module but a test. (package-format)
+- `src/interface_runtime/contracts.py:18`: `operation_warnings` has no docstring. `UNDOCUMENTED` there has no
+  caller outside its module but a test. (package-format)
 - `src/interface_runtime/package.py:141`: for a manifest whose `name` or `version` breaks the rule, the check says "it
   holds exactly schema, name, version, drivers and files", which names neither the field nor the limit.
   (package-format)

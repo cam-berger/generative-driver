@@ -541,9 +541,9 @@ workers; no model ran. Removed 2027-01-01, from `docs/adr/`.
   refusal. `probe_run`, `interface_execute` and the generated tools of a run use it, and the result holds its report as
   `rejection` (W1 to W4). A package holds no table, so the configurator takes the one it accepted with the package's
   model (`device_evidence.accepted_table`). The fresh worker is told neither the table nor the report.
-- `dispatch_outcome` clears a settled refusal, and `dispatch_record` keeps its request: the same one is not sent again
-  in that stage (W5). On the operator's binding a run now reaches its verdict after refused writes in probe, ground and
-  fresh reuse (W6).
+- `dispatch_outcome` clears a settled refusal, and `dispatch_record` keeps its request by run, stage and revision: the
+  same one is not sent again in that stage, also when the stage is resumed, and may be sent after a repair (W5). On the
+  operator's binding a run now reaches its verdict after refused writes in probe, ground and fresh reuse (W6).
 - A write that the device refused and carried out all the same is a difference from the model, which holds the
   readings. A model that calls the acceptance a refusal goes back to interpretation once, and the corrected one
   completes the run (W3).
@@ -554,6 +554,8 @@ The build added a reading before the request, which the ticket did not ask for. 
 model is sent back when the device already held the requested state, and a device that stores the nearest value it
 allows and answers with an error passes for unchanged. A `rejects` row that lists an effect leaves the write uncertain.
 A connection whose opening resets the device stays open after a refusal, since opening it again puts the states back.
+A reading shows a requested value also in another form: hex digits in the other case, and a fraction to the digits of a
+32-bit float. A row that gives a number to a text output, or the reverse, leaves the write uncertain.
 
 Limits. The check is as good as the table: it misses a change that no row lists, that no read reports or that comes
 only later. The effect still stays uncertain when the device already shows the requested state, when a state cannot be

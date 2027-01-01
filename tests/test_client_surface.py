@@ -282,8 +282,11 @@ class FailedCleanupTests(ServiceCase):
         # The failure is an event of the run, as before.
         failed = [event['data'] for event in self.call('events', **run)['events'] if event['kind'] == 'cleanup.failed']
         self.assertEqual(failed, [{'reason': 'RuntimeError: scripted release failure'}])
-        # Nothing is left for the operator to resolve: the run resumes without a statement.
-        self.assertIn(self.call('resume', **run)['status'], ('queued', 'running'))
+        # Nothing is left for the operator to resolve: the run resumes without a statement. Its worker cannot be
+        # launched, so it may have stopped again before `resume` reads its status.
+        self.call('resume', **run)
+        self.assertEqual(len([event for event in self.call('events', **run)['events']
+                              if event['kind'] == 'run.resumed']), 1)
 
 
 RECORDS = 'Records on disk'

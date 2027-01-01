@@ -34,6 +34,8 @@ one procedure that reads by them. A `program` row holds:
 - `esptool` with `espefuse` and `STM32_Programmer_CLI` become rows. Once these pass the tests of today's tools,
   `acquire_flash`, `acquire_stm32_flash`, `acquire_firmware_artifact` and the ladder of `acquire_classify` go.
 - New rows: `gdb`, `avrdude` and `flashrom`.
+- An ESP32's image is tested as its bootloader tests it: the segments, the checksum and the appended SHA-256. Until
+  then it counts by its first byte, since a byte that was read wrong looks like a damaged image.
 - The operator adds a row with `generative-driver configure-reader ROW.json`. It is checked as the kit's are and kept in
   the home folder. No tool of a worker writes one.
 
@@ -58,3 +60,5 @@ What the trials showed, for the rows:
   a run with all of them is kept in `.scratch/firmware-acquisition/experiment/`.
 - R6. A reading without the stub of `esptool` is made twice.
 - R7. A row of the operator is used as the kit's are.
+- R8. In a confirmed reading of an ESP32, an application that fails one of the bootloader's tests is passed over for the
+  next one that the bootloader tries, and the record says why.

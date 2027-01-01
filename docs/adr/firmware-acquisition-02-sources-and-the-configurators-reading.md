@@ -15,6 +15,7 @@ Workstream [`firmware-acquisition`](0020-one-reader-with-a-table-of-methods.md#w
   nothing after a restart.
 - Interpretation gets one image or none. Of an ESP32 with several applications it learns of the others by name only,
   and with two binary files among the acquired ones it is skipped.
+- A run on a supplied device interprets its client's file as it is, also one in Intel HEX, S-record or UF2.
 
 ## What to build
 
@@ -36,6 +37,7 @@ Workstream [`firmware-acquisition`](0020-one-reader-with-a-table-of-methods.md#w
   one. The others lie beside it, and `TASKS.json` names each by its offset.
 - **The record** gains `returned_to_application`, which is false when a stopped device could not be started again.
 - A binding's `debug_probe` becomes a source, tried after the listed ones.
+- The firmware file of a supplied device is converted as an imported one is.
 
 ## Behaviours to test first
 
@@ -54,3 +56,5 @@ Workstream [`firmware-acquisition`](0020-one-reader-with-a-table-of-methods.md#w
 - S10. No file that the interpret worker gets names the port, the probe, the path or the address of a source.
 - S11. `debug_probe` in a binding gives the same reading as the same probe under `firmware_sources`.
 - S12. Without a complete reading the run goes on as it does today without a firmware image.
+- S13. On a supplied device, a file in Intel HEX, S-record or UF2 is interpreted as the bytes it places, with their load
+  address. One that is malformed or cut short is refused at the start.

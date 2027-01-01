@@ -44,7 +44,7 @@ The device descriptor has these parts and no other:
 
 `device_errors(device)` gives a descriptor's faults before it is sent.
 
-The firmware is a file the client names with its hash. `path` is an absolute path as text, and `sha256` is the SHA-256 of the file's bytes, as 64 lowercase hex characters. `firmware_errors(firmware)` gives the faults of its form. The service also refuses a `start` when no file lies at `path` or its bytes hash otherwise. It hashes the file again before each stage and when the run is resumed. A file that is gone or has changed stops the run with the outcome category `integrity`.
+The firmware is a file the client names with its hash: a raw binary or an ELF, since a run on a supplied device does not convert Intel HEX, S-record or UF2. `path` is an absolute path as text, and `sha256` is the SHA-256 of the file's bytes, as 64 lowercase hex characters. `firmware_errors(firmware)` gives the faults of its form. The service also refuses a `start` when no file lies at `path` or its bytes hash otherwise. It hashes the file again before each stage and when the run is resumed. A file that is gone or has changed stops the run with the outcome category `integrity`.
 
 The mission is an object with `tasks` and `reuse_objective`, and it may have `operating_conditions`. It has no other key. `mission_errors(mission)` gives its faults, and the service refuses a `start` by the same rules:
 

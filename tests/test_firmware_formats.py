@@ -12,7 +12,7 @@ def hex_line(address, kind, data):
 
 
 def srec_line(kind, address, data):
-    width = {0: 2, 1: 2, 2: 3, 3: 4, 9: 2}[kind]
+    width = {0: 2, 1: 2, 2: 3, 3: 4, 7: 4, 9: 2}[kind]
     body = bytes([width + len(data) + 1]) + address.to_bytes(width, 'big') + data
     return 'S%d' % kind + (body + bytes([~sum(body) & 0xFF])).hex().upper()
 
@@ -33,17 +33,27 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(made['image'], bytes([1, 2, 3, 4, 5, 6]) + b'\xff' * (0xF000 - 6) + b'\xaa')
         self.assertEqual((made['entry'], made['evidence']), (0x08001001, None))
 
-    def test_01_A5_the_start_address_is_read_as_each_format_writes_it_and_a_zero_is_none(self):
+    def test_01_A5_the_start_address_is_read_as_each_format_writes_it(self):
         # GNU objcopy writes an address below 1 MB as a segment and an offset: 0x12345 is 1000:2345.
-        for label, ends, entry in (('a segment and an offset', hex_line(0, 3, bytes.fromhex('10002345')), 0x12345),
-                                   ('a linear address', hex_line(0, 5, bytes.fromhex('00012345')), 0x12345),
-                                   ('a zero', hex_line(0, 5, bytes(4)), None)):
+        for label, ends in (('a segment and an offset', hex_line(0, 3, bytes.fromhex('10002345'))),
+                            ('a linear address', hex_line(0, 5, bytes.fromhex('00012345')))):
             with self.subTest(label):
                 made = convert('\n'.join([hex_line(0x10, 0, b'\x01'), ends, hex_line(0, 1, b'')]).encode(), '.hex')
-                self.assertEqual(made['entry'], entry)
-        for entry, expected in ((0x8002, 0x8002), (0, None)):
-            made = convert('\n'.join([srec_line(1, 0x8000, b'\x01'), srec_line(9, entry, b'')]).encode(), '.srec')
-            self.assertEqual(made['entry'], expected)
+                self.assertEqual(made['entry'], 0x12345)
+        made = convert('\n'.join([srec_line(1, 0x8000, b'\x01'), srec_line(9, 0x8002, b'')]).encode(), '.srec')
+        self.assertEqual(made['entry'], 0x8002)
+
+    def test_01_A5_a_start_address_of_zero_counts_in_intel_hex_and_not_in_an_s_record(self):
+        # GNU objcopy ends every S-record file with a start address, and writes zero where it knows none.
+        program, pictures = b'\x01' * 64, b'\x02' * 200
+        written = {'intel-hex': [hex_line(0, 0, program), hex_line(0, 4, b'\x90\x00'), hex_line(0, 0, pictures),
+                                 hex_line(0, 5, bytes(4)), hex_line(0, 1, b'')],
+                   's-record': [srec_line(3, 0, program), srec_line(3, 0x90000000, pictures), srec_line(7, 0, b'')]}
+        for kind, entry, load, image in (('intel-hex', 0, 0, program), ('s-record', None, 0x90000000, pictures)):
+            with self.subTest(kind):
+                made = convert('\n'.join(written[kind]).encode(), '')
+                self.assertEqual((made['format'], made['entry'], made['load_address'], made['image']),
+                                 (kind, entry, load, image))
 
     def test_03_F2_a_wrong_checksum_is_refused_naming_the_line(self):
         good = hex_line(0x10, 0, b'\x01\x02')
@@ -135,6 +145,30 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(len(convert(b''.join(blocks), '.uf2')['image']), 768)
         # An S-record file may come without a termination record.
         self.assertEqual(convert(srec_line(1, 0, b'\x01\x02').encode(), '.srec')['image'], b'\x01\x02')
+
+    def test_01_A6_the_blocks_that_a_device_of_each_uf2_family_takes_have_to_be_whole(self):
+        def program(kept, total, family=0xE48BFF59, at=0x10000000):
+            return b''.join(uf2_block(at + 256 * number, b'\x11' * 256, number, total, family) for number in kept)
+
+        # `picotool` puts this block before an RP2350's program. It is number 0 of 2, and there is no number 1.
+        marker = uf2_block(0x10FFFF00, b'\xef' * 256, 0, 2, family=0xE48BFF57)
+        # A comment that names no family is taken by every device.
+        comment = uf2_block(0, b'note', 2, 3, flags=0x1)
+        for label, data, missing in (
+                ('a comment without a family', program([0, 1], 3) + comment, None),
+                ('a comment twice, and a block of the program missing', program([0], 3) + comment * 2, '2 of 3'),
+                ('from picotool', marker + program([0], 1), None),
+                ('from picotool, the last block missing', marker + program([0, 1], 3), '2 of 3'),
+                ('from picotool, only its own block', marker, '1 of 2'),
+                ('two files in one', program([0, 1, 2], 3) + program([0], 1, 0xADA52840, 0x26000), None),
+                ('two files in one, the second cut short',
+                 program([0, 1, 2], 3) + program([0, 1], 4, 0xADA52840, 0x26000), '2 of 4')):
+            with self.subTest(label):
+                if missing:
+                    with self.assertRaisesRegex(Refused, 'it holds %s blocks, so it is cut short' % missing):
+                        convert(data, '.uf2')
+                else:
+                    self.assertIn(b'\x11' * 256, convert(data, '.uf2')['image'])
 
     def test_03_overlapping_records_are_refused(self):
         text = '\n'.join([srec_line(1, 0x100, b'\x01\x02'), srec_line(1, 0x101, b'\x03')])

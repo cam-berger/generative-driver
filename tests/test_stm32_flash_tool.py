@@ -90,6 +90,14 @@ class FlashToolCase(unittest.TestCase):
         """The arguments of each launch so far, after the program's own command."""
         return [launch['arguments'] for launch in stand_in.launches(self.state)]
 
+    def stopped(self, launch):
+        """Whether the launch the stand-in recorded as `launch` runs no more: nothing listens on its port."""
+        try:
+            socket.create_connection(('127.0.0.1', launch['listening']), timeout=5).close()
+        except OSError:
+            return True
+        return False
+
 
 class HotplugReadTests(FlashToolCase):
     """Without the reset grant the tool connects without a halt or a reset (01-B9)."""
@@ -235,11 +243,16 @@ class SecondReadingTests(FlashToolCase):
         self.assertEqual((result.get('available'), result.get('reason')), (False, 'dump failed'), result)
         self.assertIn('no time is left', result['cause'])
         self.assertEqual([launch['kind'] for launch in stand_in.launches(self.state)], ['identify', 'read'])
-        # A later one gets what those before it left: this second one would end inside the whole limit.
-        self.fresh(outlast={'read': [.3 * seconds, .8 * seconds]})
+        # A second one is begun where what is left is as long as the first one took. It gets no more than that: this one
+        # would end inside the whole limit, and is stopped.
+        self.fresh(outlast={'read': [.27 * seconds, .8 * seconds]})
         with patch.object(acquire, 'STM32_READ_SECONDS', seconds):
             result = self.read(size_kb=4)
-        self.assertEqual((result.get('available'), result.get('reason')), (False, 'dump failed'), result)
+        self.assertEqual((result.get('available'), result.get('reason'), result.get('cause')),
+                         (False, 'dump failed', 'the read launch exited nonzero'), result)
+        made = stand_in.launches(self.state)
+        self.assertEqual([launch['kind'] for launch in made], ['identify', 'read', 'read'])
+        self.assertTrue(self.stopped(made[-1]))
 
 
 UNFINISHED = 'the read could not be finished'
@@ -498,14 +511,6 @@ class UnavailableTests(FlashToolCase):
         result = self.read(size_kb=4)
         self.refused(DUMP_FAILED, result, launched=2)
         self.assertEqual(result.get('cause'), 'the read launch left no file')
-
-    def stopped(self, launch):
-        """Whether the launch the stand-in recorded as `launch` runs no more: nothing listens on its port."""
-        try:
-            socket.create_connection(('127.0.0.1', launch['listening']), timeout=5).close()
-        except OSError:
-            return True
-        return False
 
     def test_01_B12_stm32_a_launch_past_its_limit_is_stopped_and_counts_as_failed(self):
         from generative_driver._toolchain import acquire

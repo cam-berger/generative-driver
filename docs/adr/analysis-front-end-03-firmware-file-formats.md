@@ -44,7 +44,8 @@ address). Parsers are standard library only, in one new module under `_toolchain
 
 - F1. An Intel HEX file with extended linear address records becomes the expected bytes and `load_address`.
 - F2. A record with a wrong checksum is refused, naming the line.
-- F2b. A file that is cut short is refused (`test_01_A6_a_file_that_was_cut_short_is_refused`).
+- F2b. A file that is cut short is refused, a UF2 file also where the blocks for one of its chip families are not
+  whole (`test_01_A6_…`).
 - F3. S-record S1/S2/S3 data records; an S0 header is kept in the conversion record.
 - F4. UF2 blocks out of order are assembled; a family id is recorded.
 - F5. A gap larger than 1 MiB separates two regions. The record names both, and the image is the region that holds the

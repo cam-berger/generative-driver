@@ -2,9 +2,12 @@
 
 The partition table names the applications, and the OTA data holds the number of the last update. The rule that picks
 one is the bootloader's own, as ESP-IDF v5.5 has it in `bootloader_utility.c`
-(`bootloader_utility_get_selected_boot_partition`, `bootloader_utility_load_boot_image`). Two things can change the
-choice that the flash does not hold: a pin that selects the factory or the test application, and the fuses that a
-bootloader with anti-rollback compares versions with (`firmware-acquisition`, ADR 0020)."""
+(`bootloader_utility_get_selected_boot_partition`, `bootloader_utility_load_boot_image`), except that an image counts
+here by its first byte. The bootloader also tests the checksums of an image and passes over a damaged one. A byte that
+was read wrong looks the same, so that test waits until every reading is confirmed (`firmware-acquisition`, ticket 03).
+
+Two things can change the choice that the flash does not hold: a pin that selects the factory or the test application,
+and the fuses that a bootloader with anti-rollback compares versions with."""
 import hashlib
 import struct
 import zlib
@@ -14,7 +17,8 @@ _PARTITION = struct.Struct('<2sBBII20x')
 _OTA_ENTRY = struct.Struct('<I20xII')
 _EMPTY = 0xFFFFFFFF
 # The states of an entry that does not count: its application was started once and has not confirmed itself, reported
-# itself unusable, or was given up. A bootloader that finds the first at a start makes it the last.
+# itself unusable, or was given up. Only a bootloader with rollback writes the first, and at the next start it makes it
+# the last. One without rollback would count such an entry.
 _LEFT_OUT = (1, 3, 4)
 _IMAGE = b'\xe9'  # an application image begins with this byte
 # The places of applications in the bootloader's order; an update slot's is its number.

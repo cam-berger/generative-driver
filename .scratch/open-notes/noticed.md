@@ -56,7 +56,7 @@ Paths are under `src/generative_driver/` unless they say otherwise.
 - `_toolchain/core.py:122`: the event log of the tool folder records every argument of a call; for
   `acquire_stm32_flash` that is the program's path and the probe's serial number, in a place a worker can read.
   (stm32-acquire)
-- `_toolchain/firmware_formats.py:143`, `_uf2`: a UF2 file may hold programs for several chip families, each from the
+- `_toolchain/firmware_formats.py:147`, `_uf2`: a UF2 file may hold programs for several chip families, each from the
   same address. Such a file is refused as overlapping; it should give the program of the device's family.
   (firmware-acquisition)
 - `_toolchain/interface.py:42`: `unknown_format` only passes on to `format_refusal`. (package-format)

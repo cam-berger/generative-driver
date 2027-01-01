@@ -585,13 +585,16 @@ scripted: no physical device was read and no model ran. Behaviours 01-A1 to 01-A
   flash. `test_toolkit.py` expected the next application there and was corrected.
 - **STM32** (A3, A4). The flash is read until two readings in a row agree, five at most, and nothing is handed on
   otherwise. All readings share 450 seconds, where one had 300. Under the `reset` grant the chip stays halted from the
-  first reading to the last and one more launch starts it. A reset between two readings would let the application run,
-  and one that counts its starts in flash would make them differ.
+  first reading to the last. One more launch is to start it again, and `returned_to_application` says whether it did. A
+  reset between two readings would let the application run, and one that counts its starts in flash would make them
+  differ.
 - **Files** (A5, A6). `acquire_firmware_artifact` hands on the bytes that an Intel HEX, S-record or UF2 file places, and
   keeps the file beside them. A file that is malformed or cut short is refused and nothing is written. The parsers had
   never been called, and three faults in them came to light. The start address of a type 3 record is a segment and an
   offset. A gap above 1 MiB now separates two regions, since it refused every UF2 file that `picotool` makes for an
-  RP2350. A file cut short between two records or blocks passed for a whole one.
+  RP2350. A file cut short between two records or blocks passed for a whole one. The blocks of a UF2 file are counted
+  for each chip family, as a device counts them. A start address of zero counts in Intel HEX and not in an S-record,
+  since GNU `objcopy` writes one into every S-record file, and zero where it knows none.
 - **One record** (A2, A7, A9). `firmware_readout` writes `firmware-readout/2` for the three readers. `TASKS.json` gives
   the interpret worker, under `acquisition`, what the record says of the device and of the image. Nothing it gets names
   the source.
@@ -600,9 +603,11 @@ scripted: no physical device was read and no model ran. Behaviours 01-A1 to 01-A
   fits that address the map check decides as before, and the reason names the address.
 
 Limits. Two things that the flash does not show can change what an ESP32 starts: a pin that selects the factory or the
-test application, and the fuses of a bootloader with anti-rollback. An ESP32 read without the stub of `esptool` is read
-once, and its record says that nothing confirmed it. Of several applications in a flash only the one that starts is
-handed on; the record names the others. An ESP32's flash given as a file is not unpacked.
+test application, and the fuses of a bootloader with anti-rollback. An image counts by its first byte, while the
+bootloader also passes over a damaged one. In that case the wrong application is handed on until ticket 03, which
+confirms every reading, tests the checksums as well. An ESP32 read without the stub of `esptool` is read once, and its
+record says that nothing confirmed it. Of several applications in a flash only the one that starts is handed on; the
+record names the others. An ESP32's flash given as a file is not unpacked.
 
 Left open: tickets 02 to 05, and F7 and F8 of analysis-front-end ticket 03 for AVR and MSP430 files.
 

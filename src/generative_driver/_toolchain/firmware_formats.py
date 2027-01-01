@@ -10,6 +10,8 @@ FILL = 0xFF
 _UF2_MAGIC = (0x0A324655, 0x9E5D5157, 0x0AB16F30)
 # Flags of a UF2 block: what it holds is no flash but a comment or a part of a file; and it names a family.
 _UF2_NOT_MAIN_FLASH, _UF2_FILE_CONTAINER, _UF2_FAMILY = 0x00000001, 0x00001000, 0x00002000
+# The family, number and total of a block that `picotool` puts before an RP2350's program. There is no number 1 of it.
+_UF2_MARKER = ('0xe48bff57', 0, 2)
 
 
 class Refused(ValueError):
@@ -38,12 +40,13 @@ def convert(data, suffix):
         regions = _regions(chunks)
     except Refused as refused:
         raise Refused('The %s file cannot be read: %s' % (kind, refused)) from None
-    started = next((region for region in regions if entry and 0 <= entry - region[0] < len(region[1])), None)
+    started = next((region for region in regions
+                    if entry is not None and 0 <= entry - region[0] < len(region[1])), None)
     load, image = started or max(regions, key=lambda region: len(region[1]))
     evidence = (None if len(regions) == 1 else 'It holds the start address that the file names' if started else
                 'It is the largest of %d regions, and the file names no start address in one' % len(regions))
     return {'format': kind, 'load_address': load, 'image': image, 'evidence': evidence, 'regions': regions,
-            'entry': entry or None, 'record': record}
+            'entry': entry, 'record': record}
 
 
 def _format(data, suffix):
@@ -136,28 +139,42 @@ def _s_record(data):
             width = widths[kind]
             chunks.append((int.from_bytes(body[1:1 + width], 'big'), body[1 + width:-1]))
         elif kind in '789':
-            entry = int.from_bytes(body[1:1 + widths[kind]], 'big')
+            # A zero names none: GNU objcopy writes this record into every file, and zero where it knows no address.
+            entry = int.from_bytes(body[1:1 + widths[kind]], 'big') or None
     return chunks, entry, record, None  # The format does not demand a last record, so its absence shows nothing.
 
 
 def _uf2(data):
     if not data or len(data) % 512:
         raise Refused('a UF2 file is a whole number of 512-byte blocks')
-    chunks, families, skipped, held, whole = [], [], 0, len(data) // 512, 0
-    for index in range(held):
+    chunks, families, skipped, counted = [], [], 0, []
+    for index in range(len(data) // 512):
         block = data[index * 512:(index + 1) * 512]
-        first, second, flags, address, size, _, total, family = struct.unpack_from('<8I', block)
+        first, second, flags, address, size, number, total, family = struct.unpack_from('<8I', block)
         if (first, second, struct.unpack_from('<I', block, 508)[0]) != _UF2_MAGIC or size > 476:
             raise Refused('block %d is not a UF2 block' % index)
-        whole = max(whole, total)
+        family = '0x%08x' % family if flags & _UF2_FAMILY else None
+        counted.append((family, number, total))
         if flags & (_UF2_NOT_MAIN_FLASH | _UF2_FILE_CONTAINER):
             skipped += 1
             continue
-        if flags & _UF2_FAMILY and '0x%08x' % family not in families:
-            families.append('0x%08x' % family)
+        if family and family not in families:
+            families.append(family)
         chunks.append((address, block[32:32 + size]))
-    return (chunks, None, {'family_ids': families, 'blocks_not_main_flash': skipped},
-            'it holds %d of %d blocks, so it is cut short' % (held, whole) if held < whole else None)
+    return chunks, None, {'family_ids': families, 'blocks_not_main_flash': skipped}, _missing_blocks(counted)
+
+
+def _missing_blocks(counted):
+    """What shows that a UF2 file is cut short, or None. `counted` is the family, or None, the number and the total of
+    each of its blocks. A device passes over the blocks of other families, their numbers and totals too, so those that
+    it takes have to be whole for each family."""
+    counted = [block for block in counted if block != _UF2_MARKER] or counted
+    for family in dict.fromkeys(block[0] for block in counted if block[0]) or [None]:
+        taken = [(number, total) for named, number, total in counted if named in (family, None)]
+        held, whole = len({number for number, _ in taken}), max(total for _, total in taken)
+        if held < whole:
+            return 'it holds %d of %d blocks, so it is cut short' % (held, whole)
+    return None
 
 
 # Each parser gives the bytes that are placed, as pairs of an address and bytes; the start address or None; what else
